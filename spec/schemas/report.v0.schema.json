@@ -1,0 +1,109 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://matricis.dev/schemas/v0/report.json",
+  "title": "Report",
+  "description": "The result that an agent gives back after a task.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "protocol_version",
+    "task_id",
+    "status",
+    "artifacts"
+  ],
+  "properties": {
+    "protocol_version": {
+      "description": "Protocol version. The value is 0.",
+      "const": 0
+    },
+    "task_id": {
+      "type": "string",
+      "pattern": "^[A-Za-z0-9_.:-]{1,64}$",
+      "description": "Task identifier. Use 1 to 64 letters, digits, or the characters _ . : -"
+    },
+    "status": {
+      "enum": [
+        "DONE_VERIFIED",
+        "DONE_UNVERIFIED",
+        "BLOCKED_MISSING_CONTEXT",
+        "BLOCKED_CONSTRAINT",
+        "FAILED"
+      ],
+      "description": "Outcome of the task."
+    },
+    "artifacts": {
+      "type": "array",
+      "description": "Commits and paths that the task made.",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "commit_sha",
+          "paths"
+        ],
+        "description": "One commit and the paths it changed.",
+        "properties": {
+          "commit_sha": {
+            "type": "string",
+            "pattern": "^[0-9a-f]{40}$",
+            "description": "Git commit SHA. It has 40 hex characters."
+          },
+          "paths": {
+            "type": "array",
+            "description": "Changed paths.",
+            "items": {
+              "type": "string",
+              "pattern": "^[^/\\\\][^\\\\]*$",
+              "description": "Path relative to the repo root. It uses forward slashes. It has no leading slash."
+            }
+          }
+        }
+      }
+    },
+    "evidence": {
+      "type": "object",
+      "additionalProperties": false,
+      "description": "Proof that the acceptance command ran.",
+      "required": [
+        "command",
+        "exit_code",
+        "log_sha256"
+      ],
+      "properties": {
+        "command": {
+          "type": "string",
+          "description": "Command that ran."
+        },
+        "exit_code": {
+          "type": "integer",
+          "description": "Exit code of the command."
+        },
+        "log_sha256": {
+          "type": "string",
+          "pattern": "^[0-9a-f]{64}$",
+          "description": "SHA-256 of the log. It has 64 lower-case hex characters."
+        }
+      }
+    },
+    "note": {
+      "type": "string",
+      "maxLength": 200,
+      "description": "Short note. Use 200 characters or fewer."
+    }
+  },
+  "if": {
+    "properties": {
+      "status": {
+        "const": "DONE_VERIFIED"
+      }
+    },
+    "required": [
+      "status"
+    ]
+  },
+  "then": {
+    "required": [
+      "evidence"
+    ]
+  }
+}

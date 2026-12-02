@@ -1,0 +1,9 @@
+{
+  "level": "BLOCK",
+  "kind": "PATH",
+  "other_session": "sess-2",
+  "other_task_text": "ttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttt",
+  "paths": [
+    "src/auth/login.py"
+  ]
+}

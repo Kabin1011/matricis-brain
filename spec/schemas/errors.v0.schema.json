@@ -1,0 +1,39 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://matricis.dev/schemas/v0/errors.json",
+  "title": "Error",
+  "description": "An error that Matricis returns.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "protocol_version",
+    "error",
+    "message"
+  ],
+  "properties": {
+    "protocol_version": {
+      "description": "Protocol version. The value is 0.",
+      "const": 0
+    },
+    "error": {
+      "enum": [
+        "NO_REPO",
+        "INDEX_NOT_READY",
+        "NO_SESSION",
+        "TEXT_TOO_LONG",
+        "SCHEMA_INVALID"
+      ],
+      "description": "Error code."
+    },
+    "pointer": {
+      "type": "string",
+      "pattern": "^(/([^/~]|~[01])*)*$",
+      "description": "JSON pointer to the faulty field."
+    },
+    "message": {
+      "type": "string",
+      "maxLength": 300,
+      "description": "Error text. Use 300 characters or fewer."
+    }
+  }
+}

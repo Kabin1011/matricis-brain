@@ -1,0 +1,51 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://matricis.dev/schemas/v0/overlap.json",
+  "title": "Overlap",
+  "description": "A conflict signal between two sessions.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "level",
+    "kind",
+    "other_session",
+    "other_task_text",
+    "paths"
+  ],
+  "properties": {
+    "level": {
+      "enum": [
+        "INFO",
+        "WARN",
+        "BLOCK"
+      ],
+      "description": "Severity of the overlap."
+    },
+    "kind": {
+      "enum": [
+        "PATH",
+        "SYMBOL",
+        "NEIGHBOUR",
+        "INTENT_TEXT"
+      ],
+      "description": "Type of the overlap."
+    },
+    "other_session": {
+      "type": "string",
+      "description": "Identifier of the other session."
+    },
+    "other_task_text": {
+      "type": "string",
+      "maxLength": 200,
+      "description": "Task text of the other session. It can be empty. Use 200 characters or fewer."
+    },
+    "paths": {
+      "type": "array",
+      "description": "Paths in the overlap.",
+      "items": {
+        "type": "string",
+        "description": "One path."
+      }
+    }
+  }
+}

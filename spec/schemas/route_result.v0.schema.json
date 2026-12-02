@@ -1,0 +1,64 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://matricis.dev/schemas/v0/route_result.json",
+  "title": "RouteResult",
+  "description": "The answer of the router to a routing request.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "protocol_version",
+    "results"
+  ],
+  "properties": {
+    "protocol_version": {
+      "description": "Protocol version. The value is 0.",
+      "const": 0
+    },
+    "results": {
+      "type": "array",
+      "maxItems": 10,
+      "description": "Ranked routing results. Use 10 items or fewer.",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "description": "One routed unit.",
+        "required": [
+          "unit_id",
+          "rel_path",
+          "score",
+          "summary",
+          "commit_sha",
+          "stale"
+        ],
+        "properties": {
+          "unit_id": {
+            "type": "string",
+            "description": "Identifier of the unit."
+          },
+          "rel_path": {
+            "type": "string",
+            "description": "Path of the unit, relative to the repo root."
+          },
+          "score": {
+            "type": "number",
+            "description": "Routing score."
+          },
+          "summary": {
+            "type": "string",
+            "maxLength": 1500,
+            "description": "Summary of the unit. Use 1500 characters or fewer."
+          },
+          "commit_sha": {
+            "type": "string",
+            "pattern": "^[0-9a-f]{40}$",
+            "description": "Commit SHA of the summary. It has 40 hex characters."
+          },
+          "stale": {
+            "type": "boolean",
+            "description": "True when the summary is older than the unit."
+          }
+        }
+      }
+    }
+  }
+}

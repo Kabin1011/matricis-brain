@@ -1,0 +1,23 @@
+{
+  "protocol_version": 0,
+  "task_id": "T-001",
+  "kind": "FIX",
+  "repo_id": "0123456789abcdef",
+  "goal": "Fix the login timeout.",
+  "constraints": [
+    "R-NO-NET"
+  ],
+  "refs": [
+    {
+      "repo_id": "0123456789abcdef",
+      "path": "src/auth/login.py",
+      "lines": "10-40",
+      "why": "Login code with the bug.",
+      "commit_sha": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+    }
+  ],
+  "acceptance": {
+    "command": "python -m unittest",
+    "expected_exit": 0
+  }
+}

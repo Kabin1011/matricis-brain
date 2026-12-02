@@ -1,0 +1,6 @@
+{
+  "protocol_version": 0,
+  "error": "NO_REPO",
+  "pointer": "repo_id",
+  "message": "No repo for this path."
+}

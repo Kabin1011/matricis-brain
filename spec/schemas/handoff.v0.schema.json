@@ -1,0 +1,141 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://matricis.dev/schemas/v0/handoff.json",
+  "title": "Handoff",
+  "description": "A task that one agent gives to another agent.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "protocol_version",
+    "task_id",
+    "kind",
+    "repo_id",
+    "goal",
+    "constraints",
+    "refs",
+    "acceptance"
+  ],
+  "properties": {
+    "protocol_version": {
+      "description": "Protocol version. The value is 0.",
+      "const": 0
+    },
+    "task_id": {
+      "type": "string",
+      "pattern": "^[A-Za-z0-9_.:-]{1,64}$",
+      "description": "Task identifier. Use 1 to 64 letters, digits, or the characters _ . : -"
+    },
+    "kind": {
+      "enum": [
+        "FIX",
+        "FEATURE",
+        "REFACTOR",
+        "TEST",
+        "DOC"
+      ],
+      "description": "Type of the task."
+    },
+    "repo_id": {
+      "type": "string",
+      "pattern": "^[0-9a-f]{16}$",
+      "description": "Repository identifier. It has 16 lower-case hex characters."
+    },
+    "goal": {
+      "type": "string",
+      "maxLength": 200,
+      "description": "The goal of the task. Use 200 characters or fewer."
+    },
+    "constraints": {
+      "type": "array",
+      "description": "Rule identifiers that the receiver must obey.",
+      "items": {
+        "type": "string",
+        "pattern": "^[A-Za-z0-9_.:-]{1,64}$",
+        "description": "One rule identifier."
+      }
+    },
+    "refs": {
+      "type": "array",
+      "description": "Pointers to the context that the receiver needs.",
+      "items": {
+        "$ref": "#/$defs/Ref"
+      }
+    },
+    "acceptance": {
+      "type": "object",
+      "additionalProperties": false,
+      "description": "The check that proves the task is done.",
+      "required": [
+        "command",
+        "expected_exit"
+      ],
+      "properties": {
+        "command": {
+          "type": "string",
+          "maxLength": 500,
+          "description": "Command to run. Use 500 characters or fewer."
+        },
+        "expected_exit": {
+          "const": 0,
+          "description": "Expected exit code. The value is 0."
+        }
+      }
+    }
+  },
+  "$defs": {
+    "Ref": {
+      "type": "object",
+      "additionalProperties": false,
+      "description": "A pointer to one file. It has exactly one of commit_sha or blob_hash.",
+      "required": [
+        "repo_id",
+        "path",
+        "why"
+      ],
+      "properties": {
+        "repo_id": {
+          "type": "string",
+          "pattern": "^[0-9a-f]{16}$",
+          "description": "Repository identifier. It has 16 lower-case hex characters."
+        },
+        "path": {
+          "type": "string",
+          "pattern": "^[^/\\\\][^\\\\]*$",
+          "description": "Path relative to the repo root. It uses forward slashes. It has no leading slash."
+        },
+        "lines": {
+          "type": "string",
+          "pattern": "^\\d+(-\\d+)?$",
+          "description": "Line or line range. Examples: 12 or 12-40."
+        },
+        "why": {
+          "type": "string",
+          "maxLength": 120,
+          "description": "Reason for the pointer. Use 120 characters or fewer."
+        },
+        "commit_sha": {
+          "type": "string",
+          "pattern": "^[0-9a-f]{40}$",
+          "description": "Git commit SHA. It has 40 hex characters."
+        },
+        "blob_hash": {
+          "type": "string",
+          "pattern": "^([0-9a-f]{40}|[0-9a-f]{64})$",
+          "description": "Blob hash. It has 40 or 64 hex characters."
+        }
+      },
+      "oneOf": [
+        {
+          "required": [
+            "commit_sha"
+          ]
+        },
+        {
+          "required": [
+            "blob_hash"
+          ]
+        }
+      ]
+    }
+  }
+}

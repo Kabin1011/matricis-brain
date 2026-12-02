@@ -1,0 +1,58 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://matricis.dev/schemas/v0/pre_tool_decision.json",
+  "title": "PreToolDecision",
+  "description": "The decision of Matricis for a PreToolUse hook.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "protocol_version",
+    "permission",
+    "overlaps"
+  ],
+  "properties": {
+    "protocol_version": {
+      "description": "Protocol version. The value is 0.",
+      "const": 0
+    },
+    "permission": {
+      "enum": [
+        "allow",
+        "deny"
+      ],
+      "description": "Decision for the tool call."
+    },
+    "reason": {
+      "type": "string",
+      "maxLength": 300,
+      "description": "Reason for the decision. Required when permission is deny. Use 300 characters or fewer."
+    },
+    "overlaps": {
+      "type": "array",
+      "description": "Overlaps that the check found.",
+      "items": {
+        "$ref": "https://matricis.dev/schemas/v0/overlap.json"
+      }
+    },
+    "additional_context": {
+      "type": "string",
+      "maxLength": 1500,
+      "description": "Extra text for the agent. Use 1500 characters or fewer."
+    }
+  },
+  "if": {
+    "properties": {
+      "permission": {
+        "const": "deny"
+      }
+    },
+    "required": [
+      "permission"
+    ]
+  },
+  "then": {
+    "required": [
+      "reason"
+    ]
+  }
+}

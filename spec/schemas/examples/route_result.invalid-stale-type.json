@@ -1,0 +1,13 @@
+{
+  "protocol_version": 0,
+  "results": [
+    {
+      "unit_id": "u1",
+      "rel_path": "src/auth",
+      "score": 1.5,
+      "summary": "Auth code.",
+      "commit_sha": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+      "stale": "no"
+    }
+  ]
+}
