@@ -1,0 +1,5 @@
+id,repo,question,correct_subfolders,category
+Q01,example-repo,Where is the login token refreshed?,services/auth,DIRECT
+Q02,example-repo,Where do I change how prices are rounded on the invoice?,billing/format,INDIRECT
+Q03,example-repo,Which parts are affected if I change the User schema?,db/models;api/users,DEPENDENCY
+Q04,example-repo,Which repo calls the export API of the reporting service?,other-repo/clients/reporting,CROSS_REPO

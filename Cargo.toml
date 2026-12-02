@@ -1,0 +1,12 @@
+[workspace]
+resolver = "2"
+members = ["crates/matricis-core", "crates/matricisd", "crates/matricis-cli", "crates/matricis-hook"]
+
+[workspace.package]
+version = "0.0.1"
+edition = "2021"
+license = "MIT"
+repository = ""
+
+[workspace.dependencies]
+matricis-core = { path = "crates/matricis-core" }

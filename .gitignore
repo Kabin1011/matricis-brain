@@ -1,0 +1,8 @@
+/target/
+**/__pycache__/
+*.pyc
+# Private measurement data is stored in %USERPROFILE%\.matricis, never here.
+payloads.jsonl
+events.jsonl
+*.local.*
+.env

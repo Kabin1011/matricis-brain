@@ -1,0 +1,12 @@
+[package]
+name = "matricis-cli"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[[bin]]
+name = "matricis"
+path = "src/main.rs"
+
+[dependencies]
+matricis-core.workspace = true

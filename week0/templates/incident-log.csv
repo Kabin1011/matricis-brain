@@ -1,0 +1,2 @@
+date,repo,tool,category,minutes_lost,note
+2026-12-03,example-repo,claude_code,FORGOT_RULE,10,Session did not use the pnpm rule that I gave yesterday.
