@@ -105,7 +105,7 @@ fallback when no LLM text exists. Write a second blind question set before any m
 
 ### Owner actions
 
-- Run `cargo build --release`, then `targetelease\matricis.exe install --dry-run`, then `install`.
+- Run `cargo build --release`, then `target\release\matricis.exe install --dry-run`, then `install`.
 - Run `/hooks` in Codex to trust the new hooks. Restart open sessions.
 - The week 0 Python hooks stay installed for measurement. The stop rule still applies.
 
