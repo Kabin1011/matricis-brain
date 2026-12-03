@@ -1,7 +1,5 @@
-//! matricis: command line interface. Scaffold only.
+//! matricis: command line interface for the Matricis daemon and hooks.
 fn main() {
-    println!(
-        "matricis {}: not implemented. Week 0 tools: python week0/w0.py --help",
-        env!("CARGO_PKG_VERSION")
-    );
+    let args: Vec<String> = std::env::args().skip(1).collect();
+    std::process::exit(matricis_cli::run(&args));
 }

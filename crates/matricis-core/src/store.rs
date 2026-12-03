@@ -7,7 +7,7 @@
 //! - Migrations run in one transaction. The table `schema_version` holds the applied versions.
 //! - `backup` uses the SQLite online backup API. It keeps the newest N backup files.
 use rusqlite::backup::Backup;
-use rusqlite::{ffi, params, Connection, ErrorCode, TransactionBehavior};
+use rusqlite::{ffi, params, Connection, ErrorCode, OpenFlags, TransactionBehavior};
 use std::cell::RefCell;
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -79,6 +79,27 @@ pub fn open_with_note(path: &Path) -> rusqlite::Result<(Connection, Option<Strin
     };
     migrate(&mut conn)?;
     Ok((conn, note))
+}
+
+/// Open a second connection to a database that `open` has already prepared.
+/// The connection can read and write. It does not check the integrity and does not migrate.
+/// Use it for a long job (index build) so that the main connection stays free.
+pub fn open_secondary(path: &Path) -> rusqlite::Result<Connection> {
+    let conn = Connection::open(path)?;
+    conn.busy_timeout(Duration::from_millis(BUSY_TIMEOUT_MS))?;
+    conn.pragma_update(None, "foreign_keys", true)?;
+    Ok(conn)
+}
+
+/// Open a read-only connection to a database that `open` has already prepared (WAL mode).
+/// A reader does not wait for a writer and does not block a writer.
+pub fn open_read_only(path: &Path) -> rusqlite::Result<Connection> {
+    let conn = Connection::open_with_flags(
+        path,
+        OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX,
+    )?;
+    conn.busy_timeout(Duration::from_millis(BUSY_TIMEOUT_MS))?;
+    Ok(conn)
 }
 
 /// Open a new database in memory. Foreign keys are on. The migrations are applied.

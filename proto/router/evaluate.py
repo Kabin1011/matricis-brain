@@ -2,7 +2,11 @@
 
 Usage:
   python proto/router/evaluate.py --questions <csv> --db <path> <repo paths...>
-         [--weights PATH:SUMMARY ...] [--scope all|repo] [--latency-runs N]
+         [--weights PATH:SUMMARY ...] [--scope all|repo] [--latency-runs N] [--llm-summaries <jsonl>]
+
+With --llm-summaries, a second database is built with the behaviour column from the cache of
+llm_summaries.py. The output then shows a third router, "FTS5 + LLM text". The behaviour weight is
+index.BEHAVIOUR_WEIGHT. Without the flag, the output is as in M1.
 
 Only rows with status APPROVED or DRAFT count. DRAFT rows are machine-made.
 DIRECT draft questions contain the symbol name, so they are easy for lexical search.
@@ -87,6 +91,37 @@ def percentile(values: list[float], fraction: float) -> float:
     return ordered[min(len(ordered) - 1, int(round(fraction * (len(ordered) - 1))))]
 
 
+def run_fts(label, db, weight_sets, rows, args, repo_names, id_to_name, name_to_id, base, extra=""):
+    """Run one FTS5 router over all questions for each weight set. Print numbers. Return the best result."""
+    conn = sqlite3.connect(db)
+    best = None
+    for w_path, w_summary in weight_sets:
+        tally = Tally()
+        latencies: list[float] = []
+        for row in rows:
+            truth = truth_keys(row, repo_names)
+            rid = name_to_id.get(row["repo"]) if args.scope == "repo" else None
+            result = [f"{id_to_name[r['repo_id']]}/{r['rel_path']}"
+                      for r in index.route(conn, row["question"], args.k, rid, w_path, w_summary)]
+            tally.add(row.get("category", "?"), bool(result) and result[0] in truth, bool(truth & set(result)))
+            for _ in range(args.latency_runs):
+                started = time.perf_counter()
+                index.route(conn, row["question"], args.k, rid, w_path, w_summary)
+                latencies.append((time.perf_counter() - started) * 1000)
+        h1, hk, n = tally.total()
+        print(f"{label}, weights path={w_path:g} summary={w_summary:g}{extra}:")
+        print("\n".join(tally.lines(args.k)))
+        print(f"  route() latency: p50={percentile(latencies, 0.5):.2f} ms p95={percentile(latencies, 0.95):.2f} ms "
+              f"(n={len(latencies)})")
+        if best is None or (hk, h1) > best[0]:
+            best = ((hk, h1), (w_path, w_summary))
+    conn.close()
+    bh1, bhk, bn = base.total()
+    print(f"best weights ({label}): path={best[1][0]:g} summary={best[1][1]:g} "
+          f"recall@{args.k}={best[0][0] / bn:.2f} (baseline {bhk / bn:.2f}, delta {(best[0][0] - bhk) / bn:+.2f})")
+    return best, base
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("--questions", required=True)
@@ -97,6 +132,8 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--scope", choices=["all", "repo"], default="all",
                         help="all: search all repos (like the baseline). repo: search only the repo of the question.")
     parser.add_argument("--latency-runs", type=int, default=20)
+    parser.add_argument("--llm-summaries", metavar="JSONL", default=None,
+                        help="cache of llm_summaries.py. Adds the router FTS5 + LLM text. Default: off.")
     parser.add_argument("repos", nargs="+")
     args = parser.parse_args(argv)
 
@@ -132,32 +169,15 @@ def main(argv: list[str] | None = None) -> int:
     print("\n".join(base.lines(args.k)))
 
     # FTS5 router, one run for each weight set.
-    conn = sqlite3.connect(args.db)
-    best = None
-    for w_path, w_summary in weight_sets:
-        tally = Tally()
-        latencies: list[float] = []
-        for row in rows:
-            truth = truth_keys(row, repo_names)
-            rid = name_to_id.get(row["repo"]) if args.scope == "repo" else None
-            result = [f"{id_to_name[r['repo_id']]}/{r['rel_path']}"
-                      for r in index.route(conn, row["question"], args.k, rid, w_path, w_summary)]
-            tally.add(row.get("category", "?"), bool(result) and result[0] in truth, bool(truth & set(result)))
-            for _ in range(args.latency_runs):
-                started = time.perf_counter()
-                index.route(conn, row["question"], args.k, rid, w_path, w_summary)
-                latencies.append((time.perf_counter() - started) * 1000)
-        h1, hk, n = tally.total()
-        print(f"FTS5 router, weights path={w_path:g} summary={w_summary:g}:")
-        print("\n".join(tally.lines(args.k)))
-        print(f"  route() latency: p50={percentile(latencies, 0.5):.2f} ms p95={percentile(latencies, 0.95):.2f} ms "
-              f"(n={len(latencies)})")
-        if best is None or (hk, h1) > best[0]:
-            best = ((hk, h1), (w_path, w_summary))
-    conn.close()
-    bh1, bhk, bn = base.total()
-    print(f"best weights: path={best[1][0]:g} summary={best[1][1]:g} "
-          f"recall@{args.k}={best[0][0] / bn:.2f} (baseline {bhk / bn:.2f}, delta {(best[0][0] - bhk) / bn:+.2f})")
+    run_fts("FTS5 router", args.db, weight_sets, rows, args, repo_names, id_to_name, name_to_id,
+                               base)
+    if args.llm_summaries:
+        llm_db = str(Path(args.db).with_name(Path(args.db).stem + "-llm" + Path(args.db).suffix))
+        llm_stats = index.build_index(llm_db, args.repos, args.llm_summaries)
+        print(f"LLM index: units={llm_stats['units']} with_behaviour={llm_stats['with_behaviour']} "
+              f"build time: {llm_stats['seconds']:.2f} s")
+        run_fts("FTS5 + LLM text", llm_db, weight_sets, rows, args, repo_names, id_to_name, name_to_id, base,
+                extra=f" behaviour={index.BEHAVIOUR_WEIGHT:g}")
     return 0
 
 

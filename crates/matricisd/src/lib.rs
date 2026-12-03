@@ -4,24 +4,33 @@
 //! - `config`: folder, port and token.
 //! - `paths`: git roots, linked worktrees and paths from tool input.
 //! - `hooks`: mapping of hook events to coordination events, and the event log.
+//! - `shellwrite`: detection of shell writes with a git snapshot.
 //! - `api`: HTTP router, guard middleware and endpoints.
 
 pub mod api;
 pub mod config;
 pub mod hooks;
 pub mod paths;
+pub mod shellwrite;
 
 use std::io;
 use std::net::{Ipv4Addr, SocketAddr};
 use std::path::{Path, PathBuf};
 
+/// Time that a hook write waits for the database lock, in milliseconds.
+/// The hook client waits 300 ms at most. A lost log row is better than a late reply.
+const HOOK_WRITE_BUSY_MS: u64 = 250;
+
 /// Open the database in the folder and read the token. Create both if they are missing.
+/// The daemon has two connections: one for hook writes and one for reads (route, status).
+/// A long job (index build) opens its own connection for each run.
 pub fn init_state(home: &Path) -> Result<api::AppState, String> {
     std::fs::create_dir_all(home)
         .map_err(|e| format!("cannot create folder {}: {e}", home.display()))?;
     let token = config::load_or_create_token(home)
         .map_err(|e| format!("cannot prepare the token file: {e}"))?;
-    let conn = matricis_core::store::open(&home.join("matricis.db"))
+    let db_path = home.join("matricis.db");
+    let conn = matricis_core::store::open(&db_path)
         .map_err(|e| format!("cannot open the database: {e}"))?;
     if let Some(note) = matricis_core::store::last_open_note() {
         eprintln!("matricisd: {note}");
@@ -29,7 +38,13 @@ pub fn init_state(home: &Path) -> Result<api::AppState, String> {
     // WAL with NORMAL sync is safe against corruption. It makes each hook write fast.
     conn.pragma_update(None, "synchronous", "NORMAL")
         .map_err(|e| format!("cannot set the sync mode: {e}"))?;
-    Ok(api::AppState::new(token, conn))
+    conn.busy_timeout(std::time::Duration::from_millis(HOOK_WRITE_BUSY_MS))
+        .map_err(|e| format!("cannot set the busy timeout: {e}"))?;
+    let read_conn = matricis_core::store::open_read_only(&db_path)
+        .map_err(|e| format!("cannot open the read connection: {e}"))?;
+    let state = api::AppState::new(token, db_path, conn, read_conn);
+    state.set_git_timeout(config::read_git_timeout(home));
+    Ok(state)
 }
 
 /// Run the daemon until Ctrl+C. Return the exit code.

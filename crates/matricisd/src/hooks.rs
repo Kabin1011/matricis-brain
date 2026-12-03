@@ -5,10 +5,15 @@
 //!
 //! Rules:
 //! - The event log holds metadata only. It never holds prompt text, file content or tool output.
-//! - Shell write detection is out of scope for M2. A file watcher comes later.
+//! - Shell writes are found with a git snapshot (module `shellwrite`). `handle` only says which step
+//!   is needed (`ShellStep`). The HTTP layer takes the snapshots, outside of the engine lock.
+//!   `apply_shell_writes` then sends the changed paths to the coordinator.
+//! - An alert for a claim owner waits in the session data (`pending`). The next UserPromptSubmit or
+//!   PreToolUse reply of the owner delivers it once.
 //! - A session that sends an event before SessionStart is registered at that event.
 
 use crate::paths::{self, GitRoots};
+use crate::shellwrite;
 use chrono::{DateTime, Duration, SecondsFormat, Utc};
 use matricis_core::coord::Coordinator;
 use matricis_core::router;
@@ -33,6 +38,14 @@ const CLAIM_TTL_MIN: i64 = 120;
 const MAX_SESSION_ID: usize = 256;
 /// Maximum number of overlaps in one context text.
 const MAX_LISTED_OVERLAPS: usize = 5;
+/// Maximum number of pending alerts for one session.
+const MAX_PENDING_ALERTS: usize = 20;
+/// Maximum number of paths in one alert text.
+const MAX_ALERT_PATHS: usize = 5;
+/// Maximum number of overlap keys that a session remembers.
+const MAX_SEEN: usize = 500;
+/// Maximum number of write times that a session remembers.
+const MAX_WRITE_TIMES: usize = 200;
 
 /// Reply to the hook client.
 #[derive(Debug, Clone, Serialize, PartialEq, Eq)]
@@ -116,11 +129,32 @@ pub enum DbWrite {
     },
 }
 
+/// Work for the HTTP layer that `handle` cannot do in memory: a snapshot of the worktree.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ShellStep {
+    /// PreToolUse of a shell tool: take a snapshot and keep it.
+    Before {
+        key: String,
+        worktree: String,
+        use_id: Option<String>,
+    },
+    /// PostToolUse of a shell tool: take a second snapshot and find the changed paths.
+    After {
+        key: String,
+        worktree: String,
+        use_id: Option<String>,
+        tool_name: String,
+    },
+    /// SessionEnd: drop the snapshots of the session.
+    Forget { key: String },
+}
+
 /// Result of `handle`.
 #[derive(Debug)]
 pub struct Plan {
     pub reply: HookReply,
     pub db: Vec<DbWrite>,
+    pub shell: Option<ShellStep>,
 }
 
 /// One overlap that the coordinator reported.
@@ -133,15 +167,25 @@ pub struct OverlapInfo {
 }
 
 impl OverlapInfo {
+    /// Key for the "already sent" set: level, kind, other session and the sorted paths.
     fn key(&self) -> String {
+        let mut paths = self.paths.clone();
+        paths.sort();
         format!(
             "{}|{}|{}|{}",
             self.level,
             self.kind,
             self.other_session,
-            self.paths.join(",")
+            paths.join(",")
         )
     }
+}
+
+/// An alert for a claim owner. Another session changed a file that the owner claims.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PendingAlert {
+    pub writer: String,
+    pub path: String,
 }
 
 /// Claim that the daemon tracks next to the coordinator, for `/v0/status`.
@@ -165,6 +209,10 @@ pub struct SessionInfo {
     pub seen: HashSet<String>,
     /// Overlaps from the latest check.
     pub overlaps: Vec<OverlapInfo>,
+    /// Alerts that wait for the next UserPromptSubmit or PreToolUse reply.
+    pub pending: Vec<PendingAlert>,
+    /// Time of the last PostToolUse of a write tool, by lower-case path.
+    pub last_write_post: BTreeMap<String, DateTime<Utc>>,
 }
 
 impl SessionInfo {
@@ -381,6 +429,7 @@ pub fn handle(
             return Ok(Plan {
                 reply: HookReply::none(),
                 db,
+                shell: None,
             });
         };
         register_new(engine, tool, &key, &roots, &at, now, &mut db);
@@ -402,6 +451,12 @@ pub fn handle(
     let tool_name = str_field(payload, "tool_name").unwrap_or("").to_owned();
     let tool_input = payload.get("tool_input").cloned().unwrap_or(Value::Null);
 
+    let use_id = str_field(payload, "tool_use_id")
+        .filter(|id| !id.is_empty() && id.len() <= MAX_SESSION_ID)
+        .map(str::to_owned);
+    // A shell tool with a patch text is a write tool for the coordinator. It needs no snapshot.
+    let shell_tool = shellwrite::is_shell_tool(&tool_name) && !paths::has_patch_text(&tool_input);
+    let mut shell: Option<ShellStep> = None;
     let reply = match event_name.as_str() {
         "SessionStart" => {
             db.push(event(&at, &key, "HOOK_SESSION_START", None, None, None));
@@ -416,6 +471,13 @@ pub fn handle(
             } else {
                 tool_name.as_str()
             };
+            if shell_tool {
+                shell = Some(ShellStep::Before {
+                    key: key.clone(),
+                    worktree: worktree.clone(),
+                    use_id,
+                });
+            }
             pre_tool_reply(
                 engine, &key, &tool_name, coord_tool, &rel, &at, now, &mut db,
             )
@@ -426,6 +488,17 @@ pub fn handle(
                 .apply(&json!({"op": "post_tool", "session": key, "at": at}));
             let raw = paths::extract_raw_paths(&tool_name, &tool_input);
             let rel = paths::relative_paths(&raw, &info_cwd, &worktree);
+            if coord_tool_is_write(&tool_name) || paths::has_patch_text(&tool_input) {
+                note_write_post(engine, &key, &rel, now);
+            }
+            if shell_tool {
+                shell = Some(ShellStep::After {
+                    key: key.clone(),
+                    worktree: worktree.clone(),
+                    use_id,
+                    tool_name: tool_name.clone(),
+                });
+            }
             if rel.is_empty() {
                 db.push(event(
                     &at,
@@ -481,7 +554,21 @@ pub fn handle(
         session_id: key,
         at,
     });
-    Ok(Plan { reply, db })
+    Ok(Plan { reply, db, shell })
+}
+
+/// Keep the time of a finished write by this session. `apply_shell_writes` uses it.
+fn note_write_post(engine: &mut Engine, key: &str, rel: &[String], now: DateTime<Utc>) {
+    let Some(info) = engine.sessions.get_mut(key) else {
+        return;
+    };
+    if info.last_write_post.len() > MAX_WRITE_TIMES {
+        let limit = now - Duration::minutes(10);
+        info.last_write_post.retain(|_, time| *time > limit);
+    }
+    for path in rel {
+        info.last_write_post.insert(path.to_lowercase(), now);
+    }
 }
 
 fn heartbeat(engine: &mut Engine, key: &str, at: &str) {
@@ -504,6 +591,9 @@ fn end_session(engine: &mut Engine, key: &str, at: &str) -> Plan {
     Plan {
         reply: HookReply::none(),
         db,
+        shell: Some(ShellStep::Forget {
+            key: key.to_owned(),
+        }),
     }
 }
 
@@ -532,6 +622,8 @@ fn register_new(
             claims: BTreeMap::new(),
             seen: HashSet::new(),
             overlaps: Vec::new(),
+            pending: Vec::new(),
+            last_write_post: BTreeMap::new(),
         },
     );
     db.push(DbWrite::UpsertSession {
@@ -694,14 +786,72 @@ fn pre_tool_reply(
              Use a different file, wait, or ask the owner to release it."
         )));
     }
-    let warn: Vec<&OverlapInfo> = overlaps.iter().filter(|o| o.level != "BLOCK").collect();
-    if warn.is_empty() {
-        return HookReply::none();
+    // A WARN is sent again only if it is new or changed. A BLOCK is never held back (see above).
+    let fresh: Vec<&OverlapInfo> = overlaps
+        .iter()
+        .filter(|o| o.level != "BLOCK" && !info.seen.contains(&o.key()))
+        .collect();
+    let mut parts: Vec<String> = Vec::new();
+    if let Some(text) = take_pending_text(info) {
+        parts.push(text);
     }
-    for overlap in &warn {
-        info.seen.insert(overlap.key());
+    if !fresh.is_empty() {
+        remember_seen(info, &fresh);
+        parts.push(describe_overlaps(&fresh));
     }
-    HookReply::context(&describe_overlaps(&warn))
+    context_or_none(&parts)
+}
+
+/// Remember the keys of overlaps that the session has now seen.
+fn remember_seen(info: &mut SessionInfo, fresh: &[&OverlapInfo]) {
+    if info.seen.len() > MAX_SEEN {
+        info.seen.clear();
+    }
+    info.seen.extend(fresh.iter().map(|o| o.key()));
+}
+
+fn context_or_none(parts: &[String]) -> HookReply {
+    if parts.is_empty() {
+        HookReply::none()
+    } else {
+        HookReply::context(&parts.join(" "))
+    }
+}
+
+/// Make a short list of paths: at most `MAX_ALERT_PATHS`, then "and N more".
+fn path_list(paths: &[String]) -> String {
+    let mut items: Vec<String> = paths.iter().take(MAX_ALERT_PATHS).cloned().collect();
+    if paths.len() > MAX_ALERT_PATHS {
+        items.push(format!("and {} more", paths.len() - MAX_ALERT_PATHS));
+    }
+    items.join(", ")
+}
+
+/// Take all pending alerts of a session and make the text. Each alert is delivered once.
+fn take_pending_text(info: &mut SessionInfo) -> Option<String> {
+    if info.pending.is_empty() {
+        return None;
+    }
+    let mut by_writer: BTreeMap<String, Vec<String>> = BTreeMap::new();
+    for alert in info.pending.drain(..) {
+        by_writer.entry(alert.writer).or_default().push(alert.path);
+    }
+    let parts: Vec<String> = by_writer
+        .into_iter()
+        .map(|(writer, paths)| {
+            let (noun, pronoun) = if paths.len() == 1 {
+                ("this file", "it")
+            } else {
+                ("these files", "them")
+            };
+            format!(
+                "ALERT: session {writer} changed {} with a shell command. You claim {noun}. \
+                 Read {pronoun} again before you edit {pronoun}.",
+                path_list(&paths)
+            )
+        })
+        .collect();
+    Some(parts.join(" "))
 }
 
 fn coord_tool_is_write(name: &str) -> bool {
@@ -768,15 +918,137 @@ fn prompt_reply(engine: &mut Engine, key: &str, at: &str) -> HookReply {
         .iter()
         .filter(|o| !info.seen.contains(&o.key()))
         .collect();
-    let reply = if fresh.is_empty() {
-        HookReply::none()
-    } else {
-        HookReply::context(&describe_overlaps(&fresh))
-    };
-    let keys: Vec<String> = fresh.iter().map(|o| o.key()).collect();
-    info.seen.extend(keys);
+    let mut parts: Vec<String> = Vec::new();
+    if let Some(text) = take_pending_text(info) {
+        parts.push(text);
+    }
+    if !fresh.is_empty() {
+        parts.push(describe_overlaps(&fresh));
+    }
+    remember_seen(info, &fresh);
     info.overlaps = overlaps;
-    reply
+    context_or_none(&parts)
+}
+
+/// Result of `apply_shell_writes`.
+#[derive(Debug, Default)]
+pub struct ShellOutcome {
+    /// Event log writes (metadata only).
+    pub db: Vec<DbWrite>,
+    /// Text for the PostToolUse reply of the writer. `None` if no alert exists.
+    pub writer_context: Option<String>,
+}
+
+/// Send the paths that a shell tool changed to the coordinator as `fs_write` events.
+///
+/// `window_start` is the time of the first snapshot. A path is skipped if another session in the same
+/// worktree finished a write tool on it since `window_start`. That write is the more likely cause.
+/// Each alert goes to the writer (in the outcome) and to each claim owner (as a pending alert).
+pub fn apply_shell_writes(
+    engine: &mut Engine,
+    key: &str,
+    tool_name: &str,
+    changed: &[String],
+    window_start: DateTime<Utc>,
+    now: DateTime<Utc>,
+) -> ShellOutcome {
+    let mut outcome = ShellOutcome::default();
+    let Some(me) = engine.sessions.get(key) else {
+        return outcome;
+    };
+    if changed.is_empty() {
+        return outcome;
+    }
+    let repo_id = me.repo_id.clone();
+    let worktree = me.worktree.clone();
+    let at = time_text(now);
+    let mut alerts: Vec<(String, Vec<String>)> = Vec::new();
+    for path in changed.iter().take(shellwrite::MAX_CHANGED_PATHS) {
+        let lower = path.to_lowercase();
+        let other_wrote = engine.sessions.iter().any(|(name, info)| {
+            name != key
+                && info.worktree.eq_ignore_ascii_case(&worktree)
+                && info
+                    .last_write_post
+                    .get(&lower)
+                    .is_some_and(|time| *time >= window_start)
+        });
+        if other_wrote {
+            continue;
+        }
+        let result = engine.coord.apply(&json!({
+            "op": "fs_write", "session": key, "repo_id": repo_id, "path": path, "at": at,
+        }));
+        let Some(items) = result.get("alerts").and_then(Value::as_array) else {
+            continue;
+        };
+        for item in items {
+            let owners: Vec<String> = item
+                .get("sessions")
+                .and_then(Value::as_array)
+                .map(|list| {
+                    list.iter()
+                        .filter_map(Value::as_str)
+                        .filter(|name| *name != key)
+                        .map(str::to_owned)
+                        .collect()
+                })
+                .unwrap_or_default();
+            if !owners.is_empty() {
+                alerts.push((path.clone(), owners));
+            }
+        }
+    }
+    outcome.db.push(event(
+        &at,
+        key,
+        "FS_WRITE",
+        None,
+        Some(tool_name),
+        Some(json!({"changed": changed.len(), "alerts": alerts.len()})),
+    ));
+    for (path, owners) in &alerts {
+        for owner in owners {
+            if let Some(info) = engine.sessions.get_mut(owner) {
+                let alert = PendingAlert {
+                    writer: key.to_owned(),
+                    path: path.clone(),
+                };
+                if !info.pending.contains(&alert) {
+                    if info.pending.len() >= MAX_PENDING_ALERTS {
+                        info.pending.remove(0);
+                    }
+                    info.pending.push(alert);
+                }
+            }
+        }
+        outcome.db.push(event(
+            &at,
+            key,
+            "ALERT",
+            Some(path),
+            Some(tool_name),
+            Some(json!({"writer": key, "owners": owners})),
+        ));
+    }
+    if !alerts.is_empty() {
+        let items: Vec<String> = alerts
+            .iter()
+            .take(MAX_ALERT_PATHS)
+            .map(|(path, owners)| format!("{path} (claimed by {})", owners.join(", ")))
+            .collect();
+        let more = if alerts.len() > MAX_ALERT_PATHS {
+            format!(" and {} more", alerts.len() - MAX_ALERT_PATHS)
+        } else {
+            String::new()
+        };
+        outcome.writer_context = Some(format!(
+            "ALERT: your shell command changed files that other live sessions claim: {}{more}. \
+             Read the files again. Tell the user.",
+            items.join("; ")
+        ));
+    }
+    outcome
 }
 
 /// Apply the database writes in one transaction.

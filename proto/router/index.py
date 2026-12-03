@@ -58,6 +58,9 @@ was we were what when where which who why will with would you your
 QUESTION_WORDS = frozenset("implemented implement affected parts change changes".split())
 
 DEFAULT_WEIGHTS = (1.0, 1.0)  # (rel_path, summary)
+# Weight of the LLM behaviour column. It was fixed before the blind results were known.
+# It equals the weight of the summary column in the selected 3:1 setting.
+BEHAVIOUR_WEIGHT = 1.0
 
 
 def repo_id_for(path: str) -> str:
@@ -71,9 +74,18 @@ def _now() -> str:
     return datetime.datetime.now(datetime.timezone.utc).isoformat(timespec="seconds")
 
 
-def build_index(db_path: str, repos: list[str]) -> dict:
-    """Build a new database. An old file at db_path is replaced. Returns counts and the time used."""
+def build_index(db_path: str, repos: list[str], llm_summaries: str | None = None) -> dict:
+    """Build a new database. An old file at db_path is replaced. Returns counts and the time used.
+
+    With llm_summaries (path of the JSONL cache of llm_summaries.py), the full-text table has a fourth
+    column, behaviour. A unit without a cached text gets an empty column. Without it, the schema and
+    the scores stay as in M1.
+    """
     started = time.perf_counter()
+    behaviour: dict = {}
+    if llm_summaries:
+        import llm_summaries as llm  # local import: the default path needs no LLM code
+        behaviour = llm.load_cache(llm_summaries)
     path = Path(db_path)
     path.parent.mkdir(parents=True, exist_ok=True)
     for suffix in ("", "-wal", "-shm"):
@@ -84,8 +96,11 @@ def build_index(db_path: str, repos: list[str]) -> dict:
     conn = sqlite3.connect(str(path))
     try:
         conn.executescript(SCHEMA)
+        if llm_summaries:
+            conn.execute("DROP TABLE unit_fts")
+            conn.execute("CREATE VIRTUAL TABLE unit_fts USING fts5(unit_id UNINDEXED, rel_path, summary, behaviour)")
         conn.execute("INSERT INTO schema_version VALUES (1, ?)", (_now(),))
-        unit_count = 0
+        unit_count = with_behaviour = 0
         for repo in repos:
             repo = os.path.abspath(repo)
             repo_id = repo_id_for(repo)
@@ -98,8 +113,14 @@ def build_index(db_path: str, repos: list[str]) -> dict:
                 conn.execute("INSERT INTO unit VALUES (?, ?, ?, ?, ?, ?, 0, ?)",
                              (unit_id, repo_id, unit["rel_path"], unit["summary"], unit["source_hash"],
                               result["commit_sha"], now))
-                conn.execute("INSERT INTO unit_fts (unit_id, rel_path, summary) VALUES (?, ?, ?)",
-                             (unit_id, unit["rel_path"], unit["summary"]))
+                if llm_summaries:
+                    text = behaviour.get((repo_id, unit["rel_path"], unit["source_hash"]), "")
+                    with_behaviour += bool(text)
+                    conn.execute("INSERT INTO unit_fts (unit_id, rel_path, summary, behaviour) VALUES (?, ?, ?, ?)",
+                                 (unit_id, unit["rel_path"], unit["summary"], text))
+                else:
+                    conn.execute("INSERT INTO unit_fts (unit_id, rel_path, summary) VALUES (?, ?, ?)",
+                                 (unit_id, unit["rel_path"], unit["summary"]))
                 unit_count += 1
             for src, dst in result["edges"]:
                 conn.execute("INSERT OR IGNORE INTO edge VALUES (?, ?, 'IMPORTS')",
@@ -107,7 +128,8 @@ def build_index(db_path: str, repos: list[str]) -> dict:
         conn.commit()
     finally:
         conn.close()
-    return {"repos": len(repos), "units": unit_count, "seconds": time.perf_counter() - started}
+    return {"repos": len(repos), "units": unit_count, "with_behaviour": with_behaviour,
+            "seconds": time.perf_counter() - started}
 
 
 def mark_stale(db: str | sqlite3.Connection, repo: str) -> dict:
@@ -149,7 +171,8 @@ def match_expression(query: str) -> str:
 
 
 _SQL = """
-SELECT u.unit_id, u.repo_id, u.rel_path, -bm25(unit_fts, 0.0, ?, ?) AS score, u.summary, u.commit_sha, u.stale
+SELECT u.unit_id, u.repo_id, u.rel_path, -bm25(unit_fts, 0.0, ?, ?{extra_weight}) AS score, u.summary,
+       u.commit_sha, u.stale{extra_column}
 FROM unit_fts JOIN unit u ON u.unit_id = unit_fts.unit_id
 WHERE unit_fts MATCH ?{repo_filter}
 ORDER BY score DESC, u.unit_id
@@ -157,26 +180,41 @@ LIMIT ?
 """
 
 
+def has_behaviour(conn: sqlite3.Connection) -> bool:
+    """True when the full-text table has the behaviour column (built with llm_summaries)."""
+    return any(row[1] == "behaviour" for row in conn.execute("PRAGMA table_info(unit_fts)"))
+
+
 def route(db: str | sqlite3.Connection, query: str, k: int = 5, repo_id: str | None = None,
-          w_path: float = DEFAULT_WEIGHTS[0], w_summary: float = DEFAULT_WEIGHTS[1]) -> list[dict]:
+          w_path: float = DEFAULT_WEIGHTS[0], w_summary: float = DEFAULT_WEIGHTS[1],
+          w_behaviour: float = BEHAVIOUR_WEIGHT) -> list[dict]:
     """Return the k best units for the query: unit_id, rel_path, score, summary, commit_sha, stale.
 
     A higher score is better. w_path and w_summary are the FTS5 bm25 column weights.
+    A database built with llm_summaries has a behaviour column. Then w_behaviour is its weight,
+    and each result also has the key "behaviour".
     """
     expression = match_expression(query)
     if not expression:
         return []
     conn, owned = _connect(db)
     try:
-        args: list = [w_path, w_summary, expression]
+        extra = has_behaviour(conn)
+        args: list = [w_path, w_summary] + ([w_behaviour] if extra else []) + [expression]
         repo_filter = ""
         if repo_id:
             repo_filter = " AND u.repo_id = ?"
             args.append(repo_id)
         args.append(k)
-        rows = conn.execute(_SQL.format(repo_filter=repo_filter), args).fetchall()
+        sql = _SQL.format(repo_filter=repo_filter, extra_weight=", ?" if extra else "",
+                          extra_column=", unit_fts.behaviour" if extra else "")
+        rows = conn.execute(sql, args).fetchall()
     finally:
         if owned:
             conn.close()
-    return [{"unit_id": r[0], "repo_id": r[1], "rel_path": r[2], "score": r[3], "summary": r[4],
-             "commit_sha": r[5], "stale": bool(r[6])} for r in rows]
+    results = [{"unit_id": r[0], "repo_id": r[1], "rel_path": r[2], "score": r[3], "summary": r[4],
+                "commit_sha": r[5], "stale": bool(r[6])} for r in rows]
+    if extra:
+        for result, row in zip(results, rows):
+            result["behaviour"] = row[7]
+    return results

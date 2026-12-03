@@ -210,6 +210,32 @@ fn open_twice_is_idempotent() {
 }
 
 #[test]
+fn secondary_and_read_only_connections_work_with_a_writer() {
+    let dir = TempDir::new("second");
+    let db = dir.path().join("matricis.db");
+    let main = store::open(&db).unwrap();
+    let reader = store::open_read_only(&db).unwrap();
+    let second = store::open_secondary(&db).unwrap();
+    assert_eq!(count(&second, "PRAGMA foreign_keys"), 1);
+    // A write on the second connection is visible to the reader after the commit.
+    second
+        .execute(
+            "INSERT INTO repo (repo_id, root_path, created_at) VALUES ('r', 'p', 't')",
+            [],
+        )
+        .unwrap();
+    assert_eq!(count(&reader, "SELECT COUNT(*) FROM repo"), 1);
+    // The reader cannot write.
+    assert!(reader.execute("DELETE FROM repo", []).is_err());
+    // A reader does not wait for a write lock that another connection holds.
+    main.execute_batch("BEGIN IMMEDIATE").unwrap();
+    let started = Instant::now();
+    assert_eq!(count(&reader, "SELECT COUNT(*) FROM repo"), 1);
+    assert!(started.elapsed().as_millis() < 500);
+    main.execute_batch("ROLLBACK").unwrap();
+}
+
+#[test]
 fn open_in_memory_has_the_schema() {
     let conn = store::open_in_memory().unwrap();
     assert_eq!(count(&conn, "SELECT COUNT(*) FROM schema_version"), 1);

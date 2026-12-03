@@ -1,0 +1,222 @@
+//! Parse the command line. The parser is small and has no dependencies.
+
+/// A parsed command.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Command {
+    Help,
+    Version,
+    Status,
+    Route {
+        query: String,
+        repo: Option<String>,
+        k: Option<u32>,
+    },
+    Index {
+        repos: Vec<String>,
+    },
+    DaemonStart,
+    DaemonStop,
+    DaemonStatus,
+    Install {
+        dry_run: bool,
+    },
+    Uninstall {
+        dry_run: bool,
+    },
+}
+
+/// Text for `matricis --help`.
+pub const USAGE: &str = "\
+matricis: command line tool for the Matricis daemon
+
+Usage:
+  matricis status                          Show live sessions and claims.
+  matricis route <query...> [--repo <path>] [--k N]
+                                           Show the best folders for a query.
+  matricis index <repo path...>            Index one or more git repos.
+  matricis daemon start|stop|status        Control the daemon (matricisd).
+  matricis install [--dry-run]             Copy the programs, add the hooks and the autostart entry.
+  matricis uninstall [--dry-run]           Remove the hooks and the autostart entry.
+  matricis --help | --version
+
+Exit codes: 0 = done, 1 = failed or daemon off, 2 = wrong arguments.
+";
+
+fn take_value(
+    args: &[String],
+    index: &mut usize,
+    inline: Option<&str>,
+    flag: &str,
+) -> Result<String, String> {
+    if let Some(value) = inline {
+        return Ok(value.to_owned());
+    }
+    *index += 1;
+    match args.get(*index) {
+        Some(value) => Ok(value.clone()),
+        None => Err(format!("The option {flag} needs a value.")),
+    }
+}
+
+fn parse_route(args: &[String]) -> Result<Command, String> {
+    let mut words: Vec<&str> = Vec::new();
+    let mut repo = None;
+    let mut k = None;
+    let mut only_words = false;
+    let mut index = 0;
+    while index < args.len() {
+        let arg = args[index].as_str();
+        if only_words || !arg.starts_with("--") {
+            words.push(arg);
+        } else if arg == "--" {
+            only_words = true;
+        } else {
+            let (flag, inline) = match arg.split_once('=') {
+                Some((flag, value)) => (flag, Some(value)),
+                None => (arg, None),
+            };
+            match flag {
+                "--repo" => repo = Some(take_value(args, &mut index, inline, flag)?),
+                "--k" => {
+                    let text = take_value(args, &mut index, inline, flag)?;
+                    match text.parse::<u32>() {
+                        Ok(value) if (1..=10).contains(&value) => k = Some(value),
+                        _ => return Err("The value of --k must be a number from 1 to 10.".into()),
+                    }
+                }
+                _ => return Err(format!("Unknown option for route: {arg}")),
+            }
+        }
+        index += 1;
+    }
+    let query = words.join(" ");
+    if query.trim().is_empty() {
+        return Err("The route command needs a query. Example: matricis route login form".into());
+    }
+    Ok(Command::Route { query, repo, k })
+}
+
+fn parse_flags_dry_run(args: &[String], name: &str) -> Result<bool, String> {
+    let mut dry_run = false;
+    for arg in args {
+        match arg.as_str() {
+            "--dry-run" => dry_run = true,
+            other => return Err(format!("Unknown argument for {name}: {other}")),
+        }
+    }
+    Ok(dry_run)
+}
+
+/// Parse the arguments after the program name.
+pub fn parse(args: &[String]) -> Result<Command, String> {
+    let Some(first) = args.first() else {
+        return Ok(Command::Help);
+    };
+    let rest = &args[1..];
+    match first.as_str() {
+        "-h" | "--help" | "help" => Ok(Command::Help),
+        "-V" | "--version" | "version" => Ok(Command::Version),
+        "status" if rest.is_empty() => Ok(Command::Status),
+        "status" => Err("The status command takes no arguments.".into()),
+        "route" => parse_route(rest),
+        "index" => {
+            if rest.is_empty() {
+                return Err("The index command needs at least one repo path.".into());
+            }
+            if let Some(flag) = rest.iter().find(|a| a.starts_with("--")) {
+                return Err(format!("Unknown option for index: {flag}"));
+            }
+            Ok(Command::Index {
+                repos: rest.to_vec(),
+            })
+        }
+        "daemon" => match rest {
+            [word] if word == "start" => Ok(Command::DaemonStart),
+            [word] if word == "stop" => Ok(Command::DaemonStop),
+            [word] if word == "status" => Ok(Command::DaemonStatus),
+            _ => Err("Use: matricis daemon start|stop|status".into()),
+        },
+        "install" => Ok(Command::Install {
+            dry_run: parse_flags_dry_run(rest, "install")?,
+        }),
+        "uninstall" => Ok(Command::Uninstall {
+            dry_run: parse_flags_dry_run(rest, "uninstall")?,
+        }),
+        other => Err(format!("Unknown command: {other}. Run: matricis --help")),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn p(items: &[&str]) -> Result<Command, String> {
+        let args: Vec<String> = items.iter().map(|s| s.to_string()).collect();
+        parse(&args)
+    }
+
+    #[test]
+    fn no_arguments_gives_help() {
+        assert_eq!(p(&[]), Ok(Command::Help));
+        assert_eq!(p(&["--help"]), Ok(Command::Help));
+        assert_eq!(p(&["--version"]), Ok(Command::Version));
+    }
+
+    #[test]
+    fn route_joins_words_and_reads_flags() {
+        assert_eq!(
+            p(&["route", "login", "form", "--repo", "C:\\r", "--k", "3"]),
+            Ok(Command::Route {
+                query: "login form".into(),
+                repo: Some("C:\\r".into()),
+                k: Some(3)
+            })
+        );
+        assert_eq!(
+            p(&["route", "--k=2", "a", "--", "--odd"]),
+            Ok(Command::Route {
+                query: "a --odd".into(),
+                repo: None,
+                k: Some(2)
+            })
+        );
+    }
+
+    #[test]
+    fn route_rejects_bad_input() {
+        assert!(p(&["route"]).is_err());
+        assert!(p(&["route", "a", "--k", "0"]).is_err());
+        assert!(p(&["route", "a", "--k", "11"]).is_err());
+        assert!(p(&["route", "a", "--k"]).is_err());
+        assert!(p(&["route", "a", "--bad"]).is_err());
+    }
+
+    #[test]
+    fn daemon_and_install_commands() {
+        assert_eq!(p(&["daemon", "start"]), Ok(Command::DaemonStart));
+        assert_eq!(p(&["daemon", "stop"]), Ok(Command::DaemonStop));
+        assert_eq!(p(&["daemon", "status"]), Ok(Command::DaemonStatus));
+        assert!(p(&["daemon"]).is_err());
+        assert!(p(&["daemon", "x"]).is_err());
+        assert_eq!(
+            p(&["install", "--dry-run"]),
+            Ok(Command::Install { dry_run: true })
+        );
+        assert_eq!(p(&["uninstall"]), Ok(Command::Uninstall { dry_run: false }));
+        assert!(p(&["install", "--force"]).is_err());
+    }
+
+    #[test]
+    fn index_needs_paths() {
+        assert!(p(&["index"]).is_err());
+        assert_eq!(
+            p(&["index", "a", "b"]),
+            Ok(Command::Index {
+                repos: vec!["a".into(), "b".into()]
+            })
+        );
+        assert!(p(&["index", "--x"]).is_err());
+        assert!(p(&["status", "x"]).is_err());
+        assert!(p(&["bogus"]).is_err());
+    }
+}

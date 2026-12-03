@@ -6,6 +6,7 @@ The daemon `matricisd` is one process for each user (D-005). It listens on `127.
 
 - Folder: `%APPDATA%\matricis\` (env `MATRICIS_HOME` overrides it; tests use it).
 - `config.toml`: `port = 47700` (default if the file or key is missing).
+- `config.toml` can also hold `git_timeout_ms = 150` (20 to 2000). It is the time limit of one git call in the shell-write detection.
 - `token`: one line, 64 lower-case hex characters. The daemon creates it at first start. Only the current user can read it.
 - Database: `%APPDATA%\matricis\matricis.db`.
 
@@ -48,7 +49,22 @@ The daemon `matricisd` is one process for each user (D-005). It listens on `127.
 | SessionStart | `register` (session = tool + ":" + session_id; repo_id from cwd; worktree = cwd git top level) |
 | UserPromptSubmit | heartbeat; `context` with new overlaps only |
 | PreToolUse | `pre_tool` with paths from tool_input (file_path, path, notebook_path, apply_patch headers) |
-| PostToolUse | `post_tool`; for shell tools, `fs_write` for each changed path, with the writer session |
+| PostToolUse | `post_tool`; for shell tools, `fs_write` for each changed path, with the writer session (see below) |
 | Stop, SessionEnd | `end` on SessionEnd; Stop is a heartbeat |
 
 A session that sends a hook event before SessionStart is registered at that event.
+
+## Shell-write detection and alerts (daemon)
+
+- Shell tools (Claude Code `Bash` and `PowerShell`; Codex `shell`, `local_shell`, `shell_command`, `exec_command`, `exec`,
+  `container.exec`, `unified_exec`) are never blocked.
+- At PreToolUse of a shell tool, the daemon takes a snapshot of the session worktree: the paths from
+  `git status --porcelain=v1 -z --untracked-files=all`, each with file size and modified time. It reads no file content.
+  At PostToolUse it takes a second snapshot (matched by `tool_use_id`, else the last snapshot of the session).
+  A path that is new in the second snapshot, or has another size or modified time, is an `fs_write` event of this session.
+- One git call has a time limit (default 150 ms). On a timeout or an error the daemon skips the detection (fail open).
+- An alert goes to the writer and to each claim owner.
+  - The writer gets `action: context` in the PostToolUse reply. The hook client writes it as `additionalContext`.
+  - Each owner gets the alert once, in the context of its next UserPromptSubmit or PreToolUse reply.
+- A WARN context is sent again only if the overlap is new or changed. A BLOCK is never held back.
+- The event log has the kinds `FS_WRITE` (counts only) and `ALERT` (writer, owners, relative path). It has no command text.

@@ -1,0 +1,379 @@
+//! Connection to the daemon, and the commands `daemon start`, `daemon stop` and `daemon status`.
+
+use crate::http::{self, HttpError};
+use std::fs;
+use std::path::{Path, PathBuf};
+use std::process::{Command, Stdio};
+use std::time::{Duration, Instant};
+
+/// Time that `daemon start` waits for the health check.
+pub const START_WAIT: Duration = Duration::from_secs(3);
+/// Read timeout for short requests.
+pub const SHORT_TIMEOUT: Duration = Duration::from_secs(10);
+/// Read timeout for indexing.
+pub const INDEX_TIMEOUT: Duration = Duration::from_secs(300);
+/// Name of the file that holds the output of the daemon at start.
+pub const LOG_FILE: &str = "matricisd.log";
+
+/// Where the daemon listens and how to log in.
+#[derive(Debug, Clone)]
+pub struct Target {
+    pub dir: PathBuf,
+    pub port: u16,
+}
+
+impl Target {
+    /// Find the folder and the port from the environment and `config.toml`.
+    pub fn from_env() -> Result<Self, String> {
+        let dir = matricisd::config::config_dir_from_env().ok_or(
+            "Cannot find the configuration folder. Set MATRICIS_HOME or APPDATA.".to_owned(),
+        )?;
+        let port = matricisd::config::read_port(&dir);
+        Ok(Self { dir, port })
+    }
+
+    /// Read the token file. A missing file means that the daemon never started.
+    pub fn token(&self) -> Result<String, String> {
+        let path = self.dir.join("token");
+        let text = fs::read_to_string(&path).map_err(|_| {
+            format!(
+                "The daemon is off. No token file in {}. Run: matricis daemon start",
+                self.dir.display()
+            )
+        })?;
+        let token = text.trim();
+        if matricisd::config::is_valid_token(token) {
+            Ok(token.to_owned())
+        } else {
+            Err(format!(
+                "The token file {} is not valid. Start the daemon to make a new one.",
+                path.display()
+            ))
+        }
+    }
+
+    /// Return true if the health check answers.
+    pub fn healthy(&self) -> bool {
+        matches!(
+            http::request(self.port, "GET", "/v0/health", None, None, Duration::from_secs(2)),
+            Ok(reply) if reply.status == 200
+        )
+    }
+
+    /// Send an authorized request. Return the parsed JSON body of a 200 response.
+    pub fn call(
+        &self,
+        method: &str,
+        path: &str,
+        body: Option<&str>,
+        timeout: Duration,
+    ) -> Result<serde_json::Value, String> {
+        let token = self.token()?;
+        let reply = http::request(self.port, method, path, Some(&token), body, timeout)
+            .map_err(|error| match error {
+                HttpError::Off => format!(
+                    "The daemon is off (nothing listens on 127.0.0.1:{}). Run: matricis daemon start",
+                    self.port
+                ),
+                other => other.to_string(),
+            })?;
+        let json: serde_json::Value = serde_json::from_slice(&reply.body)
+            .map_err(|e| format!("The daemon sent no valid JSON (HTTP {}): {e}", reply.status))?;
+        if reply.status == 200 {
+            return Ok(json);
+        }
+        let code = json
+            .get("error")
+            .and_then(|v| v.as_str())
+            .unwrap_or("ERROR");
+        let message = json.get("message").and_then(|v| v.as_str()).unwrap_or("");
+        let hint = if reply.status == 401 {
+            " The token file may belong to another daemon. Restart the daemon."
+        } else {
+            ""
+        };
+        Err(format!(
+            "The daemon refused the request (HTTP {}, {code}): {message}{hint}",
+            reply.status
+        ))
+    }
+}
+
+/// Find matricisd.exe. Look next to this program first, then in the install folder.
+pub fn find_daemon_exe(own_dir: Option<&Path>, bin_dir: Option<&Path>) -> Option<PathBuf> {
+    [own_dir, bin_dir]
+        .into_iter()
+        .flatten()
+        .map(|dir| dir.join("matricisd.exe"))
+        .find(|path| path.is_file())
+}
+
+/// `matricis daemon start`. Return the exit code.
+pub fn start(target: &Target, daemon_exe: Option<PathBuf>) -> i32 {
+    if target.healthy() {
+        println!(
+            "The daemon is already running on 127.0.0.1:{}.",
+            target.port
+        );
+        return 0;
+    }
+    let Some(exe) = daemon_exe else {
+        eprintln!("Cannot find matricisd.exe next to matricis.exe or in the install folder. Run: matricis install");
+        return 1;
+    };
+    if let Err(error) = fs::create_dir_all(&target.dir) {
+        eprintln!("Cannot create {}: {error}", target.dir.display());
+        return 1;
+    }
+    let log_path = target.dir.join(LOG_FILE);
+    let log = fs::File::create(&log_path).ok();
+    let mut command = Command::new(&exe);
+    command.stdin(Stdio::null()).stdout(Stdio::null());
+    match log {
+        Some(file) => command.stderr(Stdio::from(file)),
+        None => command.stderr(Stdio::null()),
+    };
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        make_std_handles_private();
+        const DETACHED_PROCESS: u32 = 0x0000_0008;
+        const CREATE_NEW_PROCESS_GROUP: u32 = 0x0000_0200;
+        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+        command.creation_flags(DETACHED_PROCESS | CREATE_NEW_PROCESS_GROUP | CREATE_NO_WINDOW);
+    }
+    let mut child = match command.spawn() {
+        Ok(child) => child,
+        Err(error) => {
+            eprintln!("Cannot start {}: {error}", exe.display());
+            return 1;
+        }
+    };
+    let deadline = Instant::now() + START_WAIT;
+    while Instant::now() < deadline {
+        if target.healthy() {
+            println!(
+                "The daemon is running on 127.0.0.1:{} ({}).",
+                target.port,
+                exe.display()
+            );
+            return 0;
+        }
+        if let Ok(Some(status)) = child.try_wait() {
+            eprintln!("The daemon stopped at once ({status}).");
+            print_log_tail(&log_path);
+            return 1;
+        }
+        std::thread::sleep(Duration::from_millis(100));
+    }
+    eprintln!(
+        "The daemon did not answer within {} s. Log file: {}",
+        START_WAIT.as_secs(),
+        log_path.display()
+    );
+    print_log_tail(&log_path);
+    1
+}
+
+/// Windows lets a new process inherit every inheritable handle of its parent.
+/// If the daemon kept our output pipe, a caller that reads our output would wait for ever.
+/// This function marks our own standard handles as not inheritable. It runs just before the spawn.
+#[cfg(windows)]
+fn make_std_handles_private() {
+    use std::ffi::c_void;
+    #[link(name = "kernel32")]
+    extern "system" {
+        fn GetStdHandle(which: u32) -> *mut c_void;
+        fn SetHandleInformation(handle: *mut c_void, mask: u32, flags: u32) -> i32;
+    }
+    const HANDLE_FLAG_INHERIT: u32 = 1;
+    // STD_INPUT_HANDLE, STD_OUTPUT_HANDLE and STD_ERROR_HANDLE as unsigned values.
+    for which in [-10i32, -11, -12] {
+        // SAFETY: GetStdHandle only reads the process table. SetHandleInformation gets a
+        // handle value from GetStdHandle. A bad value makes the call fail, and we ignore the result.
+        unsafe {
+            let handle = GetStdHandle(which as u32);
+            if !handle.is_null() && handle as isize != -1 {
+                SetHandleInformation(handle, HANDLE_FLAG_INHERIT, 0);
+            }
+        }
+    }
+}
+
+fn print_log_tail(path: &Path) {
+    if let Ok(text) = fs::read_to_string(path) {
+        for line in text
+            .lines()
+            .rev()
+            .take(5)
+            .collect::<Vec<_>>()
+            .into_iter()
+            .rev()
+        {
+            eprintln!("  {line}");
+        }
+    }
+}
+
+/// `matricis daemon status`. Return the exit code.
+pub fn status(target: &Target) -> i32 {
+    if target.healthy() {
+        println!(
+            "The daemon is running on 127.0.0.1:{}. Folder: {}",
+            target.port,
+            target.dir.display()
+        );
+        0
+    } else {
+        println!(
+            "The daemon is off (no answer on 127.0.0.1:{}). Run: matricis daemon start",
+            target.port
+        );
+        1
+    }
+}
+
+/// Find the process id that listens on 127.0.0.1:port in the output of `netstat -ano`.
+/// The match uses the address columns only, so it works in all languages.
+pub fn parse_netstat_listener(text: &str, port: u16) -> Option<u32> {
+    let local_suffix = format!(":{port}");
+    text.lines().find_map(|line| {
+        let fields: Vec<&str> = line.split_whitespace().collect();
+        if fields.len() < 4 || !fields[0].eq_ignore_ascii_case("tcp") {
+            return None;
+        }
+        let local = fields[1];
+        let foreign = fields[2];
+        let is_listener = foreign.ends_with(":0");
+        if is_listener && local.ends_with(&local_suffix) && !local.starts_with('[') {
+            fields.last()?.parse().ok()
+        } else {
+            None
+        }
+    })
+}
+
+/// Read the image name from the output of `tasklist /FO CSV /NH`.
+pub fn parse_tasklist_name(text: &str) -> Option<String> {
+    let line = text.lines().find(|l| l.starts_with('"'))?;
+    let name = line.trim_start_matches('"').split('"').next()?;
+    Some(name.to_owned())
+}
+
+fn run_text(program: &str, args: &[&str]) -> Result<String, String> {
+    let output = Command::new(program)
+        .args(args)
+        .stdin(Stdio::null())
+        .output()
+        .map_err(|e| format!("Cannot run {program}: {e}"))?;
+    Ok(String::from_utf8_lossy(&output.stdout).into_owned())
+}
+
+/// `matricis daemon stop`. The daemon has no stop endpoint.
+/// The function finds the process that listens on the daemon port, checks that it is
+/// matricisd.exe, and ends it with taskkill. The daemon stores data with SQLite in WAL mode,
+/// so a forced end does not damage the database.
+pub fn stop(target: &Target) -> i32 {
+    if !target.healthy() {
+        println!("The daemon is not running.");
+        return 0;
+    }
+    if !cfg!(windows) {
+        eprintln!("The command daemon stop works on Windows only.");
+        return 1;
+    }
+    let pid = match run_text("netstat", &["-ano", "-p", "TCP"])
+        .map(|text| parse_netstat_listener(&text, target.port))
+    {
+        Ok(Some(pid)) => pid,
+        Ok(None) => {
+            eprintln!(
+                "Cannot find the process that listens on port {}.",
+                target.port
+            );
+            return 1;
+        }
+        Err(message) => {
+            eprintln!("{message}");
+            return 1;
+        }
+    };
+    let filter = format!("PID eq {pid}");
+    let name = run_text("tasklist", &["/FI", &filter, "/FO", "CSV", "/NH"])
+        .ok()
+        .and_then(|text| parse_tasklist_name(&text));
+    if !name
+        .as_deref()
+        .is_some_and(|n| n.eq_ignore_ascii_case("matricisd.exe"))
+    {
+        eprintln!(
+            "The process {pid} on port {} is {}, not matricisd.exe. It is not stopped.",
+            target.port,
+            name.as_deref().unwrap_or("unknown")
+        );
+        return 1;
+    }
+    let pid_text = pid.to_string();
+    let killed = Command::new("taskkill")
+        .args(["/PID", &pid_text, "/F"])
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .status();
+    if !killed.is_ok_and(|s| s.success()) {
+        eprintln!("taskkill could not end the process {pid}.");
+        return 1;
+    }
+    let deadline = Instant::now() + START_WAIT;
+    while Instant::now() < deadline {
+        if !target.healthy() {
+            println!("The daemon is stopped (process {pid}).");
+            return 0;
+        }
+        std::thread::sleep(Duration::from_millis(100));
+    }
+    eprintln!("The daemon still answers after taskkill.");
+    1
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const NETSTAT: &str = "\
+Active Connections
+
+  Proto  Local Address          Foreign Address        State           PID
+  TCP    0.0.0.0:135            0.0.0.0:0              LISTENING       1000
+  TCP    127.0.0.1:47700        0.0.0.0:0              LISTENING       4242
+  TCP    127.0.0.1:50000        127.0.0.1:47700        ESTABLISHED     555
+  TCP    [::]:47701             [::]:0                 LISTENING       777
+";
+
+    #[test]
+    fn netstat_finds_the_listener() {
+        assert_eq!(parse_netstat_listener(NETSTAT, 47700), Some(4242));
+        assert_eq!(parse_netstat_listener(NETSTAT, 47701), None);
+        assert_eq!(parse_netstat_listener(NETSTAT, 9), None);
+        assert_eq!(parse_netstat_listener("", 47700), None);
+    }
+
+    #[test]
+    fn tasklist_name_is_read() {
+        assert_eq!(
+            parse_tasklist_name("\"matricisd.exe\",\"4242\",\"Console\",\"1\",\"9,000 K\"\r\n"),
+            Some("matricisd.exe".to_owned())
+        );
+        assert_eq!(
+            parse_tasklist_name("INFO: No tasks are running which match the specified criteria."),
+            None
+        );
+    }
+
+    #[test]
+    fn daemon_exe_search_prefers_own_folder() {
+        assert_eq!(find_daemon_exe(None, None), None);
+        let missing = Path::new("Z:\\no\\such\\folder");
+        assert_eq!(find_daemon_exe(Some(missing), Some(missing)), None);
+    }
+}

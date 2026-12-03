@@ -3,11 +3,14 @@
 //! Rules:
 //! - `MATRICIS_HOME` overrides the folder. The default is `%APPDATA%\matricis`.
 //! - `config.toml` holds the line `port = N`. The default port is 47700.
+//! - `config.toml` can hold the line `git_timeout_ms = N` (20 to 2000). The default is 150.
+//!   It is the time limit of one git call in the shell-write detection.
 //! - The token file holds 64 lower-case hex characters. The daemon creates it at first start.
 
 use std::fs;
 use std::io::{self, Write};
 use std::path::{Path, PathBuf};
+use std::time::Duration;
 
 /// Port that the daemon uses when `config.toml` gives no valid port.
 pub const DEFAULT_PORT: u16 = 47700;
@@ -54,6 +57,36 @@ pub fn read_port(dir: &Path) -> u16 {
     fs::read_to_string(dir.join("config.toml"))
         .map(|text| parse_port(&text))
         .unwrap_or(DEFAULT_PORT)
+}
+
+/// Smallest and largest value of `git_timeout_ms`.
+pub const MIN_GIT_TIMEOUT_MS: u64 = 20;
+pub const MAX_GIT_TIMEOUT_MS: u64 = 2000;
+
+/// Read `git_timeout_ms` from the text of `config.toml`. Return `None` if no valid line exists.
+pub fn parse_git_timeout_ms(text: &str) -> Option<u64> {
+    for line in text.lines() {
+        let line = line.split('#').next().unwrap_or("").trim();
+        if let Some((key, value)) = line.split_once('=') {
+            if key.trim() == "git_timeout_ms" {
+                if let Ok(ms) = value.trim().parse::<u64>() {
+                    if (MIN_GIT_TIMEOUT_MS..=MAX_GIT_TIMEOUT_MS).contains(&ms) {
+                        return Some(ms);
+                    }
+                }
+            }
+        }
+    }
+    None
+}
+
+/// Read the time limit of one git call. A missing file or line gives the default.
+pub fn read_git_timeout(dir: &Path) -> Duration {
+    fs::read_to_string(dir.join("config.toml"))
+        .ok()
+        .and_then(|text| parse_git_timeout_ms(&text))
+        .map(Duration::from_millis)
+        .unwrap_or(crate::shellwrite::GIT_TIMEOUT)
 }
 
 /// Write bytes as lower-case hex text.
@@ -124,6 +157,22 @@ pub fn constant_time_eq(left: &[u8], right: &[u8]) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn git_timeout_is_read_and_limited() {
+        assert_eq!(parse_git_timeout_ms("git_timeout_ms = 300"), Some(300));
+        assert_eq!(
+            parse_git_timeout_ms(
+                "port = 1
+git_timeout_ms=40 # note"
+            ),
+            Some(40)
+        );
+        assert_eq!(parse_git_timeout_ms("git_timeout_ms = 5"), None);
+        assert_eq!(parse_git_timeout_ms("git_timeout_ms = 99999"), None);
+        assert_eq!(parse_git_timeout_ms("git_timeout_ms = x"), None);
+        assert_eq!(parse_git_timeout_ms(""), None);
+    }
 
     #[test]
     fn config_dir_prefers_matricis_home() {

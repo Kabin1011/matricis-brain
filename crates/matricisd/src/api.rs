@@ -1,8 +1,9 @@
 //! HTTP layer of the daemon: state, middleware and endpoints (docs/api-v0.md).
 
 use crate::config::constant_time_eq;
-use crate::hooks::{self, Engine, HookError};
+use crate::hooks::{self, Engine, HookError, ShellStep};
 use crate::paths;
+use crate::shellwrite::{self, SnapshotStore};
 use axum::body::Bytes;
 use axum::extract::{DefaultBodyLimit, Request, State};
 use axum::http::{header, Method, StatusCode};
@@ -11,12 +12,14 @@ use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post};
 use axum::{Json, Router};
 use chrono::Utc;
-use matricis_core::{router, PROTOCOL_VERSION};
+use matricis_core::{router, store, PROTOCOL_VERSION};
 use rusqlite::Connection;
 use serde::Deserialize;
 use serde_json::{json, Value};
-use std::path::Path;
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard};
+use std::time::Duration;
 
 /// Maximum size of a request body in bytes.
 pub const MAX_BODY_BYTES: usize = 4 * 1024 * 1024;
@@ -28,7 +31,16 @@ pub const MAX_QUERY_CHARS: usize = 4000;
 struct Shared {
     token: String,
     engine: Mutex<Engine>,
+    /// Connection for hook writes. Only short transactions use it.
     db: Mutex<Connection>,
+    /// Read-only connection for route and status. It never waits for a writer (WAL).
+    read_db: Mutex<Connection>,
+    /// Path of the database file. A long job opens its own connection from it.
+    db_path: PathBuf,
+    /// Snapshots from PreToolUse of shell tools.
+    snapshots: Mutex<SnapshotStore>,
+    /// Time limit for one git call of the shell-write detection, in milliseconds.
+    git_timeout_ms: AtomicU64,
 }
 
 /// State of the daemon. Cloning is cheap.
@@ -41,12 +53,27 @@ fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
 }
 
 impl AppState {
-    pub fn new(token: String, conn: Connection) -> Self {
+    pub fn new(token: String, db_path: PathBuf, conn: Connection, read_conn: Connection) -> Self {
         Self(Arc::new(Shared {
             token,
             engine: Mutex::new(Engine::new()),
             db: Mutex::new(conn),
+            read_db: Mutex::new(read_conn),
+            db_path,
+            snapshots: Mutex::new(SnapshotStore::new()),
+            git_timeout_ms: AtomicU64::new(shellwrite::GIT_TIMEOUT.as_millis() as u64),
         }))
+    }
+
+    /// Set the time limit of one git call in the shell-write detection.
+    pub fn set_git_timeout(&self, timeout: Duration) {
+        self.0
+            .git_timeout_ms
+            .store(timeout.as_millis() as u64, Ordering::Relaxed);
+    }
+
+    fn git_timeout(&self) -> Duration {
+        Duration::from_millis(self.0.git_timeout_ms.load(Ordering::Relaxed))
     }
 
     /// Run a function with the database connection. Tests use this to read the event log.
@@ -55,15 +82,70 @@ impl AppState {
     }
 
     fn hook_blocking(&self, tool: &str, payload: &Value) -> Result<hooks::HookReply, HookError> {
-        let plan = {
+        let mut plan = {
             let mut engine = lock(&self.0.engine);
             hooks::handle(&mut engine, tool, payload, Utc::now())?
         };
+        // The git calls run outside of the engine lock. Other hooks do not wait for them.
+        if let Some(step) = plan.shell.take() {
+            self.shell_step(step, &mut plan);
+        }
         if let Err(error) = hooks::write_db(&mut lock(&self.0.db), &plan.db) {
             // The coordinator in memory is the truth. A log error must not change the reply.
             eprintln!("matricisd: database write failed: {error}");
         }
         Ok(plan.reply)
+    }
+
+    /// Do the snapshot work of one hook (shell-write detection). Every failure skips detection.
+    fn shell_step(&self, step: ShellStep, plan: &mut hooks::Plan) {
+        match step {
+            ShellStep::Forget { key } => lock(&self.0.snapshots).forget(&key),
+            ShellStep::Before {
+                key,
+                worktree,
+                use_id,
+            } => {
+                let taken_at = Utc::now();
+                let snapshot = shellwrite::take_snapshot(Path::new(&worktree), self.git_timeout());
+                lock(&self.0.snapshots).put(&key, use_id.as_deref(), taken_at, snapshot);
+            }
+            ShellStep::After {
+                key,
+                worktree,
+                use_id,
+                tool_name,
+            } => {
+                let stored = lock(&self.0.snapshots).take(&key, use_id.as_deref());
+                let Some((taken_at, Some(before))) = stored else {
+                    return;
+                };
+                let Some(after) =
+                    shellwrite::take_snapshot(Path::new(&worktree), self.git_timeout())
+                else {
+                    return;
+                };
+                let changed = shellwrite::diff(&before, &after);
+                if changed.is_empty() {
+                    return;
+                }
+                let outcome = {
+                    let mut engine = lock(&self.0.engine);
+                    hooks::apply_shell_writes(
+                        &mut engine,
+                        &key,
+                        &tool_name,
+                        &changed,
+                        taken_at,
+                        Utc::now(),
+                    )
+                };
+                plan.db.extend(outcome.db);
+                if let Some(text) = outcome.writer_context {
+                    plan.reply = hooks::HookReply::context(&text);
+                }
+            }
+        }
     }
 }
 
@@ -201,7 +283,7 @@ async fn route(State(state): State<AppState>, body: Bytes) -> Response {
         return invalid("/k", "The value k must be from 1 to 10.");
     }
     let result = tokio::task::spawn_blocking(move || {
-        let conn = lock(&state.0.db);
+        let conn = lock(&state.0.read_db);
         router::route(
             &conn,
             &request.query,
@@ -248,8 +330,9 @@ async fn index(State(state): State<AppState>, body: Bytes) -> Response {
             Some("/repo_root"),
         );
     };
+    // The index build has its own connection. It does not hold the hook write lock.
     let result = tokio::task::spawn_blocking(move || {
-        let conn = lock(&state.0.db);
+        let conn = store::open_secondary(&state.0.db_path).map_err(|e| e.to_string())?;
         router::index_repo_stats(&conn, Path::new(&roots.main))
     })
     .await;
@@ -268,7 +351,7 @@ async fn status(State(state): State<AppState>) -> Response {
         // Claims and overlaps come from the daemon tracker. The coordinator has no getter for them.
         let mut body = lock(&state.0.engine).snapshot(now);
         let sessions = {
-            let conn = lock(&state.0.db);
+            let conn = lock(&state.0.read_db);
             live_sessions(&conn, now)
         };
         body["protocol_version"] = json!(PROTOCOL_VERSION);
