@@ -11,6 +11,7 @@
 use rusqlite::{params, Connection, Transaction, TransactionBehavior};
 use serde::Serialize;
 use sha2::{Digest, Sha256};
+use std::cmp::Reverse;
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::fs;
 use std::path::Path;
@@ -24,6 +25,8 @@ pub struct RouteItem {
     pub summary: String,
     pub commit_sha: String,
     pub stale: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub behaviour: Option<String>,
 }
 
 /// Result of `index_repo_stats`.
@@ -66,6 +69,8 @@ pub const MAX_SUMMARY_CHARS: usize = 1500;
 pub const PATH_WEIGHT: f64 = 3.0;
 /// bm25 column weight of `unit_fts.summary`.
 pub const SUMMARY_WEIGHT: f64 = 1.0;
+/// bm25 column weight of `unit_fts.behaviour`.
+pub const BEHAVIOUR_WEIGHT: f64 = 1.0;
 /// Lowest and highest value of k in `route`.
 pub const MIN_K: usize = 1;
 pub const MAX_K: usize = 10;
@@ -76,6 +81,33 @@ const MAX_LISTED_UNITS: usize = 12;
 const MAX_FILE_BYTES: u64 = 300_000;
 const MAX_QUERY_TERMS: usize = 40;
 const MIN_SYMBOL_CHARS: usize = 6;
+/// Maximum length of the input sent to the behaviour model.
+pub const MAX_BEHAVIOUR_INPUT_CHARS: usize = 6000;
+const MAX_BEHAVIOUR_FILES: usize = 4;
+const BEHAVIOUR_EXCERPT_LINES: usize = 60;
+const BEHAVIOUR_LINE_CHARS: usize = 200;
+const MAX_BEHAVIOUR_FILE_LIST_CHARS: usize = 700;
+/// Prompt sent to the behaviour model.
+pub const BEHAVIOUR_PROMPT_PREFIX: &str = "You describe one software unit (a folder of a code repository) so that a search tool can find it.\nWrite 2 to 4 plain sentences. Say what the unit does for a user and which behaviour it implements.\nUse the words a person would use to ask about this behaviour. Do not repeat file names.\nDo not use markdown, lists or quotes. Give only the sentences.\n\n";
+const BEHAVIOUR_ENTRY_STEMS: &[&str] = &[
+    "index",
+    "main",
+    "app",
+    "server",
+    "service",
+    "services",
+    "controller",
+    "controllers",
+    "router",
+    "routes",
+    "handler",
+    "handlers",
+    "api",
+    "view",
+    "views",
+    "page",
+    "store",
+];
 
 const BUDGET_UNIT: usize = 80;
 const BUDGET_MANIFEST: usize = 250;
@@ -205,9 +237,21 @@ pub fn index_repo_stats(conn: &Connection, repo_root: &Path) -> Result<IndexStat
             params![id, repo_id, unit.rel_path, unit.summary, unit.source_hash, summary.commit_sha, now],
         )
         .map_err(sql_err)?;
+        let behaviour: Option<String> = tx
+            .query_row(
+                "SELECT text FROM unit_behaviour WHERE repo_id = ?1 AND unit = ?2 AND source_hash = ?3",
+                params![repo_id, unit.rel_path, unit.source_hash],
+                |row| row.get(0),
+            )
+            .ok();
         tx.execute(
-            "INSERT INTO unit_fts (unit_id, rel_path, summary) VALUES (?1, ?2, ?3)",
-            params![id, unit.rel_path, unit.summary],
+            "INSERT INTO unit_fts (unit_id, rel_path, summary, behaviour) VALUES (?1, ?2, ?3, ?4)",
+            params![
+                id,
+                unit.rel_path,
+                unit.summary,
+                behaviour.unwrap_or_default()
+            ],
         )
         .map_err(sql_err)?;
     }
@@ -278,16 +322,25 @@ pub fn route(
     let sql_err = |e: rusqlite::Error| e.to_string();
     let mut stmt = conn
         .prepare_cached(
-            "SELECT u.unit_id, u.rel_path, -bm25(unit_fts, 0.0, ?1, ?2) AS score, u.summary, u.commit_sha, u.stale \
+            "SELECT u.unit_id, u.rel_path, -bm25(unit_fts, 0.0, ?1, ?2, ?3) AS score, u.summary, u.commit_sha, u.stale, \
+             CASE WHEN b.source_hash = u.source_hash THEN b.text END \
              FROM unit_fts JOIN unit u ON u.unit_id = unit_fts.unit_id \
-             WHERE unit_fts MATCH ?3 AND (?4 IS NULL OR u.repo_id = ?4) \
+             LEFT JOIN unit_behaviour b ON b.repo_id = u.repo_id AND b.unit = u.rel_path \
+             WHERE unit_fts MATCH ?4 AND (?5 IS NULL OR u.repo_id = ?5) \
              ORDER BY score DESC, u.unit_id \
-             LIMIT ?5",
+             LIMIT ?6",
         )
         .map_err(sql_err)?;
     let rows = stmt
         .query_map(
-            params![PATH_WEIGHT, SUMMARY_WEIGHT, expression, repo_id, limit],
+            params![
+                PATH_WEIGHT,
+                SUMMARY_WEIGHT,
+                BEHAVIOUR_WEIGHT,
+                expression,
+                repo_id,
+                limit
+            ],
             |row| {
                 Ok(RouteItem {
                     unit_id: row.get(0)?,
@@ -296,6 +349,7 @@ pub fn route(
                     summary: row.get(3)?,
                     commit_sha: row.get(4)?,
                     stale: row.get::<_, i64>(5)? != 0,
+                    behaviour: row.get(6)?,
                 })
             },
         )
@@ -524,6 +578,192 @@ pub fn summarize_repo(repo_root: &Path) -> Result<RepoSummary, String> {
         units: out,
         edges,
     })
+}
+
+/// Return units that have no behaviour text for their current source hash.
+pub fn units_needing_behaviour(
+    conn: &Connection,
+    repo_root: &Path,
+) -> Vec<(String, String, String)> {
+    let repo_id = repo_id_for(repo_root);
+    let Ok(summary) = summarize_repo(repo_root) else {
+        return Vec::new();
+    };
+    let Ok(files) = tracked_files(repo_root) else {
+        return Vec::new();
+    };
+    let units: HashSet<String> = summary
+        .units
+        .iter()
+        .map(|unit| unit.rel_path.clone())
+        .collect();
+    let members = unit_members(&files, &units);
+    summary
+        .units
+        .into_iter()
+        .filter_map(|unit| {
+            let present = conn
+                .query_row(
+                    "SELECT 1 FROM unit_behaviour WHERE repo_id = ?1 AND unit = ?2 AND source_hash = ?3 AND text <> ''",
+                    params![repo_id, unit.rel_path, unit.source_hash],
+                    |_| Ok(()),
+                )
+                .is_ok();
+            if present {
+                return None;
+            }
+            let files = members.get(&unit.rel_path).map_or(&[][..], Vec::as_slice);
+            Some((
+                unit.rel_path.clone(),
+                unit.source_hash,
+                build_behaviour_input(repo_root, &unit.rel_path, &unit.summary, files),
+            ))
+        })
+        .collect()
+}
+
+/// Store one behaviour text. A later import replaces the earlier row for the unit.
+pub fn store_behaviour(
+    conn: &Connection,
+    repo_id: &str,
+    unit: &str,
+    source_hash: &str,
+    prompt_version: i64,
+    model: &str,
+    text: &str,
+) -> rusqlite::Result<()> {
+    conn.execute(
+        "INSERT INTO unit_behaviour (repo_id, unit, source_hash, prompt_version, model, text, created_at) \
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7) \
+         ON CONFLICT(repo_id, unit) DO UPDATE SET source_hash = excluded.source_hash, \
+         prompt_version = excluded.prompt_version, model = excluded.model, text = excluded.text, created_at = excluded.created_at",
+        params![repo_id, unit, source_hash, prompt_version, model, text, now_text()],
+    )?;
+    Ok(())
+}
+
+fn build_behaviour_input(repo_root: &Path, unit: &str, summary: &str, files: &[String]) -> String {
+    let mut file_list = files.iter().map(|path| file_name(path)).collect::<Vec<_>>();
+    file_list.sort_unstable();
+    let mut listed = file_list.join(", ");
+    if listed.chars().count() > MAX_BEHAVIOUR_FILE_LIST_CHARS {
+        listed = truncate_chars(&listed, MAX_BEHAVIOUR_FILE_LIST_CHARS);
+        if let Some(index) = listed.rfind(',') {
+            listed.truncate(index);
+        }
+        listed.push_str(", ...");
+    }
+    let head = format!(
+        "Unit path: {unit}\nSummary: {summary}\nFiles ({}): {listed}\n",
+        files.len()
+    );
+    let chosen = select_behaviour_files(repo_root, files);
+    let mut output = head.clone();
+    let mut remaining = MAX_BEHAVIOUR_INPUT_CHARS.saturating_sub(head.chars().count());
+    for (position, path) in chosen.iter().enumerate() {
+        let title = format!("\n--- excerpt of {}\n", file_name(path));
+        let left = chosen.len() - position;
+        let share = remaining.saturating_sub(title.chars().count() * left) / left;
+        if share == 0 {
+            break;
+        }
+        let body = behaviour_excerpt(repo_root, path, share);
+        if body.trim().is_empty() {
+            continue;
+        }
+        output.push_str(&title);
+        output.push_str(&body);
+        output.push('\n');
+        remaining = remaining.saturating_sub(title.chars().count() + body.chars().count() + 1);
+    }
+    truncate_chars(&output, MAX_BEHAVIOUR_INPUT_CHARS)
+}
+
+fn select_behaviour_files(repo_root: &Path, files: &[String]) -> Vec<String> {
+    let mut ranked = Vec::new();
+    for path in files {
+        let lower = path.to_lowercase();
+        let name = file_name(&lower);
+        let suffix = suffix_of(name);
+        if !SOURCE_EXT.contains(&suffix.as_str())
+            || lower.starts_with("test/")
+            || lower.starts_with("tests/")
+            || lower.starts_with("spec/")
+            || lower.starts_with("__tests__/")
+            || lower.contains("/test/")
+            || lower.contains("/tests/")
+            || lower.contains("/__tests__/")
+            || lower.contains("/spec/")
+            || name.starts_with("test_")
+            || name.ends_with("_test.py")
+            || name.ends_with("_test.rs")
+            || name.ends_with("_test.js")
+            || name.ends_with("_test.ts")
+            || name.ends_with("_test.tsx")
+            || name.ends_with("_test.go")
+            || name.ends_with("_test.cs")
+            || name.ends_with("_test.java")
+            || name.ends_with("_test.kt")
+            || name.ends_with("_test.swift")
+            || name.ends_with("_test.dart")
+            || name.ends_with("_test.rb")
+            || name.ends_with("_test.php")
+            || name.contains(".test.")
+            || name.contains(".spec.")
+            || lower.contains("secret")
+            || lower.contains("credential")
+            || lower.contains("password")
+            || lower.contains("private_key")
+            || name.ends_with(".env")
+            || name.ends_with(".pem")
+            || name.ends_with(".key")
+            || lower.contains(".min.")
+            || lower.contains(".bundle.")
+            || lower.contains(".generated.")
+            || name.ends_with(".g.dart")
+            || name.ends_with(".designer.cs")
+        {
+            continue;
+        }
+        let Ok(metadata) = fs::metadata(repo_root.join(path)) else {
+            continue;
+        };
+        if metadata.len() == 0 || metadata.len() > MAX_FILE_BYTES {
+            continue;
+        }
+        let stem = stem_of(name);
+        let priority = if BEHAVIOUR_ENTRY_STEMS.contains(&stem) {
+            0
+        } else {
+            1
+        };
+        ranked.push((priority, Reverse(metadata.len()), path.clone()));
+    }
+    ranked.sort();
+    ranked
+        .into_iter()
+        .take(MAX_BEHAVIOUR_FILES)
+        .map(|(_, _, path)| path)
+        .collect()
+}
+
+fn behaviour_excerpt(repo_root: &Path, path: &str, max_chars: usize) -> String {
+    let text = read_text(repo_root, path);
+    let body = text
+        .lines()
+        .take(BEHAVIOUR_EXCERPT_LINES)
+        .map(|line| {
+            truncate_chars(line, BEHAVIOUR_LINE_CHARS)
+                .trim_end()
+                .to_string()
+        })
+        .collect::<Vec<_>>()
+        .join("\n");
+    truncate_chars(&body, max_chars)
+}
+
+fn truncate_chars(text: &str, max: usize) -> String {
+    text.chars().take(max).collect()
 }
 
 // ---------------------------------------------------------------------------------------------

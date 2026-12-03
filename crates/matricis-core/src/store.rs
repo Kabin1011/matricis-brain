@@ -18,7 +18,7 @@ pub const BUSY_TIMEOUT_MS: u64 = 2000;
 
 /// All migrations in order: (version, SQL). To add a migration, append one entry.
 /// Versions must rise by one. Never change an entry that was released.
-pub static MIGRATIONS: &[(u32, &str)] = &[(1, crate::MIGRATION_0001)];
+pub static MIGRATIONS: &[(u32, &str)] = &[(1, crate::MIGRATION_0001), (2, crate::MIGRATION_0002)];
 
 /// File name prefix and suffix of the backup files.
 const BACKUP_PREFIX: &str = "matricis-";

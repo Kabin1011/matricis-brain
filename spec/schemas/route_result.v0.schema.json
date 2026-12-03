@@ -56,6 +56,11 @@
           "stale": {
             "type": "boolean",
             "description": "True when the summary is older than the unit."
+          },
+          "behaviour": {
+            "type": "string",
+            "maxLength": 700,
+            "description": "Optional behaviour text for the current source hash."
           }
         }
       }

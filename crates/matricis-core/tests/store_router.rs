@@ -167,7 +167,10 @@ fn open_twice_is_idempotent() {
     {
         let conn = store::open(&db).unwrap();
         assert_eq!(store::last_open_note(), None);
-        assert_eq!(count(&conn, "SELECT COUNT(*) FROM schema_version"), 1);
+        assert_eq!(
+            count(&conn, "SELECT COUNT(*) FROM schema_version"),
+            store::latest_version() as i64
+        );
         assert_eq!(
             count(&conn, "SELECT MAX(version) FROM schema_version"),
             store::latest_version() as i64
@@ -197,7 +200,10 @@ fn open_twice_is_idempotent() {
         .unwrap();
     }
     let conn = store::open(&db).unwrap();
-    assert_eq!(count(&conn, "SELECT COUNT(*) FROM schema_version"), 1);
+    assert_eq!(
+        count(&conn, "SELECT COUNT(*) FROM schema_version"),
+        store::latest_version() as i64
+    );
     assert_eq!(
         count(&conn, "SELECT COUNT(*) FROM repo"),
         1,
@@ -206,7 +212,10 @@ fn open_twice_is_idempotent() {
     assert_eq!(store::last_open_note(), None);
     drop(conn);
     let conn = store::open(&db).unwrap();
-    assert_eq!(count(&conn, "SELECT COUNT(*) FROM schema_version"), 1);
+    assert_eq!(
+        count(&conn, "SELECT COUNT(*) FROM schema_version"),
+        store::latest_version() as i64
+    );
 }
 
 #[test]
@@ -238,7 +247,10 @@ fn secondary_and_read_only_connections_work_with_a_writer() {
 #[test]
 fn open_in_memory_has_the_schema() {
     let conn = store::open_in_memory().unwrap();
-    assert_eq!(count(&conn, "SELECT COUNT(*) FROM schema_version"), 1);
+    assert_eq!(
+        count(&conn, "SELECT COUNT(*) FROM schema_version"),
+        store::latest_version() as i64
+    );
     assert_eq!(count(&conn, "PRAGMA foreign_keys"), 1);
 }
 
@@ -265,7 +277,10 @@ fn garbage_file_is_moved_and_replaced() {
     let (conn, note) = store::open_with_note(&db).unwrap();
     let note = note.expect("a note must tell about the replaced file");
     assert!(note.contains("corrupt-"), "note: {note}");
-    assert_eq!(count(&conn, "SELECT COUNT(*) FROM schema_version"), 1);
+    assert_eq!(
+        count(&conn, "SELECT COUNT(*) FROM schema_version"),
+        store::latest_version() as i64
+    );
     drop(conn);
     let moved: Vec<String> = fs::read_dir(dir.path())
         .unwrap()
@@ -279,6 +294,29 @@ fn garbage_file_is_moved_and_replaced() {
     // The new file works and does not give a note.
     let (_conn, note) = store::open_with_note(&db).unwrap();
     assert_eq!(note, None);
+}
+
+#[test]
+fn migration_v1_keeps_units_and_claims() {
+    let dir = TempDir::new("migration");
+    let db = dir.path().join("matricis.db");
+    let raw = Connection::open(&db).unwrap();
+    raw.execute_batch(matricis_core::MIGRATION_0001).unwrap();
+    raw.execute("INSERT INTO schema_version VALUES (1, 't')", [])
+        .unwrap();
+    raw.execute(
+        "INSERT INTO repo (repo_id, root_path, created_at) VALUES ('r', 'p', 't')",
+        [],
+    )
+    .unwrap();
+    raw.execute("INSERT INTO unit (unit_id, repo_id, rel_path, summary, source_hash, commit_sha, updated_at) VALUES ('r:u', 'r', 'u', 's', 'h', 'c', 't')", []).unwrap();
+    raw.execute("INSERT INTO session (session_id, tool, repo_id, worktree, state, started_at, last_seen_at) VALUES ('s', 'codex', 'r', 'p', 'ACTIVE', 't', 't')", []).unwrap();
+    raw.execute("INSERT INTO claim (claim_id, session_id, repo_id, rel_path, source, expires_at) VALUES ('c', 's', 'r', 'u', 'DECLARED', 't')", []).unwrap();
+    drop(raw);
+    let conn = store::open(&db).unwrap();
+    assert_eq!(count(&conn, "SELECT COUNT(*) FROM unit"), 1);
+    assert_eq!(count(&conn, "SELECT COUNT(*) FROM claim"), 1);
+    assert_eq!(count(&conn, "SELECT COUNT(*) FROM unit_behaviour"), 0);
 }
 
 #[test]
@@ -683,6 +721,64 @@ fn route_filters_by_repo_and_clamps_k() {
     assert_eq!(wide.len(), 10);
     // Scores fall from the best to the worst result.
     assert!(wide.windows(2).all(|pair| pair[0].score >= pair[1].score));
+}
+
+#[test]
+fn behaviour_is_indexed_only_for_a_matching_hash() {
+    let dir = TempDir::new("behaviour");
+    let repo = make_repo(dir.path());
+    let conn = store::open_in_memory().unwrap();
+    router::index_repo(&conn, &repo).unwrap();
+    let hash: String = conn
+        .query_row(
+            "SELECT source_hash FROM unit WHERE rel_path = 'services/auth'",
+            [],
+            |row| row.get(0),
+        )
+        .unwrap();
+    let repo_id = router::repo_id_for(&repo);
+    router::store_behaviour(
+        &conn,
+        &repo_id,
+        "services/auth",
+        &hash,
+        1,
+        "test",
+        "quantum login behaviour",
+    )
+    .unwrap();
+    router::index_repo(&conn, &repo).unwrap();
+    let result = router::route(&conn, "quantum", 5, Some(&repo_id)).unwrap();
+    assert_eq!(result[0].rel_path, "services/auth");
+    assert_eq!(
+        result[0].behaviour.as_deref(),
+        Some("quantum login behaviour")
+    );
+    router::store_behaviour(
+        &conn,
+        &repo_id,
+        "services/auth",
+        "stale",
+        1,
+        "test",
+        "stale quantum",
+    )
+    .unwrap();
+    router::index_repo(&conn, &repo).unwrap();
+    assert!(router::route(&conn, "stale", 5, Some(&repo_id))
+        .unwrap()
+        .is_empty());
+}
+
+#[test]
+fn behaviour_input_has_the_prototype_cap() {
+    let dir = TempDir::new("input");
+    let repo = make_repo(dir.path());
+    let conn = store::open_in_memory().unwrap();
+    router::index_repo(&conn, &repo).unwrap();
+    for (_, _, input) in router::units_needing_behaviour(&conn, &repo) {
+        assert!(input.chars().count() <= router::MAX_BEHAVIOUR_INPUT_CHARS);
+    }
 }
 
 #[test]

@@ -15,6 +15,7 @@ pub const PROTOCOL_VERSION: u32 = 0;
 
 /// Data model v0 (spec, section 5). Applied in one transaction at daemon start.
 pub const MIGRATION_0001: &str = include_str!("../migrations/0001_init.sql");
+pub const MIGRATION_0002: &str = include_str!("../migrations/0002_behaviour.sql");
 
 #[cfg(test)]
 mod tests {

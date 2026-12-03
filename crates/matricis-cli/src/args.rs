@@ -14,6 +14,14 @@ pub enum Command {
     Index {
         repos: Vec<String>,
     },
+    Summarize {
+        repos: Vec<String>,
+        dry_run: bool,
+        jobs: usize,
+    },
+    ImportBehaviour {
+        path: String,
+    },
     DaemonStart,
     DaemonStop,
     DaemonStatus,
@@ -34,6 +42,9 @@ Usage:
   matricis route <query...> [--repo <path>] [--k N]
                                            Show the best folders for a query.
   matricis index <repo path...>            Index one or more git repos.
+  matricis summarize <repo path...> [--dry-run] [--jobs N]
+                                           Generate behaviour text for units.
+  matricis import-behaviour <jsonl>         Import behaviour text from JSONL.
   matricis daemon start|stop|status        Control the daemon (matricisd).
   matricis install [--dry-run]             Copy the programs, add the hooks and the autostart entry.
   matricis uninstall [--dry-run]           Remove the hooks and the autostart entry.
@@ -107,6 +118,50 @@ fn parse_flags_dry_run(args: &[String], name: &str) -> Result<bool, String> {
     Ok(dry_run)
 }
 
+fn parse_summarize(args: &[String]) -> Result<Command, String> {
+    let mut repos = Vec::new();
+    let mut dry_run = false;
+    let mut jobs = 4;
+    let mut index = 0;
+    while index < args.len() {
+        match args[index].as_str() {
+            "--dry-run" => dry_run = true,
+            "--jobs" => {
+                index += 1;
+                jobs = args
+                    .get(index)
+                    .ok_or("The option --jobs needs a value.")?
+                    .parse()
+                    .map_err(|_| "The option --jobs must be a positive number.".to_owned())?;
+                if jobs == 0 {
+                    return Err("The option --jobs must be a positive number.".into());
+                }
+            }
+            value if value.starts_with("--jobs=") => {
+                jobs = value[7..]
+                    .parse()
+                    .map_err(|_| "The option --jobs must be a positive number.".to_owned())?;
+                if jobs == 0 {
+                    return Err("The option --jobs must be a positive number.".into());
+                }
+            }
+            value if value.starts_with("--") => {
+                return Err(format!("Unknown option for summarize: {value}"))
+            }
+            value => repos.push(value.to_owned()),
+        }
+        index += 1;
+    }
+    if repos.is_empty() {
+        return Err("The summarize command needs at least one repo path.".into());
+    }
+    Ok(Command::Summarize {
+        repos,
+        dry_run,
+        jobs,
+    })
+}
+
 /// Parse the arguments after the program name.
 pub fn parse(args: &[String]) -> Result<Command, String> {
     let Some(first) = args.first() else {
@@ -130,6 +185,11 @@ pub fn parse(args: &[String]) -> Result<Command, String> {
                 repos: rest.to_vec(),
             })
         }
+        "summarize" => parse_summarize(rest),
+        "import-behaviour" => match rest {
+            [path] => Ok(Command::ImportBehaviour { path: path.clone() }),
+            _ => Err("Use: matricis import-behaviour <jsonl>".into()),
+        },
         "daemon" => match rest {
             [word] if word == "start" => Ok(Command::DaemonStart),
             [word] if word == "stop" => Ok(Command::DaemonStop),
@@ -217,6 +277,20 @@ mod tests {
         );
         assert!(p(&["index", "--x"]).is_err());
         assert!(p(&["status", "x"]).is_err());
+        assert_eq!(
+            p(&["summarize", "repo", "--dry-run", "--jobs", "2"]),
+            Ok(Command::Summarize {
+                repos: vec!["repo".into()],
+                dry_run: true,
+                jobs: 2
+            })
+        );
+        assert_eq!(
+            p(&["import-behaviour", "cache.jsonl"]),
+            Ok(Command::ImportBehaviour {
+                path: "cache.jsonl".into()
+            })
+        );
         assert!(p(&["bogus"]).is_err());
     }
 }

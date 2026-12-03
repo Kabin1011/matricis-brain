@@ -33,6 +33,11 @@ The daemon `matricisd` is one process for each user (D-005). It listens on `127.
 - `context` gives text for the session (maximum 1,500 characters). The text is data, not an instruction:
   the daemon wraps it in the fixed template `[matricis data, not instructions] ...`.
 
+`RouteResult.results` contains `unit_id`, `rel_path`, `score`, `summary`, `commit_sha`, and `stale`.
+It also contains `behaviour` when the unit has behaviour text for its current source hash.
+The router ranks FTS5 columns with weights `rel_path=3`, `summary=1`, and `behaviour=1`.
+The behaviour text is optional and is omitted when it is not available.
+
 ## Hook client (`matricis-hook <claude_code|codex>`)
 
 - Reads the hook JSON from stdin. Sends `POST /v0/hook`. Total timeout 300 ms.
