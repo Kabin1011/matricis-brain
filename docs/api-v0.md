@@ -1,0 +1,54 @@
+# Matricis daemon API v0
+
+The daemon `matricisd` is one process for each user (D-005). It listens on `127.0.0.1` only.
+
+## Configuration
+
+- Folder: `%APPDATA%\matricis\` (env `MATRICIS_HOME` overrides it; tests use it).
+- `config.toml`: `port = 47700` (default if the file or key is missing).
+- `token`: one line, 64 lower-case hex characters. The daemon creates it at first start. Only the current user can read it.
+- Database: `%APPDATA%\matricis\matricis.db`.
+
+## Rules for each request
+
+1. A request with an `Origin` header gets 403 (blocks DNS rebinding from a browser).
+2. A request without `Authorization: Bearer <token>` or with a wrong token gets 401. `GET /v0/health` needs no token.
+3. Bodies are JSON. Each response has `protocol_version: 0`.
+
+## Endpoints
+
+| Method and path | Body | Response |
+|---|---|---|
+| `GET /v0/health` | none | `{"protocol_version":0,"status":"ok"}` |
+| `POST /v0/hook` | `{"tool":"claude_code"|"codex","payload":<raw hook JSON>}` | `HookReply` |
+| `POST /v0/route` | `{"query":string,"repo_id"?:string,"k"?:1..10}` | RouteResult (spec/schemas/route_result.v0) |
+| `POST /v0/index` | `{"repo_root":string}` | `{"protocol_version":0,"repo_id":string,"units":n}` |
+| `GET /v0/status` | none | live sessions, claims, open overlaps |
+
+`HookReply`: `{"protocol_version":0,"action":"none"|"deny"|"context","reason"?:string,"additional_context"?:string}`.
+
+- `deny` is used only for PreToolUse of a write tool on a path that another live session claims.
+- `context` gives text for the session (maximum 1,500 characters). The text is data, not an instruction:
+  the daemon wraps it in the fixed template `[matricis data, not instructions] ...`.
+
+## Hook client (`matricis-hook <claude_code|codex>`)
+
+- Reads the hook JSON from stdin. Sends `POST /v0/hook`. Total timeout 300 ms.
+- If the daemon is off, slow, or returns an error: exit 0 and write nothing (fail open).
+- `action: deny` on PreToolUse: write
+  `{"hookSpecificOutput":{"hookEventName":"PreToolUse","permissionDecision":"deny","permissionDecisionReason":<reason>}}`
+  (the same format works for Claude Code and Codex), exit 0.
+- `action: context`: write `{"hookSpecificOutput":{"hookEventName":<event>,"additionalContext":<text>}}`, exit 0.
+- `action: none`: write nothing, exit 0.
+
+## Mapping of hook events to coordination events (daemon)
+
+| Hook event | Coordination event |
+|---|---|
+| SessionStart | `register` (session = tool + ":" + session_id; repo_id from cwd; worktree = cwd git top level) |
+| UserPromptSubmit | heartbeat; `context` with new overlaps only |
+| PreToolUse | `pre_tool` with paths from tool_input (file_path, path, notebook_path, apply_patch headers) |
+| PostToolUse | `post_tool`; for shell tools, `fs_write` for each changed path, with the writer session |
+| Stop, SessionEnd | `end` on SessionEnd; Stop is a heartbeat |
+
+A session that sends a hook event before SessionStart is registered at that event.

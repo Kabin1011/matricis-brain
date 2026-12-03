@@ -1,21 +1,20 @@
-//! Shared types for Matricis MVP-1.
+//! Shared logic for Matricis MVP-1.
 //!
-//! Status: scaffold. MVP-1 work starts only after the week 0 stop rule passes
-//! (docs/week0-runbook.md). Do not add features here before that.
+//! Modules:
+//! - `coord`: coordination engine. It must give the same results as spec/reference/coord_model.py
+//!   for all scenarios in spec/scenarios.
+//! - `store`: SQLite store (WAL, FTS5), migrations, integrity check, backup.
+//! - `router`: routing units, deterministic summaries, FTS5 route() (port of proto/router).
 
-/// Version of the Handoff/Report protocol (spec, section 6.3).
+pub mod coord;
+pub mod router;
+pub mod store;
+
+/// Version of the protocol (spec, section 6).
 pub const PROTOCOL_VERSION: u32 = 0;
 
 /// Data model v0 (spec, section 5). Applied in one transaction at daemon start.
 pub const MIGRATION_0001: &str = include_str!("../migrations/0001_init.sql");
-
-/// Overlap level returned by declare_intent and the PreToolUse hook (spec, section 6.1).
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum OverlapLevel {
-    Info,
-    Warn,
-    Block,
-}
 
 #[cfg(test)]
 mod tests {
