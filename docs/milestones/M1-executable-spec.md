@@ -104,3 +104,33 @@ From spec sections 3, 6 and 7:
 - Known router gap: the 40-symbol cap drops symbols in large units (2 of 3 recall@5 misses).
 - M2 (Rust core) starts when the Rust toolchain and the MSVC build tools are installed. The Rust code must pass
   the M1 scenarios and schemas.
+
+## Addendum 2026-12-03: blind question set
+
+An Opus subagent wrote 8 INDIRECT and 6 CROSS_REPO questions on the owner's request. It did not see the router
+code or any score. It checked each answer in the code. The orchestrator checked that each answer is a known unit
+and that no INDIRECT question uses a word of its answer path. The set was frozen (sha256 recorded in the private
+data folder) before the evaluation. The set stays private.
+
+| Router | INDIRECT @1 / @5 (n=8) | CROSS_REPO @1 / @5 (n=6) | ALL @1 / @5 (n=14) |
+|---|---|---|---|
+| Baseline (BM25 over file paths) | 0.12 / 0.50 | 0.17 / 0.67 | 0.14 / 0.57 |
+| FTS5, weights 3:1 (selected in M1) | 0.38 / 0.50 | 0.33 / 0.83 | 0.36 / 0.64 |
+| FTS5, weights 1:3 | 0.50 / 0.62 | 0.50 / 0.67 | 0.50 / 0.64 |
+
+- recall@5: 0.64 against the threshold 0.80. NOT MET.
+- Gain over baseline at recall@5: +7 points against the threshold +10. NOT MET.
+- recall@1 is clearly better (0.36 to 0.50 against 0.14). The router puts a correct unit first more often,
+  but it does not find more correct units in the top 5.
+- n = 14. One question is 7 points. The result is a direction, not a proof.
+
+### Conclusion
+
+Deterministic lexical summaries are not sufficient for questions that describe behaviour. Two options for M2,
+to be measured on this frozen set and on a second set that is written later (to control overfit):
+
+1. Add a small local embedding model over the same summaries (hybrid BM25 + vector), as the research doc 9.1 proposes.
+2. Add a short behaviour description for each unit, written once by an LLM and stored with the source hash.
+   This costs tokens at index time and needs a staleness rule.
+
+Do not tune weights on this set. The weight result 1:3 is shown only for information.
