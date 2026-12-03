@@ -207,12 +207,14 @@ class Coordinator:
                 if claim and claim["session"] != session and self._live(claim["session"], now):
                     if is_write:
                         other = self._intent(claim["session"])
-                        overlaps[("BLOCK", "PATH", claim["session"])] = {
+                        # One BLOCK for each owner session. It lists all blocked paths, sorted.
+                        block = overlaps.setdefault(("BLOCK", "PATH", claim["session"]), {
                             "level": "BLOCK", "kind": "PATH",
                             "other_session": claim["session"],
                             "other_task_text": other["task_text"] if other else "",
-                            "paths": [path],
-                        }
+                            "paths": [],
+                        })
+                        block["paths"] = sorted(set(block["paths"]) | {path})
             if is_write and not any(item["level"] == "BLOCK" for item in overlaps.values()):
                 for path in paths:
                     self.claims[(item["repo_id"], path)] = {

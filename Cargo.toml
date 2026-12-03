@@ -6,7 +6,7 @@ members = ["crates/matricis-core", "crates/matricisd", "crates/matricis-cli", "c
 version = "0.0.1"
 edition = "2021"
 license = "MIT"
-repository = ""
+repository = "https://github.com/Kabin1011/matricis-brain"
 
 [workspace.dependencies]
 matricis-core = { path = "crates/matricis-core" }

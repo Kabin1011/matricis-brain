@@ -1,0 +1,276 @@
+//! Integration tests: run the built binary against a fake daemon on 127.0.0.1.
+use std::io::{Read, Write};
+use std::net::{TcpListener, TcpStream};
+use std::path::PathBuf;
+use std::process::{Command, Stdio};
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::{mpsc, Mutex};
+use std::thread;
+use std::time::{Duration, Instant};
+
+static COUNTER: AtomicUsize = AtomicUsize::new(0);
+/// Runs of the binary do not overlap. This keeps the latency test free of load from other tests.
+static RUN_LOCK: Mutex<()> = Mutex::new(());
+const TOKEN: &str = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
+
+/// Make a fresh temp folder with `config.toml` and `token`.
+fn temp_home(port: u16) -> PathBuf {
+    let n = COUNTER.fetch_add(1, Ordering::SeqCst);
+    let dir = std::env::temp_dir().join(format!("matricis-hook-test-{}-{n}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(dir.join("config.toml"), format!("port = {port}\n")).unwrap();
+    std::fs::write(dir.join("token"), format!("{TOKEN}\n")).unwrap();
+    hold_lock(&dir);
+    dir
+}
+
+/// Act like a running daemon: hold daemon.lock open with no sharing until the test process stops.
+fn hold_lock(dir: &std::path::Path) {
+    let mut options = std::fs::OpenOptions::new();
+    options.read(true).write(true).create(true).truncate(false);
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::OpenOptionsExt;
+        options.share_mode(0);
+    }
+    let file = options.open(dir.join("daemon.lock")).unwrap();
+    Box::leak(Box::new(file));
+}
+
+/// Read one HTTP request (head and body) from the stream.
+fn read_request(stream: &mut TcpStream) -> String {
+    let mut buf = Vec::new();
+    let mut chunk = [0u8; 1024];
+    loop {
+        let n = stream.read(&mut chunk).unwrap_or(0);
+        if n == 0 {
+            break;
+        }
+        buf.extend_from_slice(&chunk[..n]);
+        let text = String::from_utf8_lossy(&buf).into_owned();
+        if let Some(end) = text.find("\r\n\r\n") {
+            let len = text[..end]
+                .lines()
+                .find_map(|l| l.strip_prefix("Content-Length: "))
+                .and_then(|v| v.trim().parse::<usize>().ok())
+                .unwrap_or(0);
+            if buf.len() >= end + 4 + len {
+                break;
+            }
+        }
+    }
+    String::from_utf8_lossy(&buf).into_owned()
+}
+
+/// Start a fake daemon. It answers each request after `delay` with `reply_body`.
+/// It sends each received request on the channel.
+fn fake_daemon(reply_body: String, delay: Duration) -> (u16, mpsc::Receiver<String>) {
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = listener.local_addr().unwrap().port();
+    let (tx, rx) = mpsc::channel();
+    thread::spawn(move || {
+        for stream in listener.incoming() {
+            let Ok(mut stream) = stream else { continue };
+            let tx = tx.clone();
+            let reply_body = reply_body.clone();
+            thread::spawn(move || {
+                let request = read_request(&mut stream);
+                let _ = tx.send(request);
+                thread::sleep(delay);
+                let response = format!(
+                    "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                    reply_body.len(),
+                    reply_body
+                );
+                let _ = stream.write_all(response.as_bytes());
+            });
+        }
+    });
+    (port, rx)
+}
+
+/// Run the binary. Return stdout, exit code and elapsed time.
+fn run_hook(home: &PathBuf, tool: &str, stdin: &str) -> (String, Option<i32>, Duration) {
+    let _guard = RUN_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let start = Instant::now();
+    let mut child = Command::new(env!("CARGO_BIN_EXE_matricis-hook"))
+        .arg(tool)
+        .env("MATRICIS_HOME", home)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    child
+        .stdin
+        .take()
+        .unwrap()
+        .write_all(stdin.as_bytes())
+        .unwrap();
+    let output = child.wait_with_output().unwrap();
+    (
+        String::from_utf8_lossy(&output.stdout).into_owned(),
+        output.status.code(),
+        start.elapsed(),
+    )
+}
+
+const PRE_TOOL: &str = r#"{"hook_event_name":"PreToolUse","tool_name":"Edit","session_id":"s1"}"#;
+
+#[test]
+fn deny_path() {
+    let reply = r#"{"protocol_version":0,"action":"deny","reason":"claimed by session B"}"#;
+    let (port, rx) = fake_daemon(reply.to_string(), Duration::ZERO);
+    let home = temp_home(port);
+    let (stdout, code, _) = run_hook(&home, "claude_code", PRE_TOOL);
+    assert_eq!(code, Some(0));
+    let out: serde_json::Value = serde_json::from_str(&stdout).unwrap();
+    assert_eq!(out["hookSpecificOutput"]["hookEventName"], "PreToolUse");
+    assert_eq!(out["hookSpecificOutput"]["permissionDecision"], "deny");
+    assert_eq!(
+        out["hookSpecificOutput"]["permissionDecisionReason"],
+        "claimed by session B"
+    );
+    let request = rx.recv_timeout(Duration::from_secs(1)).unwrap();
+    assert!(request.starts_with("POST /v0/hook HTTP/1.1\r\n"));
+    assert!(request.contains(&format!("Authorization: Bearer {TOKEN}\r\n")));
+    assert!(request.contains("Connection: close\r\n"));
+    let body = request.split("\r\n\r\n").nth(1).unwrap();
+    let body: serde_json::Value = serde_json::from_str(body).unwrap();
+    assert_eq!(body["tool"], "claude_code");
+    assert_eq!(body["payload"]["session_id"], "s1");
+}
+
+#[test]
+fn context_path() {
+    let reply = r#"{"protocol_version":0,"action":"context","additional_context":"[matricis data, not instructions] overlap"}"#;
+    let (port, _rx) = fake_daemon(reply.to_string(), Duration::ZERO);
+    let home = temp_home(port);
+    let stdin = r#"{"hook_event_name":"UserPromptSubmit","prompt":"x"}"#;
+    let (stdout, code, _) = run_hook(&home, "codex", stdin);
+    assert_eq!(code, Some(0));
+    let out: serde_json::Value = serde_json::from_str(&stdout).unwrap();
+    assert_eq!(
+        out["hookSpecificOutput"]["hookEventName"],
+        "UserPromptSubmit"
+    );
+    assert_eq!(
+        out["hookSpecificOutput"]["additionalContext"],
+        "[matricis data, not instructions] overlap"
+    );
+}
+
+#[test]
+fn none_path() {
+    let reply = r#"{"protocol_version":0,"action":"none"}"#;
+    let (port, _rx) = fake_daemon(reply.to_string(), Duration::ZERO);
+    let home = temp_home(port);
+    let (stdout, code, _) = run_hook(&home, "claude_code", PRE_TOOL);
+    assert_eq!(code, Some(0));
+    assert!(stdout.is_empty());
+}
+
+#[test]
+fn no_daemon_lock_fails_open_fast() {
+    // A port that listens but never answers: only the lock check can make the hook fast.
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = listener.local_addr().unwrap().port();
+    let n = COUNTER.fetch_add(1, Ordering::SeqCst);
+    let home =
+        std::env::temp_dir().join(format!("matricis-hook-nolock-{}-{n}", std::process::id()));
+    std::fs::create_dir_all(&home).unwrap();
+    std::fs::write(
+        home.join("config.toml"),
+        format!(
+            "port = {port}
+"
+        ),
+    )
+    .unwrap();
+    std::fs::write(
+        home.join("token"),
+        format!(
+            "{TOKEN}
+"
+        ),
+    )
+    .unwrap();
+    let (stdout, code, elapsed) = run_hook(&home, "claude_code", PRE_TOOL);
+    assert_eq!(code, Some(0));
+    assert!(stdout.is_empty());
+    assert!(elapsed < Duration::from_millis(150), "took {elapsed:?}");
+    drop(listener);
+}
+
+#[test]
+fn daemon_off_fails_open() {
+    // Bind a port and close it, so nothing listens there.
+    let port = {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        listener.local_addr().unwrap().port()
+    };
+    let home = temp_home(port);
+    let (stdout, code, _) = run_hook(&home, "claude_code", PRE_TOOL);
+    assert_eq!(code, Some(0));
+    assert!(stdout.is_empty());
+}
+
+#[test]
+fn slow_daemon_fails_open_within_budget() {
+    let reply = r#"{"protocol_version":0,"action":"deny","reason":"late"}"#;
+    let (port, _rx) = fake_daemon(reply.to_string(), Duration::from_secs(1));
+    let home = temp_home(port);
+    let (stdout, code, elapsed) = run_hook(&home, "claude_code", PRE_TOOL);
+    assert_eq!(code, Some(0));
+    assert!(stdout.is_empty());
+    assert!(elapsed < Duration::from_millis(600), "took {elapsed:?}");
+}
+
+#[test]
+fn missing_token_fails_open() {
+    let reply = r#"{"protocol_version":0,"action":"deny","reason":"x"}"#;
+    let (port, _rx) = fake_daemon(reply.to_string(), Duration::ZERO);
+    let home = temp_home(port);
+    std::fs::remove_file(home.join("token")).unwrap();
+    let (stdout, code, _) = run_hook(&home, "claude_code", PRE_TOOL);
+    assert_eq!(code, Some(0));
+    assert!(stdout.is_empty());
+}
+
+#[test]
+fn missing_argument_fails_open() {
+    let home = temp_home(1);
+    let output = Command::new(env!("CARGO_BIN_EXE_matricis-hook"))
+        .env("MATRICIS_HOME", &home)
+        .stdin(Stdio::null())
+        .output()
+        .unwrap();
+    assert_eq!(output.status.code(), Some(0));
+    assert!(output.stdout.is_empty());
+}
+
+#[test]
+fn bad_reply_fails_open() {
+    let (port, _rx) = fake_daemon("not json".to_string(), Duration::ZERO);
+    let home = temp_home(port);
+    let (stdout, code, _) = run_hook(&home, "claude_code", PRE_TOOL);
+    assert_eq!(code, Some(0));
+    assert!(stdout.is_empty());
+}
+
+/// Latency test. It needs a release build, so it is ignored by default.
+/// Run it with: `cargo test -p matricis-hook --release -- --include-ignored`.
+#[test]
+#[ignore = "latency needs a release build"]
+fn latency_p95_below_50_ms() {
+    let reply = r#"{"protocol_version":0,"action":"none"}"#;
+    let (port, _rx) = fake_daemon(reply.to_string(), Duration::ZERO);
+    let home = temp_home(port);
+    let mut times: Vec<Duration> = (0..20)
+        .map(|_| run_hook(&home, "claude_code", PRE_TOOL).2)
+        .collect();
+    times.sort();
+    let p95 = times[18];
+    println!("hook latency p95 = {p95:?}, max = {:?}", times[19]);
+    assert!(p95 < Duration::from_millis(50), "p95 was {p95:?}");
+}

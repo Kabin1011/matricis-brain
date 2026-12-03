@@ -1,6 +1,6 @@
 # Milestone M2: Rust core
 
-Status: IN PROGRESS. Started 2026-12-03.
+Status: DONE 2026-12-03 (core). Installation for daily use is M3.
 
 ## Goal
 
@@ -28,3 +28,34 @@ overlap or wrong-location incident each week, MVP-1 stays a research prototype.
 - `cargo test --workspace` passes. `cargo clippy --workspace -- -D warnings` passes.
 - Hook client: p95 below 50 ms with the daemon on; exit 0 and no output with the daemon off.
 - route(): p95 below 200 ms; recall on the frozen question set equal to or better than proto/router.
+
+## Result
+
+| Check | Result |
+|---|---|
+| `cargo test --workspace` | 83 pass, 0 fail |
+| `cargo clippy --workspace --all-targets -- -D warnings` | clean |
+| Python spec tests (`spec/tests`) | 22 pass |
+| Differential test Rust vs Python reference (`spec/difftest/difftest.py`) | 0 mismatches in 7,000 random event sequences |
+| Hook client p95, daemon on (release) | 24 ms (threshold 50 ms) |
+| Hook client, daemon off (release) | p50 13 ms, exit 0, no output |
+| Replay of real recorded Claude Code payloads through hook and daemon | deny, neighbour context and release after SessionEnd work; approximately 15 ms per call |
+
+### Review findings (orchestrator)
+
+1. Differential testing found one defect in BOTH the Python reference and the Rust port: when one owner session
+   blocked two paths, only one path was reported, and in Python the choice depended on set order. Now one BLOCK
+   for each owner lists all blocked paths, sorted.
+2. With the daemon off, the hook took approximately 320 ms, because a TCP connect to a closed port on Windows waits
+   for the budget. Fix: the daemon holds `daemon.lock` open with no sharing; the hook checks it first and exits at once.
+3. A real Claude Code end-to-end test with two headless sessions was not possible: `claude -p` had no valid login
+   on this machine. The replay of real recorded payloads is the substitute. No Codex payload is recorded yet.
+
+### Known gaps (input for M3)
+
+- Shell writes are not detected yet (file watcher and PostToolUse git snapshot).
+- `Coordinator` has no heartbeat operation and no getters; the daemon uses work-arounds.
+- Index and route share one database lock, so a long index run delays hook writes.
+- PreToolUse WARN context repeats on each write.
+- No installer: hooks, autostart at logon, and the `matricis` CLI are not done.
+- Router recall does not meet the MVP-1 thresholds (M1 addendum).

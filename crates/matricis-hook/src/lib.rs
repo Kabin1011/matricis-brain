@@ -1,0 +1,563 @@
+//! matricis-hook library: pure functions for the hook client.
+//!
+//! The binary reads hook JSON from stdin and sends it to `matricisd`.
+//! It must fail open: every error gives no output and exit code 0.
+//! The code uses only `std` and `serde_json`, so the process starts fast.
+
+use serde_json::{json, Value};
+use std::io::{Read, Write};
+use std::net::{Ipv4Addr, SocketAddr, TcpStream};
+use std::path::{Path, PathBuf};
+use std::time::{Duration, Instant};
+
+/// Default daemon port when `config.toml` has no `port` line.
+pub const DEFAULT_PORT: u16 = 47700;
+/// Maximum size of stdin in bytes.
+pub const MAX_STDIN_BYTES: u64 = 4 * 1024 * 1024;
+/// Maximum size of the daemon response in bytes.
+pub const MAX_RESPONSE_BYTES: usize = 1024 * 1024;
+/// Maximum length of `additional_context` in characters.
+pub const MAX_CONTEXT_CHARS: usize = 1500;
+/// Total time budget for connect, write and read.
+pub const TOTAL_BUDGET: Duration = Duration::from_millis(300);
+
+/// A parsed HTTP response.
+#[derive(Debug, PartialEq, Eq)]
+pub struct Response {
+    /// HTTP status code.
+    pub status: u16,
+    /// Response body bytes.
+    pub body: Vec<u8>,
+}
+
+/// Find the folder of the Matricis configuration.
+/// `MATRICIS_HOME` has priority. Otherwise the folder is `%APPDATA%\matricis`.
+pub fn config_dir(matricis_home: Option<&str>, appdata: Option<&str>) -> Option<PathBuf> {
+    if let Some(home) = matricis_home.filter(|h| !h.is_empty()) {
+        return Some(PathBuf::from(home));
+    }
+    appdata
+        .filter(|a| !a.is_empty())
+        .map(|a| Path::new(a).join("matricis"))
+}
+
+/// Read the port from the text of `config.toml`.
+/// The function looks for a line `port = N`. It returns the default port when it finds no valid line.
+pub fn parse_port(config_text: &str) -> u16 {
+    for line in config_text.lines() {
+        let line = line.split('#').next().unwrap_or("").trim();
+        if let Some((key, value)) = line.split_once('=') {
+            if key.trim() == "port" {
+                if let Ok(port) = value.trim().parse::<u16>() {
+                    if port != 0 {
+                        return port;
+                    }
+                }
+            }
+        }
+    }
+    DEFAULT_PORT
+}
+
+/// Clean the text of the token file. Return `None` if the token is not usable in a header.
+pub fn parse_token(token_text: &str) -> Option<String> {
+    let token = token_text.trim();
+    if token.is_empty() || !token.bytes().all(|b| b.is_ascii_graphic()) {
+        return None;
+    }
+    Some(token.to_string())
+}
+
+/// Check the tool argument.
+pub fn valid_tool(arg: &str) -> bool {
+    arg == "claude_code" || arg == "codex"
+}
+
+/// Build the JSON body `{"tool":..., "payload":...}`.
+/// If stdin is not JSON, the payload is a JSON string with the stdin text.
+pub fn build_body(tool: &str, stdin: &[u8]) -> String {
+    let payload: Value = serde_json::from_slice(stdin)
+        .unwrap_or_else(|_| Value::String(String::from_utf8_lossy(stdin).into_owned()));
+    json!({ "tool": tool, "payload": payload }).to_string()
+}
+
+/// Build the complete HTTP/1.1 request bytes.
+pub fn build_request(port: u16, token: &str, body: &str) -> Vec<u8> {
+    let head = format!(
+        "POST /v0/hook HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nAuthorization: Bearer {token}\r\n\
+         Content-Type: application/json\r\nContent-Length: {len}\r\nConnection: close\r\n\r\n",
+        len = body.len()
+    );
+    let mut request = head.into_bytes();
+    request.extend_from_slice(body.as_bytes());
+    request
+}
+
+fn find_subslice(haystack: &[u8], needle: &[u8]) -> Option<usize> {
+    haystack.windows(needle.len()).position(|w| w == needle)
+}
+
+/// Return `true` when `buf` holds a complete response.
+/// A response is complete when the headers end and the body has `Content-Length` bytes.
+/// A response without `Content-Length` is complete only at end of stream.
+pub fn response_complete(buf: &[u8]) -> bool {
+    let Some(end) = find_subslice(buf, b"\r\n\r\n") else {
+        return false;
+    };
+    let head = String::from_utf8_lossy(&buf[..end]);
+    match content_length(&head) {
+        Some(len) => buf.len() - (end + 4) >= len,
+        None => false,
+    }
+}
+
+fn content_length(head: &str) -> Option<usize> {
+    head.lines().skip(1).find_map(|line| {
+        let (name, value) = line.split_once(':')?;
+        if name.trim().eq_ignore_ascii_case("content-length") {
+            value.trim().parse::<usize>().ok()
+        } else {
+            None
+        }
+    })
+}
+
+/// Parse the status line and the body of an HTTP/1.1 response.
+/// Chunked transfer coding is not supported and gives an error.
+pub fn parse_response(buf: &[u8]) -> Result<Response, String> {
+    let end = find_subslice(buf, b"\r\n\r\n").ok_or("response head not complete")?;
+    let head = String::from_utf8_lossy(&buf[..end]).into_owned();
+    let status_line = head.lines().next().ok_or("empty response")?;
+    let mut parts = status_line.split_whitespace();
+    let version = parts.next().ok_or("bad status line")?;
+    if !version.starts_with("HTTP/1.") {
+        return Err("bad http version".to_string());
+    }
+    let status = parts
+        .next()
+        .and_then(|s| s.parse::<u16>().ok())
+        .ok_or("bad status code")?;
+    let chunked = head.lines().skip(1).any(|line| {
+        line.split_once(':').is_some_and(|(n, v)| {
+            n.trim().eq_ignore_ascii_case("transfer-encoding")
+                && v.to_ascii_lowercase().contains("chunked")
+        })
+    });
+    if chunked {
+        return Err("chunked response not supported".to_string());
+    }
+    let rest = &buf[end + 4..];
+    let body = match content_length(&head) {
+        Some(len) => {
+            if rest.len() < len {
+                return Err("body shorter than content-length".to_string());
+            }
+            rest[..len].to_vec()
+        }
+        None => rest.to_vec(),
+    };
+    Ok(Response { status, body })
+}
+
+/// Cut a string to at most `max` characters, on a character boundary.
+pub fn truncate_chars(text: &str, max: usize) -> &str {
+    match text.char_indices().nth(max) {
+        Some((index, _)) => &text[..index],
+        None => text,
+    }
+}
+
+/// Map the daemon reply body to the hook output.
+/// `payload` is the hook JSON from stdin. It gives the hook event name.
+/// Return `None` when the hook must write nothing.
+pub fn map_reply(reply_body: &[u8], payload: &Value) -> Option<String> {
+    let reply: Value = serde_json::from_slice(reply_body).ok()?;
+    let event = payload.get("hook_event_name").and_then(Value::as_str);
+    match reply.get("action").and_then(Value::as_str)? {
+        "deny" => {
+            if event != Some("PreToolUse") {
+                return None;
+            }
+            let reason = reply
+                .get("reason")
+                .and_then(Value::as_str)
+                .unwrap_or("Blocked by Matricis.");
+            Some(
+                json!({"hookSpecificOutput": {
+                    "hookEventName": "PreToolUse",
+                    "permissionDecision": "deny",
+                    "permissionDecisionReason": reason,
+                }})
+                .to_string(),
+            )
+        }
+        "context" => {
+            let text = reply.get("additional_context").and_then(Value::as_str)?;
+            if text.is_empty() {
+                return None;
+            }
+            let event = event?;
+            Some(
+                json!({"hookSpecificOutput": {
+                    "hookEventName": event,
+                    "additionalContext": truncate_chars(text, MAX_CONTEXT_CHARS),
+                }})
+                .to_string(),
+            )
+        }
+        _ => None,
+    }
+}
+
+/// Parse stdin as the hook payload. Return `Null` if stdin is not JSON.
+pub fn parse_payload(stdin: &[u8]) -> Value {
+    serde_json::from_slice(stdin).unwrap_or(Value::Null)
+}
+
+fn remaining(deadline: Instant) -> Result<Duration, String> {
+    let left = deadline.saturating_duration_since(Instant::now());
+    if left.is_zero() {
+        Err("time budget used".to_string())
+    } else {
+        Ok(left)
+    }
+}
+
+/// Send the request to the daemon and read the response. All steps share one deadline.
+pub fn post_hook(port: u16, request: &[u8], deadline: Instant) -> Result<Response, String> {
+    let addr = SocketAddr::from((Ipv4Addr::LOCALHOST, port));
+    let mut stream = TcpStream::connect_timeout(&addr, remaining(deadline)?)
+        .map_err(|e| format!("connect: {e}"))?;
+    let _ = stream.set_nodelay(true);
+    stream
+        .set_write_timeout(Some(remaining(deadline)?))
+        .map_err(|e| format!("write timeout: {e}"))?;
+    stream
+        .write_all(request)
+        .map_err(|e| format!("write: {e}"))?;
+    let mut buf: Vec<u8> = Vec::with_capacity(4096);
+    let mut chunk = [0u8; 4096];
+    loop {
+        if response_complete(&buf) {
+            break;
+        }
+        stream
+            .set_read_timeout(Some(remaining(deadline)?))
+            .map_err(|e| format!("read timeout: {e}"))?;
+        match stream.read(&mut chunk) {
+            Ok(0) => break,
+            Ok(n) => {
+                buf.extend_from_slice(&chunk[..n]);
+                if buf.len() > MAX_RESPONSE_BYTES {
+                    return Err("response too large".to_string());
+                }
+            }
+            Err(e) => return Err(format!("read: {e}")),
+        }
+    }
+    parse_response(&buf)
+}
+
+/// Run the full hook flow. Return the text for stdout, or `None` for no output.
+/// Every failure is an `Err` with a short reason. The caller fails open.
+/// Return false if the daemon is surely off. The daemon holds daemon.lock open with no sharing,
+/// so an open with no sharing fails while it runs. A missing file or a successful open means "off".
+/// On other platforms, or for other errors, return true and let the TCP connect decide.
+pub fn daemon_alive(dir: &Path) -> bool {
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::OpenOptionsExt;
+        const ERROR_SHARING_VIOLATION: i32 = 32;
+        match std::fs::OpenOptions::new()
+            .read(true)
+            .share_mode(0)
+            .open(dir.join("daemon.lock"))
+        {
+            Ok(_) => false,
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => false,
+            Err(error) => {
+                error.raw_os_error() == Some(ERROR_SHARING_VIOLATION)
+                    || error.raw_os_error().is_none()
+            }
+        }
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = dir;
+        true
+    }
+}
+
+pub fn run(
+    tool: Option<&str>,
+    stdin: &[u8],
+    dir: Option<&Path>,
+    budget: Duration,
+) -> Result<Option<String>, String> {
+    let tool = tool
+        .filter(|t| valid_tool(t))
+        .ok_or("missing or bad tool argument")?;
+    let dir = dir.ok_or("no configuration folder")?;
+    if !daemon_alive(dir) {
+        return Ok(None); // Fail open fast: a TCP connect to a closed port takes about 300 ms on Windows.
+    }
+    let port = std::fs::read_to_string(dir.join("config.toml"))
+        .map(|text| parse_port(&text))
+        .unwrap_or(DEFAULT_PORT);
+    let token_text =
+        std::fs::read_to_string(dir.join("token")).map_err(|e| format!("token: {e}"))?;
+    let token = parse_token(&token_text).ok_or("token not usable")?;
+    let body = build_body(tool, stdin);
+    let request = build_request(port, &token, &body);
+    let response = post_hook(port, &request, Instant::now() + budget)?;
+    if response.status != 200 {
+        return Err(format!("status {}", response.status));
+    }
+    let payload = parse_payload(stdin);
+    Ok(map_reply(&response.body, &payload))
+}
+
+/// Read stdin with a size cap.
+pub fn read_stdin_capped(reader: impl Read) -> Vec<u8> {
+    let mut buffer = Vec::new();
+    let _ = reader.take(MAX_STDIN_BYTES).read_to_end(&mut buffer);
+    buffer
+}
+
+/// Append one line to `hook-errors.log` in the configuration folder. Ignore all failures.
+pub fn log_error(dir: Option<&Path>, message: &str) {
+    let Some(dir) = dir else { return };
+    let seconds = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_secs())
+        .unwrap_or(0);
+    let line = format!("{seconds} {}\n", message.replace(['\r', '\n'], " "));
+    if let Ok(mut file) = std::fs::OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(dir.join("hook-errors.log"))
+    {
+        let _ = file.write_all(line.as_bytes());
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn config_dir_prefers_matricis_home() {
+        assert_eq!(
+            config_dir(Some("C:\\x"), Some("C:\\a")),
+            Some(PathBuf::from("C:\\x"))
+        );
+        assert_eq!(
+            config_dir(None, Some("C:\\a")),
+            Some(Path::new("C:\\a").join("matricis"))
+        );
+        assert_eq!(
+            config_dir(Some(""), Some("C:\\a")),
+            Some(Path::new("C:\\a").join("matricis"))
+        );
+        assert_eq!(config_dir(None, None), None);
+    }
+
+    #[test]
+    fn parse_port_reads_line() {
+        assert_eq!(parse_port("port = 5000\n"), 5000);
+        assert_eq!(parse_port("# c\nother = 1\nport=6001 # note\n"), 6001);
+        assert_eq!(parse_port("  port   =   7002  "), 7002);
+    }
+
+    #[test]
+    fn parse_port_defaults() {
+        assert_eq!(parse_port(""), DEFAULT_PORT);
+        assert_eq!(parse_port("port = abc"), DEFAULT_PORT);
+        assert_eq!(parse_port("port = 70000"), DEFAULT_PORT);
+        assert_eq!(parse_port("port = 0"), DEFAULT_PORT);
+        assert_eq!(parse_port("xport = 5"), DEFAULT_PORT);
+    }
+
+    #[test]
+    fn parse_token_checks_chars() {
+        assert_eq!(parse_token("abc123\r\n"), Some("abc123".to_string()));
+        assert_eq!(parse_token("  \n"), None);
+        assert_eq!(parse_token("ab cd"), None);
+        assert_eq!(parse_token("ab\r\nX: y"), None);
+    }
+
+    #[test]
+    fn valid_tool_accepts_two_names() {
+        assert!(valid_tool("claude_code"));
+        assert!(valid_tool("codex"));
+        assert!(!valid_tool("other"));
+        assert!(!valid_tool(""));
+    }
+
+    #[test]
+    fn build_body_wraps_json() {
+        let body = build_body("codex", br#"{"a":1}"#);
+        let value: Value = serde_json::from_str(&body).unwrap();
+        assert_eq!(value["tool"], "codex");
+        assert_eq!(value["payload"]["a"], 1);
+    }
+
+    #[test]
+    fn build_body_wraps_non_json_as_string() {
+        let body = build_body("claude_code", b"not json \"x\"");
+        let value: Value = serde_json::from_str(&body).unwrap();
+        assert_eq!(value["payload"], "not json \"x\"");
+    }
+
+    #[test]
+    fn build_request_has_headers_and_body() {
+        let request = build_request(47700, "tok", "{\"a\":1}");
+        let text = String::from_utf8(request).unwrap();
+        assert!(text.starts_with("POST /v0/hook HTTP/1.1\r\n"));
+        assert!(text.contains("Host: 127.0.0.1:47700\r\n"));
+        assert!(text.contains("Authorization: Bearer tok\r\n"));
+        assert!(text.contains("Content-Type: application/json\r\n"));
+        assert!(text.contains("Content-Length: 7\r\n"));
+        assert!(text.contains("Connection: close\r\n"));
+        assert!(text.ends_with("\r\n\r\n{\"a\":1}"));
+    }
+
+    #[test]
+    fn response_complete_checks_content_length() {
+        assert!(!response_complete(
+            b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\n"
+        ));
+        assert!(!response_complete(
+            b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\nx"
+        ));
+        assert!(response_complete(
+            b"HTTP/1.1 200 OK\r\ncontent-length: 2\r\n\r\nxy"
+        ));
+        assert!(!response_complete(b"HTTP/1.1 200 OK\r\n\r\nxy"));
+    }
+
+    #[test]
+    fn parse_response_reads_status_and_body() {
+        let response =
+            parse_response(b"HTTP/1.1 200 OK\r\nContent-Length: 4\r\n\r\nbodyEXTRA").unwrap();
+        assert_eq!(response.status, 200);
+        assert_eq!(response.body, b"body");
+    }
+
+    #[test]
+    fn parse_response_without_length_uses_rest() {
+        let response = parse_response(b"HTTP/1.1 401 Unauthorized\r\n\r\nno").unwrap();
+        assert_eq!(response.status, 401);
+        assert_eq!(response.body, b"no");
+    }
+
+    #[test]
+    fn parse_response_rejects_bad_input() {
+        assert!(parse_response(b"").is_err());
+        assert!(parse_response(b"HTTP/1.1 200 OK\r\n").is_err());
+        assert!(parse_response(b"FOO 200 OK\r\n\r\n").is_err());
+        assert!(parse_response(b"HTTP/1.1 abc OK\r\n\r\n").is_err());
+        assert!(parse_response(b"HTTP/1.1 200 OK\r\nContent-Length: 9\r\n\r\nab").is_err());
+        assert!(
+            parse_response(b"HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n0\r\n\r\n")
+                .is_err()
+        );
+    }
+
+    #[test]
+    fn truncate_chars_respects_boundary() {
+        assert_eq!(truncate_chars("abc", 5), "abc");
+        assert_eq!(truncate_chars("abcdef", 3), "abc");
+        assert_eq!(truncate_chars("aeiou", 0), "");
+        let text = "\u{e9}\u{e9}\u{e9}";
+        assert_eq!(truncate_chars(text, 2), "\u{e9}\u{e9}");
+    }
+
+    #[test]
+    fn map_reply_deny_on_pre_tool_use() {
+        let payload = json!({"hook_event_name": "PreToolUse"});
+        let body = br#"{"protocol_version":0,"action":"deny","reason":"claimed"}"#;
+        let out: Value = serde_json::from_str(&map_reply(body, &payload).unwrap()).unwrap();
+        let inner = &out["hookSpecificOutput"];
+        assert_eq!(inner["hookEventName"], "PreToolUse");
+        assert_eq!(inner["permissionDecision"], "deny");
+        assert_eq!(inner["permissionDecisionReason"], "claimed");
+    }
+
+    #[test]
+    fn map_reply_deny_ignored_for_other_events() {
+        let body = br#"{"action":"deny","reason":"claimed"}"#;
+        assert_eq!(
+            map_reply(body, &json!({"hook_event_name": "PostToolUse"})),
+            None
+        );
+        assert_eq!(map_reply(body, &Value::Null), None);
+    }
+
+    #[test]
+    fn map_reply_context_uses_payload_event() {
+        let payload = json!({"hook_event_name": "UserPromptSubmit"});
+        let body = br#"{"action":"context","additional_context":"hello"}"#;
+        let out: Value = serde_json::from_str(&map_reply(body, &payload).unwrap()).unwrap();
+        assert_eq!(
+            out["hookSpecificOutput"]["hookEventName"],
+            "UserPromptSubmit"
+        );
+        assert_eq!(out["hookSpecificOutput"]["additionalContext"], "hello");
+    }
+
+    #[test]
+    fn map_reply_context_truncates() {
+        let payload = json!({"hook_event_name": "SessionStart"});
+        let long = "\u{e9}".repeat(2000);
+        let body = json!({"action": "context", "additional_context": long}).to_string();
+        let out: Value =
+            serde_json::from_str(&map_reply(body.as_bytes(), &payload).unwrap()).unwrap();
+        let text = out["hookSpecificOutput"]["additionalContext"]
+            .as_str()
+            .unwrap();
+        assert_eq!(text.chars().count(), MAX_CONTEXT_CHARS);
+    }
+
+    #[test]
+    fn map_reply_none_and_errors_give_nothing() {
+        let payload = json!({"hook_event_name": "PreToolUse"});
+        assert_eq!(map_reply(br#"{"action":"none"}"#, &payload), None);
+        assert_eq!(map_reply(br#"{"action":"other"}"#, &payload), None);
+        assert_eq!(map_reply(b"not json", &payload), None);
+        assert_eq!(map_reply(b"{}", &payload), None);
+        assert_eq!(map_reply(br#"{"action":"context"}"#, &payload), None);
+        assert_eq!(
+            map_reply(br#"{"action":"context","additional_context":""}"#, &payload),
+            None
+        );
+        assert_eq!(
+            map_reply(
+                br#"{"action":"context","additional_context":"x"}"#,
+                &Value::Null
+            ),
+            None
+        );
+    }
+
+    #[test]
+    fn parse_payload_handles_non_json() {
+        assert_eq!(parse_payload(b"nope"), Value::Null);
+        assert_eq!(parse_payload(br#"{"a":1}"#)["a"], 1);
+    }
+
+    #[test]
+    fn read_stdin_capped_limits_size() {
+        let data = vec![b'a'; (MAX_STDIN_BYTES as usize) + 100];
+        let out = read_stdin_capped(&data[..]);
+        assert_eq!(out.len(), MAX_STDIN_BYTES as usize);
+    }
+
+    #[test]
+    fn run_rejects_bad_arguments() {
+        let dir = std::env::temp_dir();
+        assert!(run(None, b"{}", Some(&dir), TOTAL_BUDGET).is_err());
+        assert!(run(Some("bad"), b"{}", Some(&dir), TOTAL_BUDGET).is_err());
+        assert!(run(Some("codex"), b"{}", None, TOTAL_BUDGET).is_err());
+    }
+}

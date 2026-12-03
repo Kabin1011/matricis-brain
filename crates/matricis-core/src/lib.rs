@@ -20,7 +20,9 @@ pub const MIGRATION_0001: &str = include_str!("../migrations/0001_init.sql");
 mod tests {
     #[test]
     fn migration_creates_core_tables() {
-        for table in ["repo", "unit", "session", "intent", "claim", "event", "message"] {
+        for table in [
+            "repo", "unit", "session", "intent", "claim", "event", "message",
+        ] {
             assert!(super::MIGRATION_0001.contains(&format!("CREATE TABLE {table} ")));
         }
     }
