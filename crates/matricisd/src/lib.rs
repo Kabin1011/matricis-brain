@@ -107,9 +107,13 @@ pub async fn run() -> i32 {
         matricis_core::PROTOCOL_VERSION,
         PathBuf::from(&home).display()
     );
+    let shutdown_state = state.clone();
     let served = axum::serve(listener, api::app(state))
-        .with_graceful_shutdown(async {
-            let _ = tokio::signal::ctrl_c().await;
+        .with_graceful_shutdown(async move {
+            tokio::select! {
+                _ = tokio::signal::ctrl_c() => {},
+                _ = shutdown_state.wait_for_shutdown() => {},
+            }
         })
         .await;
     match served {

@@ -3,6 +3,7 @@ name = "matricis-core"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
+repository.workspace = true
 
 [dependencies]
 chrono = "0.4.45"

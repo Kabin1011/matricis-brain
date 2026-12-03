@@ -137,6 +137,38 @@ async fn health_needs_no_token() {
 }
 
 #[tokio::test]
+async fn shutdown_requires_auth_and_ends_the_server() {
+    let h = Harness::new();
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let serve_state = h.state.clone();
+    let app = h.app.clone();
+    let mut server = tokio::spawn(async move {
+        axum::serve(listener, app)
+            .with_graceful_shutdown(serve_state.wait_for_shutdown())
+            .await
+    });
+
+    let (status, _) = h
+        .send("POST", "/v0/shutdown", None, false, Some(b"{}".to_vec()))
+        .await;
+    assert_eq!(status, StatusCode::UNAUTHORIZED);
+    assert!(
+        tokio::time::timeout(std::time::Duration::from_millis(20), &mut server)
+            .await
+            .is_err()
+    );
+
+    let (status, body) = h.post("/v0/shutdown", json!({})).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(body, json!({"protocol_version": 0, "stopping": true}));
+    tokio::time::timeout(std::time::Duration::from_secs(1), &mut server)
+        .await
+        .expect("the server did not stop")
+        .unwrap()
+        .unwrap();
+}
+
+#[tokio::test]
 async fn body_over_4_mib_is_refused() {
     let h = Harness::new();
     let big = vec![b'a'; 4 * 1024 * 1024 + 1];

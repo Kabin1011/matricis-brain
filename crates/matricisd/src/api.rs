@@ -20,6 +20,7 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::Duration;
+use tokio::sync::Notify;
 
 /// Maximum size of a request body in bytes.
 pub const MAX_BODY_BYTES: usize = 4 * 1024 * 1024;
@@ -41,6 +42,8 @@ struct Shared {
     snapshots: Mutex<SnapshotStore>,
     /// Time limit for one git call of the shell-write detection, in milliseconds.
     git_timeout_ms: AtomicU64,
+    /// Signal for a graceful daemon stop.
+    shutdown: Notify,
 }
 
 /// State of the daemon. Cloning is cheap.
@@ -62,7 +65,17 @@ impl AppState {
             db_path,
             snapshots: Mutex::new(SnapshotStore::new()),
             git_timeout_ms: AtomicU64::new(shellwrite::GIT_TIMEOUT.as_millis() as u64),
+            shutdown: Notify::new(),
         }))
+    }
+
+    /// Wait for a graceful stop request.
+    pub async fn wait_for_shutdown(self) {
+        self.0.shutdown.notified().await;
+    }
+
+    fn request_shutdown(&self) {
+        self.0.shutdown.notify_one();
     }
 
     /// Set the time limit of one git call in the shell-write detection.
@@ -157,6 +170,7 @@ pub fn app(state: AppState) -> Router {
         .route("/v0/route", post(route))
         .route("/v0/index", post(index))
         .route("/v0/status", get(status))
+        .route("/v0/shutdown", post(shutdown))
         .layer(DefaultBodyLimit::max(MAX_BODY_BYTES))
         .layer(middleware::from_fn_with_state(state.clone(), guard))
         .with_state(state)
@@ -224,6 +238,11 @@ fn bearer_ok(request: &Request, token: &str) -> bool {
 
 async fn health() -> Json<Value> {
     Json(json!({"protocol_version": PROTOCOL_VERSION, "status": "ok"}))
+}
+
+async fn shutdown(State(state): State<AppState>) -> Json<Value> {
+    state.request_shutdown();
+    Json(json!({"protocol_version": PROTOCOL_VERSION, "stopping": true}))
 }
 
 #[derive(Deserialize)]

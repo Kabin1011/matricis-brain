@@ -25,6 +25,7 @@ The daemon `matricisd` is one process for each user (D-005). It listens on `127.
 | `POST /v0/route` | `{"query":string,"repo_id"?:string,"k"?:1..10}` | RouteResult (spec/schemas/route_result.v0) |
 | `POST /v0/index` | `{"repo_root":string}` | `{"protocol_version":0,"repo_id":string,"units":n}` |
 | `GET /v0/status` | none | live sessions, claims, open overlaps |
+| `POST /v0/shutdown` | none | `{"protocol_version":0,"stopping":true}`; starts graceful stop |
 
 `HookReply`: `{"protocol_version":0,"action":"none"|"deny"|"context","reason"?:string,"additional_context"?:string}`.
 

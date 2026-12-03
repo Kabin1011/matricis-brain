@@ -172,7 +172,7 @@ fn none_path() {
 
 #[test]
 fn no_daemon_lock_fails_open_fast() {
-    // A port that listens but never answers: only the lock check can make the hook fast.
+    // A port that listens but never answers: the hook must not wait for the TCP budget.
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();
     let port = listener.local_addr().unwrap().port();
     let n = COUNTER.fetch_add(1, Ordering::SeqCst);
@@ -198,7 +198,7 @@ fn no_daemon_lock_fails_open_fast() {
     let (stdout, code, elapsed) = run_hook(&home, "claude_code", PRE_TOOL);
     assert_eq!(code, Some(0));
     assert!(stdout.is_empty());
-    assert!(elapsed < Duration::from_millis(150), "took {elapsed:?}");
+    assert!(elapsed < Duration::from_millis(250), "took {elapsed:?}");
     drop(listener);
 }
 

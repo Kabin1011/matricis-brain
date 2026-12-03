@@ -269,14 +269,26 @@ fn run_text(program: &str, args: &[&str]) -> Result<String, String> {
     Ok(String::from_utf8_lossy(&output.stdout).into_owned())
 }
 
-/// `matricis daemon stop`. The daemon has no stop endpoint.
-/// The function finds the process that listens on the daemon port, checks that it is
-/// matricisd.exe, and ends it with taskkill. The daemon stores data with SQLite in WAL mode,
-/// so a forced end does not damage the database.
+/// `matricis daemon stop`.
+/// The command first asks the daemon to stop with its API.
+/// It uses taskkill only if the API stop does not complete.
 pub fn stop(target: &Target) -> i32 {
     if !target.healthy() {
         println!("The daemon is not running.");
         return 0;
+    }
+    if target
+        .call("POST", "/v0/shutdown", Some("{}"), Duration::from_secs(2))
+        .is_ok()
+    {
+        let deadline = Instant::now() + START_WAIT;
+        while Instant::now() < deadline {
+            if !target.healthy() {
+                println!("The daemon stopped gracefully.");
+                return 0;
+            }
+            std::thread::sleep(Duration::from_millis(100));
+        }
     }
     if !cfg!(windows) {
         eprintln!("The command daemon stop works on Windows only.");
