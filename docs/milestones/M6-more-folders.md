@@ -1,7 +1,6 @@
 # Milestone M6: notes vaults, worktree folders and embeddings
 
-Status: IN PROGRESS. Router support for new folder kinds is DONE 2026-12-04. The ONNX embedding test waits for an
-owner action (see Embeddings).
+Status: DONE 2026-12-04.
 
 ## Goal
 
@@ -65,3 +64,19 @@ The owner approved the dependency. The auto mode classifier refused the build, b
 the ONNX Runtime library. The orchestrator did not work around it. A scratch tool outside the repository embeds the
 same texts with bge-small-en-v1.5 and multilingual-e5-small, after the owner runs it once. The decision rule is
 fixed before the run: add embeddings to the router only if hybrid recall@5 is higher than 0.77 on n = 30.
+
+Result (owner ran the tool on 2026-12-04, CPU, local). n = 30, recall@1 / recall@5:
+
+| Model | Text | FTS5 (current) | Vector only | Hybrid |
+|---|---|---|---|---|
+| bge-small-en-v1.5 | with LLM text | 0.50 / 0.77 | 0.30 / 0.53 | 0.47 / 0.63 |
+| bge-small-en-v1.5 | without LLM text | 0.27 / 0.60 | 0.20 / 0.50 | 0.30 / 0.60 |
+| multilingual-e5-small | with LLM text | 0.50 / 0.77 | 0.30 / 0.40 | 0.47 / 0.63 |
+| multilingual-e5-small | without LLM text | 0.27 / 0.60 | 0.13 / 0.40 | 0.27 / 0.57 |
+
+Decision: NOT added. No embedding variant passes the rule (hybrid recall@5 > 0.77). Hybrid with LLM text lowers
+recall@5 from 0.77 to 0.63. Unit text was cut at 2,000 characters for the models (they read at most 512 tokens).
+
+Why lexical search wins here: the questions and the LLM behaviour text use the same domain words, and units are
+large folders whose single vector mixes many topics. A finer unit (file or section level) can change this. That is
+not in scope for MVP-1.
