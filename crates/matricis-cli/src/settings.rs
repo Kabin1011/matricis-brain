@@ -46,6 +46,24 @@ pub fn hook_command(bin_dir: &Path, tool: Tool) -> String {
     format!("\"{text}\" {}", tool.arg())
 }
 
+/// Make a command that PowerShell can run. Codex runs `commandWindows` in PowerShell.
+/// PowerShell reads a line that starts with a quoted path as a string, not as a command, and the hook fails.
+/// A path with no space needs no quotes. A quoted path needs the call operator `&`.
+pub fn powershell_command(command: &str) -> String {
+    let Some(rest) = command.strip_prefix('"') else {
+        return command.to_owned();
+    };
+    let Some(end) = rest.find('"') else {
+        return command.to_owned();
+    };
+    let (path, tail) = (&rest[..end], &rest[end + 1..]);
+    if path.contains(' ') {
+        format!("& \"{path}\"{tail}")
+    } else {
+        format!("{path}{tail}")
+    }
+}
+
 /// Build the handler object for one event.
 pub fn handler(tool: Tool, event: &str, command: &str) -> Value {
     match tool {
@@ -53,7 +71,7 @@ pub fn handler(tool: Tool, event: &str, command: &str) -> Value {
         Tool::Codex => json!({
             "type": "command",
             "command": command,
-            "commandWindows": command,
+            "commandWindows": powershell_command(command),
             "timeout": if event == "SessionEnd" { 3 } else { 5 },
         }),
     }
@@ -273,8 +291,22 @@ mod tests {
         add_hooks(&mut config, Tool::Codex, command).unwrap();
         let end = &config["hooks"]["SessionEnd"][0]["hooks"][0];
         assert_eq!(end["timeout"], 3);
-        assert_eq!(end["commandWindows"], command);
+        // Codex runs commandWindows in PowerShell: no quotes for a path with no space.
+        assert_eq!(end["commandWindows"], "C:/bin/matricis-hook.exe codex");
         assert_eq!(config["hooks"]["Stop"][0]["hooks"][0]["timeout"], 5);
+    }
+
+    #[test]
+    fn powershell_command_forms() {
+        assert_eq!(
+            powershell_command("\"C:/a/b.exe\" codex"),
+            "C:/a/b.exe codex"
+        );
+        assert_eq!(
+            powershell_command("\"C:/My Apps/b.exe\" codex"),
+            "& \"C:/My Apps/b.exe\" codex"
+        );
+        assert_eq!(powershell_command("node x.mjs"), "node x.mjs");
     }
 
     #[test]

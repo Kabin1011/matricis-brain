@@ -58,9 +58,21 @@ def _claude_handler(event: str) -> dict:
     return {"type": "command", "command": hook_command("claude_code"), "timeout": 5}
 
 
+def powershell_command(command: str) -> str:
+    """Codex runs commandWindows in PowerShell. A line that starts with a quoted path is a string there, not a command.
+
+    A path with no space needs no quotes. A quoted path with a space needs the call operator.
+    """
+    if not command.startswith('"') or '"' not in command[1:]:
+        return command
+    end = command.index('"', 1)
+    path, tail = command[1:end], command[end + 1:]
+    return f'& "{path}"{tail}' if " " in path else f"{path}{tail}"
+
+
 def _codex_handler(event: str) -> dict:
     command = hook_command("codex")
-    return {"type": "command", "command": command, "commandWindows": command,
+    return {"type": "command", "command": command, "commandWindows": powershell_command(command),
             "timeout": 3 if event == "SessionEnd" else 5}
 
 

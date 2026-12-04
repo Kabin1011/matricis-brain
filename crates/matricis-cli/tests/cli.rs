@@ -195,7 +195,13 @@ fn install_then_uninstall_round_trip() {
         .as_str()
         .unwrap()
         .ends_with("matricis-hook.exe\" codex"));
-    assert_eq!(end["command"], end["commandWindows"]);
+    // Codex runs commandWindows in PowerShell: no leading quoted string.
+    let windows = end["commandWindows"].as_str().unwrap();
+    assert!(
+        windows.ends_with("matricis-hook.exe codex")
+            || windows.ends_with("matricis-hook.exe\" codex")
+    );
+    assert!(!windows.starts_with('"'), "{windows}");
     assert!(
         backups(sandbox.codex().parent().unwrap()).is_empty(),
         "new file, no backup"
