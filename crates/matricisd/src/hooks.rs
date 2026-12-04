@@ -297,6 +297,28 @@ pub fn wrap_context(text: &str) -> String {
     }
 }
 
+/// Add text to a reply. A `none` reply becomes `context`. A `context` reply gets the text at the end,
+/// inside the same limit of `MAX_CONTEXT_CHARS`. A `deny` reply does not change.
+pub fn append_context(reply: &mut HookReply, text: &str) {
+    match reply.action {
+        "none" => *reply = HookReply::context(text),
+        "context" => {
+            let clean: String = text
+                .chars()
+                .map(|c| if c.is_control() { ' ' } else { c })
+                .collect();
+            let existing = reply.additional_context.take().unwrap_or_default();
+            let full = format!("{existing}  {clean}");
+            let cut = match full.char_indices().nth(MAX_CONTEXT_CHARS) {
+                Some((index, _)) => full[..index].to_owned(),
+                None => full,
+            };
+            reply.additional_context = Some(cut);
+        }
+        _ => {}
+    }
+}
+
 fn str_field<'a>(value: &'a Value, name: &str) -> Option<&'a str> {
     value.get(name).and_then(Value::as_str)
 }
@@ -522,7 +544,8 @@ pub fn handle(
             HookReply::none()
         }
         "UserPromptSubmit" => {
-            // The prompt text is not read, not stored and not sent to the coordinator.
+            // The prompt text is not stored and not sent to the coordinator. Only the optional
+            // route injection in the HTTP layer reads it, for one route query.
             let reply = prompt_reply(engine, &key, &at);
             db.push(event(&at, &key, "HOOK_PROMPT", None, None, None));
             reply

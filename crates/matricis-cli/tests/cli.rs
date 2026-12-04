@@ -515,3 +515,45 @@ fn real_daemon_start_status_stop() {
     assert!(stop.status.success(), "{} {}", out(&stop), err(&stop));
     assert_eq!(after.status.code(), Some(1));
 }
+
+#[test]
+fn mcp_server_answers_on_stdio_without_daemon() {
+    let home = Temp::new();
+    // A closed port and no token: the tool call must fail as a tool error, never reach a daemon.
+    let port = free_port();
+    fs::write(home.path("config.toml"), format!("port = {port}\n")).unwrap();
+    let mut child = Command::new(env!("CARGO_BIN_EXE_matricis"))
+        .arg("mcp")
+        .env("MATRICIS_HOME", &home.0)
+        .stdin(std::process::Stdio::piped())
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::null())
+        .spawn()
+        .unwrap();
+    let input = [
+        r#"{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-06-18"}}"#,
+        r#"{"jsonrpc":"2.0","method":"notifications/initialized"}"#,
+        r#"{"jsonrpc":"2.0","id":2,"method":"tools/list"}"#,
+        r#"{"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"matricis_route","arguments":{"query":"fix the cost ledger"}}}"#,
+    ]
+    .join("\n");
+    child
+        .stdin
+        .take()
+        .unwrap()
+        .write_all(format!("{input}\n").as_bytes())
+        .unwrap();
+    let output = child.wait_with_output().unwrap();
+    assert!(output.status.success());
+    let replies: Vec<Value> = String::from_utf8(output.stdout)
+        .unwrap()
+        .lines()
+        .map(|line| serde_json::from_str(line).unwrap())
+        .collect();
+    assert_eq!(replies.len(), 3, "{replies:?}");
+    assert_eq!(replies[0]["id"], 1);
+    assert_eq!(replies[0]["result"]["protocolVersion"], "2025-06-18");
+    assert_eq!(replies[1]["result"]["tools"][0]["name"], "matricis_route");
+    assert_eq!(replies[2]["id"], 3);
+    assert_eq!(replies[2]["result"]["isError"], true);
+}

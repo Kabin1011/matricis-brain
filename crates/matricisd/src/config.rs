@@ -89,6 +89,31 @@ pub fn read_git_timeout(dir: &Path) -> Duration {
         .unwrap_or(crate::shellwrite::GIT_TIMEOUT)
 }
 
+/// Read `route_inject = true|false` from the text of `config.toml`. Return `None` if no valid line exists.
+pub fn parse_route_inject(text: &str) -> Option<bool> {
+    for line in text.lines() {
+        let line = line.split('#').next().unwrap_or("").trim();
+        if let Some((key, value)) = line.split_once('=') {
+            if key.trim() == "route_inject" {
+                match value.trim() {
+                    "true" => return Some(true),
+                    "false" => return Some(false),
+                    _ => {}
+                }
+            }
+        }
+    }
+    None
+}
+
+/// Read the default for route injection. A missing file or line gives `false`.
+pub fn read_route_inject(dir: &Path) -> bool {
+    fs::read_to_string(dir.join("config.toml"))
+        .ok()
+        .and_then(|text| parse_route_inject(&text))
+        .unwrap_or(false)
+}
+
 /// Write bytes as lower-case hex text.
 pub fn to_hex(bytes: &[u8]) -> String {
     const DIGITS: &[u8; 16] = b"0123456789abcdef";
@@ -227,6 +252,14 @@ pub fn constant_time_eq(left: &[u8], right: &[u8]) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn route_inject_is_read() {
+        assert_eq!(parse_route_inject("route_inject = true"), Some(true));
+        assert_eq!(parse_route_inject("port = 1\nroute_inject=false # note"), Some(false));
+        assert_eq!(parse_route_inject("route_inject = yes"), None);
+        assert_eq!(parse_route_inject(""), None);
+    }
 
     #[test]
     fn git_timeout_is_read_and_limited() {

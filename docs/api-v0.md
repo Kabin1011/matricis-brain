@@ -21,8 +21,8 @@ The daemon `matricisd` is one process for each user (D-005). It listens on `127.
 | Method and path | Body | Response |
 |---|---|---|
 | `GET /v0/health` | none | `{"protocol_version":0,"status":"ok"}` |
-| `POST /v0/hook` | `{"tool":"claude_code"|"codex","payload":<raw hook JSON>}` | `HookReply` |
-| `POST /v0/route` | `{"query":string,"repo_id"?:string,"k"?:1..10}` | RouteResult (spec/schemas/route_result.v0) |
+| `POST /v0/hook` | `{"tool":"claude_code"|"codex","payload":<raw hook JSON>,"route_inject"?:bool}` | `HookReply` |
+| `POST /v0/route` | `{"query":string,"repo_id"?:string,"cwd"?:string,"k"?:1..10}` | RouteResult (spec/schemas/route_result.v0). Without `repo_id`, `cwd` gives the repo (a worktree maps to its main repo). |
 | `POST /v0/index` | `{"repo_root":string}` | index results with `indexed` and `skipped` path rows; a single repo also has `repo_id` and `units` |
 | `GET /v0/status` | none | live sessions, claims, open overlaps |
 | `GET /ui` | none | local dashboard HTML; token is accepted in the URL fragment only |
@@ -87,3 +87,22 @@ A session that sends a hook event before SessionStart is registered at that even
   - Each owner gets the alert once, in the context of its next UserPromptSubmit or PreToolUse reply.
 - A WARN context is sent again only if the overlap is new or changed. A BLOCK is never held back.
 - The event log has the kinds `FS_WRITE` (counts only) and `ALERT` (writer, owners, relative path). It has no command text.
+
+## Route injection (UserPromptSubmit)
+
+- The hook client reads the env var `MATRICIS_ROUTE_INJECT` (`1`/`on`/`true` or `0`/`off`/`false`) and sends
+  `route_inject` in the hook request. Without the field, the daemon uses `route_inject = true|false` from
+  `config.toml` (default `false`).
+- When injection is on, the daemon routes `payload.prompt` (cut to 4,000 characters) in the repo of `payload.cwd`
+  with k = 3. Results with a score above 0 go into the context text, after any overlap text, inside the same
+  limit of 1,500 characters.
+- The prompt is read only for this route. The event log gets one `ROUTE_INJECT` row with `results` and `dur_us`.
+  It never holds the prompt, the query or the summaries.
+- A router error skips the injection. The hook reply still comes back.
+
+## MCP server (`matricis mcp`)
+
+- stdio, JSON-RPC 2.0, one message on each line. Methods: `initialize`, `ping`, `tools/list`, `tools/call`.
+- One tool: `matricis_route` with `query` (required), `k` (1 to 10, default 5) and `cwd` (default: the server folder).
+- The result text has one line for each folder: `rel_path<TAB>score<TAB>behaviour or summary` (160 characters).
+- If the daemon is off or the token is missing, the result has `isError: true` and tells the agent to search normally.

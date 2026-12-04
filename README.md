@@ -16,6 +16,14 @@ week 0 data passes the stop rule (see below).
 | `docs/decisions.md` | Decision log (D-001 and later). |
 | `docs/week0-runbook.md` | What to run in week 0, and what Owner must do. |
 
+## Use the router from an agent
+
+- Claude Code: `claude mcp add --scope user matricis -- matricis mcp`, or `--mcp-config` with
+  `{"mcpServers":{"matricis":{"command":"matricis","args":["mcp"]}}}`.
+- Codex: in `~/.codex/config.toml`, add `[mcp_servers.matricis]` with `command = "matricis"` and `args = ["mcp"]`.
+- Route injection at each prompt: env `MATRICIS_ROUTE_INJECT=1` for one session, or `route_inject = true` in
+  `config.toml` for all sessions.
+
 ## Stop rule
 
 If the baseline shows fewer than 1 confirmed overlap or wrong-location incident each week,

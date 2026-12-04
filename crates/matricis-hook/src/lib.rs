@@ -73,12 +73,26 @@ pub fn valid_tool(arg: &str) -> bool {
     arg == "claude_code" || arg == "codex"
 }
 
-/// Build the JSON body `{"tool":..., "payload":...}`.
+/// Read the value of `MATRICIS_ROUTE_INJECT`. "1", "on", "true" give `Some(true)`.
+/// "0", "off", "false" give `Some(false)`. Other values give `None` (the daemon default).
+pub fn parse_route_inject(value: Option<&str>) -> Option<bool> {
+    match value.map(|v| v.trim().to_ascii_lowercase()).as_deref() {
+        Some("1") | Some("on") | Some("true") => Some(true),
+        Some("0") | Some("off") | Some("false") => Some(false),
+        _ => None,
+    }
+}
+
+/// Build the JSON body `{"tool":..., "payload":..., "route_inject"?:...}`.
 /// If stdin is not JSON, the payload is a JSON string with the stdin text.
-pub fn build_body(tool: &str, stdin: &[u8]) -> String {
+pub fn build_body(tool: &str, stdin: &[u8], route_inject: Option<bool>) -> String {
     let payload: Value = serde_json::from_slice(stdin)
         .unwrap_or_else(|_| Value::String(String::from_utf8_lossy(stdin).into_owned()));
-    json!({ "tool": tool, "payload": payload }).to_string()
+    let mut body = json!({ "tool": tool, "payload": payload });
+    if let Some(on) = route_inject {
+        body["route_inject"] = json!(on);
+    }
+    body.to_string()
 }
 
 /// Build the complete HTTP/1.1 request bytes.
@@ -307,7 +321,8 @@ pub fn run(
     let token_text =
         std::fs::read_to_string(dir.join("token")).map_err(|e| format!("token: {e}"))?;
     let token = parse_token(&token_text).ok_or("token not usable")?;
-    let body = build_body(tool, stdin);
+    let inject_env = std::env::var("MATRICIS_ROUTE_INJECT").ok();
+    let body = build_body(tool, stdin, parse_route_inject(inject_env.as_deref()));
     let request = build_request(port, &token, &body);
     let response = post_hook(port, &request, Instant::now() + budget)?;
     if response.status != 200 {
@@ -437,8 +452,27 @@ mod tests {
     }
 
     #[test]
+    fn build_body_adds_route_inject_only_when_set() {
+        let on: Value = serde_json::from_str(&build_body("codex", b"{}", Some(true))).unwrap();
+        assert_eq!(on["route_inject"], true);
+        let off: Value = serde_json::from_str(&build_body("codex", b"{}", Some(false))).unwrap();
+        assert_eq!(off["route_inject"], false);
+        let unset: Value = serde_json::from_str(&build_body("codex", b"{}", None)).unwrap();
+        assert!(unset.get("route_inject").is_none());
+    }
+
+    #[test]
+    fn parse_route_inject_reads_env_words() {
+        assert_eq!(parse_route_inject(Some("1")), Some(true));
+        assert_eq!(parse_route_inject(Some("ON")), Some(true));
+        assert_eq!(parse_route_inject(Some("false")), Some(false));
+        assert_eq!(parse_route_inject(Some("maybe")), None);
+        assert_eq!(parse_route_inject(None), None);
+    }
+
+    #[test]
     fn build_body_wraps_json() {
-        let body = build_body("codex", br#"{"a":1}"#);
+        let body = build_body("codex", br#"{"a":1}"#, None);
         let value: Value = serde_json::from_str(&body).unwrap();
         assert_eq!(value["tool"], "codex");
         assert_eq!(value["payload"]["a"], 1);
@@ -446,7 +480,7 @@ mod tests {
 
     #[test]
     fn build_body_wraps_non_json_as_string() {
-        let body = build_body("claude_code", b"not json \"x\"");
+        let body = build_body("claude_code", b"not json \"x\"", None);
         let value: Value = serde_json::from_str(&body).unwrap();
         assert_eq!(value["payload"], "not json \"x\"");
     }

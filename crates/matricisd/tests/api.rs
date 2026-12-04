@@ -474,3 +474,78 @@ async fn index_and_route_work() {
     assert_eq!(status, StatusCode::BAD_REQUEST);
     assert_eq!(body["error"], "NO_REPO");
 }
+
+#[tokio::test]
+async fn route_by_cwd_finds_the_repo() {
+    let h = Harness::new();
+    let repo = TempDir::new("repo");
+    make_repo(&repo.path);
+    let (status, _) = h.post("/v0/index", json!({"repo_root": repo.text()})).await;
+    assert_eq!(status, StatusCode::OK);
+    let cwd = format!("{}/src", repo.text());
+    let (status, body) = h
+        .post("/v0/route", json!({"query": "gamma_helper", "cwd": cwd, "k": 3}))
+        .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let results = body["results"].as_array().unwrap();
+    assert!(!results.is_empty(), "{body}");
+    assert_eq!(results[0]["rel_path"], "src", "{body}");
+}
+
+#[tokio::test]
+async fn prompt_submit_injects_route_only_when_asked() {
+    let h = Harness::new();
+    let repo = TempDir::new("repo");
+    make_repo(&repo.path);
+    let (status, _) = h.post("/v0/index", json!({"repo_root": repo.text()})).await;
+    assert_eq!(status, StatusCode::OK);
+    let cwd = repo.text();
+    let secret = "PROMPT-SECRET-77";
+    let prompt = format!("fix gamma_helper {secret}");
+    let send = |session: &'static str, inject: Option<bool>| {
+        let mut body = json!({"tool": "claude_code", "payload": {
+            "session_id": session, "cwd": cwd.clone(), "hook_event_name": "UserPromptSubmit",
+            "prompt": prompt.clone()}});
+        if let Some(on) = inject {
+            body["route_inject"] = json!(on);
+        }
+        body
+    };
+    let (status, on) = h.post("/v0/hook", send("A", Some(true))).await;
+    assert_eq!(status, StatusCode::OK, "{on}");
+    assert_eq!(on["action"], "context", "{on}");
+    let text = on["additional_context"].as_str().unwrap();
+    assert!(text.starts_with("[matricis data"), "{text}");
+    assert!(text.contains("Matricis route for this prompt"), "{text}");
+    assert!(text.contains("src (score"), "{text}");
+    assert!(text.chars().count() <= 1500);
+
+    let (_, off) = h.post("/v0/hook", send("B", Some(false))).await;
+    assert_eq!(off["action"], "none", "{off}");
+    let (_, default) = h.post("/v0/hook", send("C", None)).await;
+    assert_eq!(default["action"], "none", "{default}");
+
+    let (injects, dump) = h.state.with_db(|conn| {
+        let injects: i64 = conn
+            .query_row(
+                "SELECT COUNT(*) FROM event WHERE kind = 'ROUTE_INJECT'",
+                [],
+                |row| row.get(0),
+            )
+            .unwrap();
+        let mut stmt = conn.prepare("SELECT * FROM event").unwrap();
+        let columns = stmt.column_count();
+        let mut rows = stmt.query([]).unwrap();
+        let mut dump = String::new();
+        while let Some(row) = rows.next().unwrap() {
+            for index in 0..columns {
+                let value: rusqlite::types::Value = row.get(index).unwrap();
+                dump.push_str(&format!("{value:?} "));
+            }
+        }
+        (injects, dump)
+    });
+    assert_eq!(injects, 1);
+    assert!(!dump.contains("SECRET"), "{dump}");
+    assert!(!dump.contains("gamma_helper"), "{dump}");
+}

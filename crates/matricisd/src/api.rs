@@ -17,7 +17,7 @@ use rusqlite::Connection;
 use serde::Deserialize;
 use serde_json::{json, Value};
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::Duration;
 use std::time::Instant;
@@ -29,6 +29,10 @@ pub const MAX_BODY_BYTES: usize = 4 * 1024 * 1024;
 pub const DEFAULT_K: i64 = 5;
 /// Maximum length of a route query in characters.
 pub const MAX_QUERY_CHARS: usize = 4000;
+/// Number of route results that UserPromptSubmit injection adds.
+pub const ROUTE_INJECT_K: usize = 3;
+/// Maximum characters of the description of one injected route result.
+const ROUTE_INJECT_TEXT_CHARS: usize = 120;
 
 struct Shared {
     token: String,
@@ -44,6 +48,8 @@ struct Shared {
     snapshots: Mutex<SnapshotStore>,
     /// Time limit for one git call of the shell-write detection, in milliseconds.
     git_timeout_ms: AtomicU64,
+    /// Default for route injection when the hook request does not say it.
+    route_inject: AtomicBool,
     port: AtomicU64,
     /// Signal for a graceful daemon stop.
     shutdown: Notify,
@@ -75,6 +81,7 @@ impl AppState {
             db_path,
             snapshots: Mutex::new(SnapshotStore::new()),
             git_timeout_ms: AtomicU64::new(shellwrite::GIT_TIMEOUT.as_millis() as u64),
+            route_inject: AtomicBool::new(false),
             port: AtomicU64::new(crate::config::DEFAULT_PORT as u64),
             shutdown: Notify::new(),
         }))
@@ -94,6 +101,66 @@ impl AppState {
         self.0
             .git_timeout_ms
             .store(timeout.as_millis() as u64, Ordering::Relaxed);
+    }
+
+    /// Set the default for route injection in UserPromptSubmit (config `route_inject`).
+    pub fn set_route_inject(&self, on: bool) {
+        self.0.route_inject.store(on, Ordering::Relaxed);
+    }
+
+    /// Add the top route results for the prompt to a UserPromptSubmit reply.
+    /// The prompt is read only for the route. It is never stored. Each failure skips the injection.
+    fn inject_route(&self, tool: &str, payload: &Value, reply: &mut hooks::HookReply) {
+        if payload.get("hook_event_name").and_then(Value::as_str) != Some("UserPromptSubmit")
+            || reply.action == "deny"
+        {
+            return;
+        }
+        let Some(prompt) = payload.get("prompt").and_then(Value::as_str) else {
+            return;
+        };
+        let query: String = prompt.chars().take(MAX_QUERY_CHARS).collect();
+        if query.trim().is_empty() {
+            return;
+        }
+        let Some(cwd) = payload.get("cwd").and_then(Value::as_str) else {
+            return;
+        };
+        let Some(roots) = paths::find_roots(&paths::clean(cwd)) else {
+            return;
+        };
+        let repo_id = router::repo_id_for(Path::new(&roots.main));
+        let started = Instant::now();
+        let items = {
+            let conn = lock(&self.0.read_db);
+            router::route(&conn, &query, ROUTE_INJECT_K, Some(&repo_id))
+        };
+        let Ok(items) = items else {
+            return;
+        };
+        let text = route_inject_text(&items);
+        let session = payload
+            .get("session_id")
+            .and_then(Value::as_str)
+            .map(|id| format!("{tool}:{id}"));
+        let detail = json!({
+            "results": items.iter().filter(|item| item.score > 0.0).count(),
+            "dur_us": started.elapsed().as_micros() as u64,
+        });
+        let _ = hooks::write_db(
+            &mut lock(&self.0.db),
+            &[hooks::DbWrite::Event {
+                at: Utc::now().to_rfc3339(),
+                session_id: session,
+                kind: "ROUTE_INJECT",
+                rel_path: None,
+                tool_name: None,
+                detail: Some(detail),
+            }],
+        );
+        if let Some(text) = text {
+            hooks::append_context(reply, &text);
+        }
     }
 
     /// Set the listening port used by the browser route guard.
@@ -598,6 +665,33 @@ fn read_router_eval(path: &Path) -> Value {
 struct HookRequest {
     tool: String,
     payload: Value,
+    /// Route injection for this request. `None` uses the config default.
+    #[serde(default)]
+    route_inject: Option<bool>,
+}
+
+/// Text of an injected route. `None` if no result has a positive score.
+pub fn route_inject_text(items: &[router::RouteItem]) -> Option<String> {
+    let parts: Vec<String> = items
+        .iter()
+        .filter(|item| item.score > 0.0)
+        .map(|item| {
+            let about = item
+                .behaviour
+                .as_deref()
+                .filter(|text| !text.trim().is_empty())
+                .unwrap_or(&item.summary);
+            let about: String = about.chars().take(ROUTE_INJECT_TEXT_CHARS).collect();
+            format!("{} (score {:.2}): {}", item.rel_path, item.score, about.trim())
+        })
+        .collect();
+    if parts.is_empty() {
+        return None;
+    }
+    Some(format!(
+        "Matricis route for this prompt (folders, best first): {}. Suggested start for the search. Verify before you edit.",
+        parts.join("; ")
+    ))
 }
 
 async fn hook(State(state): State<AppState>, body: Bytes) -> Response {
@@ -612,8 +706,15 @@ async fn hook(State(state): State<AppState>, body: Bytes) -> Response {
     if !request.payload.is_object() {
         return invalid("/payload", "The payload must be a JSON object.");
     }
+    let inject = request
+        .route_inject
+        .unwrap_or_else(|| state.0.route_inject.load(Ordering::Relaxed));
     let result = tokio::task::spawn_blocking(move || {
-        state.hook_blocking(&request.tool, &request.payload, started)
+        let mut reply = state.hook_blocking(&request.tool, &request.payload, started)?;
+        if inject {
+            state.inject_route(&request.tool, &request.payload, &mut reply);
+        }
+        Ok::<_, HookError>(reply)
     })
     .await;
     match result {
@@ -632,6 +733,8 @@ async fn hook(State(state): State<AppState>, body: Bytes) -> Response {
 struct RouteRequest {
     query: String,
     repo_id: Option<String>,
+    /// Folder of the caller. Used to find the repo when `repo_id` is absent.
+    cwd: Option<String>,
     k: Option<i64>,
 }
 
@@ -655,13 +758,20 @@ async fn route(State(state): State<AppState>, body: Bytes) -> Response {
     }
     let log_state = state.clone();
     let result = tokio::task::spawn_blocking(move || {
+        // A git worktree maps to the repo id of its main repo.
+        let repo_id = request
+            .repo_id
+            .clone()
+            .filter(|id| !id.is_empty())
+            .or_else(|| {
+                request
+                    .cwd
+                    .as_deref()
+                    .and_then(|cwd| paths::find_roots(&paths::clean(cwd)))
+                    .map(|roots| router::repo_id_for(Path::new(&roots.main)))
+            });
         let conn = lock(&state.0.read_db);
-        router::route(
-            &conn,
-            &request.query,
-            k as usize,
-            request.repo_id.as_deref(),
-        )
+        router::route(&conn, &request.query, k as usize, repo_id.as_deref())
     })
     .await;
     match result {

@@ -11,6 +11,7 @@ pub mod args;
 pub mod daemon;
 pub mod http;
 pub mod install;
+pub mod mcp;
 pub mod settings;
 
 use args::Command;
@@ -51,6 +52,7 @@ pub fn run(raw_args: &[String]) -> i32 {
         } => report(run_summarize(&repos, dry_run, jobs)),
         Command::ImportBehaviour { path } => report(run_import_behaviour(&path)),
         Command::Ui { print_url } => run_ui(print_url),
+        Command::Mcp => run_mcp(),
         other => {
             let target = match Target::from_env() {
                 Ok(target) => target,
@@ -136,7 +138,11 @@ fn run_daemon_command(command: Command, target: &Target) -> i32 {
         Command::Summarize { .. } | Command::ImportBehaviour { .. } => 0,
         Command::Ui { .. } => 0,
         // The caller handles the other commands.
-        Command::Help | Command::Version | Command::Install { .. } | Command::Uninstall { .. } => 0,
+        Command::Help
+        | Command::Version
+        | Command::Install { .. }
+        | Command::Uninstall { .. }
+        | Command::Mcp => 0,
     }
 }
 
@@ -323,6 +329,39 @@ fn run_summarize(repos: &[String], dry_run: bool, jobs: usize) -> Result<(), Str
     Ok(())
 }
 
+/// Run the MCP server. Each tool call reads the daemon target again, so a daemon that starts later
+/// is found. A failure gives a tool error, not an exit.
+fn run_mcp() -> i32 {
+    let mut route = |body: &Value| -> Result<Value, String> {
+        let target = Target::from_env()?;
+        target.call(
+            "POST",
+            "/v0/route",
+            Some(&body.to_string()),
+            Duration::from_secs(2),
+        )
+    };
+    mcp::serve(&mut route)
+}
+
+/// The LLM command for behaviour text. On Windows, npm installs `claude` as `claude.cmd`, and a
+/// process start does not find a `.cmd` file from a name without extension. So look in PATH.
+fn default_llm_command() -> String {
+    if cfg!(windows) {
+        if let Some(path) = std::env::var_os("PATH") {
+            for dir in std::env::split_paths(&path) {
+                for name in ["claude.exe", "claude.cmd"] {
+                    let candidate = dir.join(name);
+                    if candidate.is_file() {
+                        return candidate.to_string_lossy().into_owned();
+                    }
+                }
+            }
+        }
+    }
+    "claude".into()
+}
+
 fn clean_behaviour(text: &str) -> String {
     let compact = text.replace(['`', '*', '#', '>'], "");
     let compact = compact.split_whitespace().collect::<Vec<_>>().join(" ");
@@ -330,7 +369,7 @@ fn clean_behaviour(text: &str) -> String {
 }
 
 fn run_llm(prompt: &str) -> Result<String, String> {
-    let executable = std::env::var("MATRICIS_LLM_CMD").unwrap_or_else(|_| "claude".into());
+    let executable = std::env::var("MATRICIS_LLM_CMD").unwrap_or_else(|_| default_llm_command());
     let stamp = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .map(|value| value.as_nanos())

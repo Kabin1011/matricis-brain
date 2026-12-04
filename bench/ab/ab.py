@@ -166,12 +166,13 @@ def mcp_config(arm: str) -> str:
     return str(path)
 
 
-def agent_command(prompt: str, arm: str, model: str) -> tuple[list[str], dict]:
+def agent_command(arm: str, model: str) -> tuple[list[str], dict]:
     allowed = ["Read", "Grep", "Glob", "Edit", "Write", "MultiEdit",
                "Bash(npx vitest *)", "PowerShell(npx vitest *)"]
     if arm == "on":
         allowed.append(ROUTE_TOOL)
-    args = [which("claude"), "-p", prompt, "--model", model, "--output-format", "stream-json",
+    # The prompt goes through stdin. A .cmd shim cuts a command line at a newline.
+    args = [which("claude"), "-p", "--model", model, "--output-format", "stream-json",
             "--verbose", "--max-turns", "60", "--permission-mode", "acceptEdits",
             "--strict-mcp-config", "--mcp-config", mcp_config(arm),
             "--allowedTools", ",".join(allowed)]
@@ -181,11 +182,11 @@ def agent_command(prompt: str, arm: str, model: str) -> tuple[list[str], dict]:
 
 
 def run_agent(wt: Path, prompt: str, arm: str, model: str, log: Path) -> int:
-    args, env = agent_command(prompt, arm, model)
+    args, env = agent_command(arm, model)
     with log.open("w", encoding="utf-8") as out:
         try:
-            proc = subprocess.run(args, cwd=wt, stdout=out, stderr=subprocess.STDOUT,
-                                  stdin=subprocess.DEVNULL, env=env, timeout=AGENT_TIMEOUT_S)
+            proc = subprocess.run(args, cwd=wt, stdout=out, stderr=subprocess.STDOUT, input=prompt,
+                                  text=True, encoding="utf-8", env=env, timeout=AGENT_TIMEOUT_S)
             return proc.returncode
         except subprocess.TimeoutExpired:
             return -9
@@ -297,10 +298,12 @@ def cmd_parallel(ns: argparse.Namespace) -> None:
         wt = make_worktree(repo, bank["base"], ns.run, name)
         text = (HOME / "parallel" / f"{brief}.md").read_text(encoding="utf-8")
         log = RESULTS / f"{ns.run}-{name}.stream.jsonl"
-        args, env = agent_command(text, ns.arm, ns.model)
+        args, env = agent_command(ns.arm, ns.model)
         out = log.open("w", encoding="utf-8")
         proc = subprocess.Popen(args, cwd=wt, stdout=out, stderr=subprocess.STDOUT,
-                                stdin=subprocess.DEVNULL, env=env)
+                                stdin=subprocess.PIPE, text=True, encoding="utf-8", env=env)
+        proc.stdin.write(text)
+        proc.stdin.close()
         procs.append((brief, name, wt, log, proc, out, time.time()))
         print(f"[parallel] {name} started", flush=True)
         time.sleep(ns.stagger)
