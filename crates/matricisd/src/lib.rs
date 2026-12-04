@@ -42,7 +42,7 @@ pub fn init_state(home: &Path) -> Result<api::AppState, String> {
         .map_err(|e| format!("cannot set the busy timeout: {e}"))?;
     let read_conn = matricis_core::store::open_read_only(&db_path)
         .map_err(|e| format!("cannot open the read connection: {e}"))?;
-    let state = api::AppState::new(token, db_path, conn, read_conn);
+    let state = api::AppState::new(token, home.to_path_buf(), db_path, conn, read_conn);
     state.set_git_timeout(config::read_git_timeout(home));
     Ok(state)
 }
@@ -108,6 +108,7 @@ pub async fn run() -> i32 {
         matricis_core::PROTOCOL_VERSION,
         PathBuf::from(&home).display()
     );
+    eprintln!("matricisd: token fingerprint {}", state.token_fingerprint());
     let shutdown_state = state.clone();
     let served = axum::serve(listener, api::app(state))
         .with_graceful_shutdown(async move {

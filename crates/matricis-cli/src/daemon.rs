@@ -15,6 +15,14 @@ pub const INDEX_TIMEOUT: Duration = Duration::from_secs(300);
 /// Name of the file that holds the output of the daemon at start.
 pub const LOG_FILE: &str = "matricisd.log";
 
+pub fn token_fingerprint(token: &str) -> String {
+    matricisd::config::token_fingerprint(token)
+}
+
+pub fn token_mismatch(local: Option<&str>, remote: Option<&str>) -> bool {
+    local.is_some() && local != remote
+}
+
 /// Where the daemon listens and how to log in.
 #[derive(Debug, Clone)]
 pub struct Target {
@@ -54,10 +62,24 @@ impl Target {
 
     /// Return true if the health check answers.
     pub fn healthy(&self) -> bool {
-        matches!(
-            http::request(self.port, "GET", "/v0/health", None, None, Duration::from_secs(2)),
-            Ok(reply) if reply.status == 200
+        self.health().is_ok()
+    }
+
+    pub fn health(&self) -> Result<serde_json::Value, String> {
+        let reply = http::request(
+            self.port,
+            "GET",
+            "/v0/health",
+            None,
+            None,
+            Duration::from_secs(2),
         )
+        .map_err(|error| error.to_string())?;
+        if reply.status != 200 {
+            return Err(format!("health check returned HTTP {}", reply.status));
+        }
+        serde_json::from_slice(&reply.body)
+            .map_err(|error| format!("invalid health response: {error}"))
     }
 
     /// Send an authorized request. Return the parsed JSON body of a 200 response.
@@ -217,12 +239,20 @@ fn print_log_tail(path: &Path) {
 
 /// `matricis daemon status`. Return the exit code.
 pub fn status(target: &Target) -> i32 {
-    if target.healthy() {
+    if let Ok(health) = target.health() {
+        let local = target
+            .token()
+            .ok()
+            .map(|token| matricisd::config::token_fingerprint(&token));
+        let remote = health
+            .get("token_fingerprint")
+            .and_then(|value| value.as_str());
         println!(
             "The daemon is running on 127.0.0.1:{}. Folder: {}",
             target.port,
             target.dir.display()
         );
+        print_health_warnings(&target.dir, local.as_deref(), remote);
         0
     } else {
         println!(
@@ -231,6 +261,32 @@ pub fn status(target: &Target) -> i32 {
         );
         1
     }
+}
+
+pub fn hook_error_count(dir: &Path, within: Duration) -> usize {
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |value| value.as_secs());
+    std::fs::read_to_string(dir.join("hook-errors.log")).map_or(0, |text| {
+        text.lines()
+            .filter(|line| {
+                line.split_whitespace()
+                    .next()
+                    .and_then(|value| value.parse::<u64>().ok())
+                    .is_some_and(|at| now.saturating_sub(at) <= within.as_secs())
+            })
+            .count()
+    })
+}
+
+pub fn print_health_warnings(dir: &Path, local: Option<&str>, remote: Option<&str>) {
+    if token_mismatch(local, remote) {
+        println!("Warning: the daemon uses another token or another folder. Run `matricis daemon stop` then `matricis daemon start`.");
+    }
+    println!(
+        "Hook errors in the last 24 hours: {}",
+        hook_error_count(dir, Duration::from_secs(24 * 60 * 60))
+    );
 }
 
 /// Find the process id that listens on 127.0.0.1:port in the output of `netstat -ano`.
@@ -387,5 +443,12 @@ Active Connections
         assert_eq!(find_daemon_exe(None, None), None);
         let missing = Path::new("Z:\\no\\such\\folder");
         assert_eq!(find_daemon_exe(Some(missing), Some(missing)), None);
+    }
+
+    #[test]
+    fn token_mismatch_is_detected() {
+        assert!(token_mismatch(Some("11111111"), Some("22222222")));
+        assert!(!token_mismatch(Some("11111111"), Some("11111111")));
+        assert!(!token_mismatch(None, Some("22222222")));
     }
 }

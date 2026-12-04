@@ -405,11 +405,66 @@ fn is_our_startup_file(bytes: &[u8]) -> bool {
     text.contains("matricisd.exe") || text.contains("matricis-tray.exe")
 }
 
+/// Return true if two program paths name the same file. The compare ignores case and the slash form.
+pub fn same_program_path(a: &str, b: &Path) -> bool {
+    let norm = |text: &str| text.replace('/', "\\").to_ascii_lowercase();
+    norm(a.trim()) == norm(&b.to_string_lossy())
+}
+
+/// Return the ids of the running processes whose program file is `exe`.
+/// Other copies of the program (for example in a test folder) are not included.
+pub fn processes_at(exe: &Path) -> Vec<u32> {
+    let Some(name) = exe.file_stem().and_then(|stem| stem.to_str()) else {
+        return Vec::new();
+    };
+    let script = format!(
+        "Get-Process -Name '{name}' -ErrorAction SilentlyContinue | ForEach-Object {{ \"$($_.Id)|$($_.Path)\" }}"
+    );
+    let Ok(output) = std::process::Command::new("powershell")
+        .args(["-NoProfile", "-NonInteractive", "-Command", &script])
+        .output()
+    else {
+        return Vec::new();
+    };
+    String::from_utf8_lossy(&output.stdout)
+        .lines()
+        .filter_map(|line| {
+            let (id, path) = line.split_once('|')?;
+            same_program_path(path, exe)
+                .then(|| id.trim().parse().ok())
+                .flatten()
+        })
+        .collect()
+}
+
+/// Stop the tray programs that run from the installed path. Return true if one was running.
+pub fn stop_tray(paths: &Paths) -> bool {
+    let ids = processes_at(&paths.installed_tray());
+    for id in &ids {
+        println!("stop the running tray (process {id}) before the copy");
+        let _ = std::process::Command::new("taskkill")
+            .args(["/PID", &id.to_string(), "/F"])
+            .output();
+    }
+    !ids.is_empty()
+}
+
 /// Copy one program. Return a clear error if the target is in use.
+/// A process that stopped a moment ago can still lock the file, so try again for up to 3 seconds.
 fn copy_program(from: &Path, to: &Path) -> Result<(), String> {
     fs::create_dir_all(to.parent().unwrap_or(Path::new(".")))
         .map_err(|e| format!("{}: cannot create the folder: {e}", to.display()))?;
-    fs::copy(from, to).map(|_| ()).map_err(|error| {
+    let mut result = fs::copy(from, to);
+    for _ in 0..15 {
+        match &result {
+            Err(error) if matches!(error.raw_os_error(), Some(32) | Some(5)) => {
+                std::thread::sleep(std::time::Duration::from_millis(200));
+                result = fs::copy(from, to);
+            }
+            _ => break,
+        }
+    }
+    result.map(|_| ()).map_err(|error| {
         // Windows error 32 = sharing violation. Error 5 = access denied (a running program).
         if matches!(error.raw_os_error(), Some(32) | Some(5)) {
             format!(
@@ -727,6 +782,16 @@ mod tests {
         );
         assert!(paths.startup_dir.ends_with("Startup"));
         assert!(Paths::from_lookup(&|_| None).is_err());
+    }
+
+    #[test]
+    fn program_path_compare_ignores_case_and_slashes() {
+        let installed = Path::new(r"C:\Users\A\matricis\bin\matricisd.exe");
+        assert!(same_program_path(
+            "c:/users/a/matricis/bin/MATRICISD.exe",
+            installed
+        ));
+        assert!(!same_program_path(r"C:\Temp\bin\matricisd.exe", installed));
     }
 
     #[test]

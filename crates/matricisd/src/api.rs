@@ -32,6 +32,7 @@ pub const MAX_QUERY_CHARS: usize = 4000;
 
 struct Shared {
     token: String,
+    config_dir: PathBuf,
     engine: Mutex<Engine>,
     /// Connection for hook writes. Only short transactions use it.
     db: Mutex<Connection>,
@@ -58,9 +59,16 @@ fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
 }
 
 impl AppState {
-    pub fn new(token: String, db_path: PathBuf, conn: Connection, read_conn: Connection) -> Self {
+    pub fn new(
+        token: String,
+        config_dir: PathBuf,
+        db_path: PathBuf,
+        conn: Connection,
+        read_conn: Connection,
+    ) -> Self {
         Self(Arc::new(Shared {
             token,
+            config_dir,
             engine: Mutex::new(Engine::new()),
             db: Mutex::new(conn),
             read_db: Mutex::new(read_conn),
@@ -91,6 +99,10 @@ impl AppState {
     /// Set the listening port used by the browser route guard.
     pub fn set_port(&self, port: u16) {
         self.0.port.store(port as u64, Ordering::Relaxed);
+    }
+
+    pub fn token_fingerprint(&self) -> String {
+        crate::config::token_fingerprint(&self.0.token)
     }
 
     fn git_timeout(&self) -> Duration {
@@ -294,8 +306,10 @@ fn bearer_ok(request: &Request, token: &str) -> bool {
         && constant_time_eq(given.trim().as_bytes(), token.as_bytes())
 }
 
-async fn health() -> Json<Value> {
-    Json(json!({"protocol_version": PROTOCOL_VERSION, "status": "ok"}))
+async fn health(State(state): State<AppState>) -> Json<Value> {
+    Json(
+        json!({"protocol_version": PROTOCOL_VERSION, "status": "ok", "token_fingerprint": crate::config::token_fingerprint(&state.0.token), "config_dir": state.0.config_dir}),
+    )
 }
 
 async fn shutdown(State(state): State<AppState>) -> Json<Value> {
@@ -481,7 +495,8 @@ async fn ui_metrics(State(state): State<AppState>) -> Response {
         let eval = read_router_eval(&state.0.db_path);
         let repos = repo_stats(&conn).map_err(|e| e.to_string())?;
         let database_size = std::fs::metadata(&state.0.db_path).map(|m| m.len()).unwrap_or(0);
-        Ok::<Value, String>(json!({"protocol_version": PROTOCOL_VERSION, "latency": {"hour": hourly, "day": daily}, "route_latency": route_latency(&conn).map_err(|e| e.to_string())?, "events": counts, "totals": {"live_sessions": sessions, "claims": claims}, "database_size": database_size, "repos": repos, "router_evaluation": eval}))
+        let hook_errors_24h = count_recent_hook_errors(&state.0.config_dir, 24 * 60 * 60);
+        Ok::<Value, String>(json!({"protocol_version": PROTOCOL_VERSION, "latency": {"hour": hourly, "day": daily}, "route_latency": route_latency(&conn).map_err(|e| e.to_string())?, "events": counts, "totals": {"live_sessions": sessions, "claims": claims}, "database_size": database_size, "repos": repos, "router_evaluation": eval, "hook_errors_24h": hook_errors_24h}))
     }).await;
     match result {
         Ok(Ok(value)) => Json(value).into_response(),
@@ -495,6 +510,22 @@ async fn ui_metrics(State(state): State<AppState>) -> Response {
             None,
         ),
     }
+}
+
+fn count_recent_hook_errors(dir: &Path, seconds: u64) -> usize {
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |d| d.as_secs());
+    std::fs::read_to_string(dir.join("hook-errors.log")).map_or(0, |text| {
+        text.lines()
+            .filter(|line| {
+                line.split_whitespace()
+                    .next()
+                    .and_then(|v| v.parse::<u64>().ok())
+                    .is_some_and(|at| now.saturating_sub(at) <= seconds)
+            })
+            .count()
+    })
 }
 
 fn route_latency(conn: &Connection) -> rusqlite::Result<Value> {

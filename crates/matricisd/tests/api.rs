@@ -133,7 +133,13 @@ async fn health_needs_no_token() {
     let h = Harness::new();
     let (status, body) = h.send("GET", "/v0/health", None, false, None).await;
     assert_eq!(status, StatusCode::OK);
-    assert_eq!(body, json!({"protocol_version": 0, "status": "ok"}));
+    assert_eq!(body["protocol_version"], 0);
+    assert_eq!(body["status"], "ok");
+    assert_eq!(body["token_fingerprint"].as_str().unwrap().len(), 8);
+    assert_eq!(
+        body["config_dir"],
+        h._home.path.to_string_lossy().to_string()
+    );
 }
 
 #[tokio::test]

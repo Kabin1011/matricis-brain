@@ -83,7 +83,37 @@ fn own_dir() -> Option<PathBuf> {
 fn run_install(dry_run: bool) -> Result<(), String> {
     let paths = install::Paths::from_env()?;
     let source = own_dir().ok_or("Cannot find the folder of this program.")?;
-    install::install(&paths, &source, dry_run)
+    if dry_run {
+        return install::install(&paths, &source, true);
+    }
+    // A running daemon or tray locks its program file. Stop them before the copy.
+    // Only stop the daemon that runs from the installed path, not a daemon of another folder.
+    let daemon_target = Target::from_env()
+        .ok()
+        .filter(|_| !install::processes_at(&paths.installed_daemon()).is_empty())
+        .filter(Target::healthy);
+    if let Some(target) = &daemon_target {
+        println!("stop the running daemon before the copy");
+        if daemon::stop(target) != 0 {
+            return Err(
+                "Cannot stop the running daemon. Run \"matricis daemon stop\" and try again."
+                    .into(),
+            );
+        }
+    }
+    let tray_was_running = install::stop_tray(&paths);
+    let result = install::install(&paths, &source, false);
+    if let Some(target) = &daemon_target {
+        println!("start the daemon again");
+        daemon::start(target, Some(paths.installed_daemon()));
+    }
+    if tray_was_running {
+        println!("start the tray again");
+        if let Err(error) = ProcessCommand::new(paths.installed_tray()).spawn() {
+            eprintln!("Cannot start the tray: {error}");
+        }
+    }
+    result
 }
 
 fn run_uninstall(dry_run: bool) -> Result<(), String> {
@@ -472,7 +502,14 @@ pub fn format_status(status: &Value) -> String {
 
 fn show_status(target: &Target) -> Result<(), String> {
     let status = target.call("GET", "/v0/status", None, daemon::SHORT_TIMEOUT)?;
+    let health = target.health()?;
+    let local = target
+        .token()
+        .ok()
+        .map(|token| matricisd::config::token_fingerprint(&token));
+    let remote = health.get("token_fingerprint").and_then(Value::as_str);
     println!("The daemon is running on 127.0.0.1:{}.", target.port);
+    daemon::print_health_warnings(&target.dir, local.as_deref(), remote);
     print!("{}", format_status(&status));
     Ok(())
 }

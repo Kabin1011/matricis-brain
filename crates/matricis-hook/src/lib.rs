@@ -325,19 +325,61 @@ pub fn read_stdin_capped(reader: impl Read) -> Vec<u8> {
 }
 
 /// Append one line to `hook-errors.log` in the configuration folder. Ignore all failures.
-pub fn log_error(dir: Option<&Path>, message: &str) {
+pub fn log_failure(dir: Option<&Path>, event: Option<&str>, message: &str) {
     let Some(dir) = dir else { return };
+    let kind = if message.contains("status 401") || message.contains("status 403") {
+        "http"
+    } else if message.contains("timed out")
+        || message.contains("timeout")
+        || message.contains("time budget")
+    {
+        "timeout"
+    } else if message.starts_with("connect:")
+        || message.starts_with("read:")
+        || message.starts_with("write:")
+    {
+        "connection"
+    } else {
+        return;
+    };
     let seconds = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .map(|d| d.as_secs())
         .unwrap_or(0);
-    let line = format!("{seconds} {}\n", message.replace(['\r', '\n'], " "));
+    let rate_path = dir.join("hook-errors.rate");
+    if kind != "http" {
+        let recent = std::fs::read_to_string(&rate_path)
+            .ok()
+            .and_then(|text| {
+                text.lines().find_map(|line| {
+                    let mut parts = line.split_whitespace();
+                    (parts.next() == Some(kind))
+                        .then(|| parts.next()?.parse::<u64>().ok())
+                        .flatten()
+                })
+            })
+            .is_some_and(|at| seconds.saturating_sub(at) < 60);
+        if recent {
+            return;
+        }
+    }
+    let event = event.unwrap_or("unknown").replace(['\r', '\n', ' '], "_");
+    let status = message.strip_prefix("status ").unwrap_or("-");
+    let line = format!("{seconds} event={event} kind={kind} status={status}\n");
+    let path = dir.join("hook-errors.log");
+    let size = std::fs::metadata(&path).map(|meta| meta.len()).unwrap_or(0);
+    if size.saturating_add(line.len() as u64) > 256 * 1024 {
+        let _ = std::fs::rename(&path, dir.join("hook-errors.log.1"));
+    }
     if let Ok(mut file) = std::fs::OpenOptions::new()
         .create(true)
         .append(true)
-        .open(dir.join("hook-errors.log"))
+        .open(&path)
     {
-        let _ = file.write_all(line.as_bytes());
+        if file.write_all(line.as_bytes()).is_ok() && kind != "http" {
+            // The rate file keeps only the last network error kind and its time.
+            let _ = std::fs::write(rate_path, format!("{kind} {seconds}\n"));
+        }
     }
 }
 
@@ -559,5 +601,28 @@ mod tests {
         assert!(run(None, b"{}", Some(&dir), TOTAL_BUDGET).is_err());
         assert!(run(Some("bad"), b"{}", Some(&dir), TOTAL_BUDGET).is_err());
         assert!(run(Some("codex"), b"{}", None, TOTAL_BUDGET).is_err());
+    }
+
+    #[test]
+    fn error_log_rotates_and_rate_limits_network_errors() {
+        let dir = std::env::temp_dir().join(format!("matricis-hook-log-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("hook-errors.log"), vec![b'x'; 256 * 1024]).unwrap();
+        log_failure(Some(&dir), Some("PreToolUse"), "status 401");
+        assert!(dir.join("hook-errors.log.1").is_file());
+        assert!(
+            std::fs::metadata(dir.join("hook-errors.log"))
+                .unwrap()
+                .len()
+                < 256 * 1024
+        );
+        log_failure(Some(&dir), Some("PreToolUse"), "connect: refused");
+        log_failure(Some(&dir), Some("PreToolUse"), "connect: refused");
+        let text = std::fs::read_to_string(dir.join("hook-errors.log")).unwrap();
+        assert_eq!(text.lines().count(), 2);
+        assert!(text.contains("event=PreToolUse"));
+        assert!(!text.contains("payload"));
+        let _ = std::fs::remove_dir_all(dir);
     }
 }

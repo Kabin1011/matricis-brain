@@ -109,10 +109,19 @@ fn parent_folder_indexes_main_repo_once_and_skips_linked_worktree() {
 #[tokio::test]
 async fn metrics_report_index_counts_and_route_latency_without_query_text() {
     let h = Harness::new();
+    std::fs::write(
+        h._home.path.join("hook-errors.log"),
+        format!(
+            "{} event=PreToolUse kind=http status=401\n",
+            chrono::Utc::now().timestamp()
+        ),
+    )
+    .unwrap();
     let repo = TempDir::new("m6-metrics-repo");
     make_repo(&repo.path);
     h.index(&repo).await;
     let before = h.get("/v0/ui/metrics").await;
+    assert_eq!(before["hook_errors_24h"], 1);
     let row = &before["repos"][0];
     assert!(row["units"].is_number());
     assert!(row["files"].is_number());

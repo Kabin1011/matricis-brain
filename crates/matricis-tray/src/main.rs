@@ -161,12 +161,19 @@ mod windows_tray {
 
     static mut ICON_ON: HIcon = null_mut();
     static mut ICON_OFF: HIcon = null_mut();
+    static mut ICON_WARNING: HIcon = null_mut();
     static mut DATA: Option<Notify> = None;
 
     fn wide(text: &str) -> Vec<u16> {
         text.encode_utf16().chain([0]).collect()
     }
-    fn state_tooltip(running: bool, sessions: usize) -> String {
+    fn state_tooltip(running: bool, sessions: usize, mismatch: bool, hook_errors: bool) -> String {
+        if mismatch {
+            return "Matricis: token mismatch".into();
+        }
+        if hook_errors {
+            return "Matricis: hook errors".into();
+        }
         if running {
             format!("Matricis: running, {sessions} sessions")
         } else {
@@ -174,12 +181,7 @@ mod windows_tray {
         }
     }
 
-    fn make_icon(running: bool) -> HIcon {
-        let colour = if running {
-            0xff20a020u32
-        } else {
-            0xff808080u32
-        };
+    fn make_icon(colour: u32) -> HIcon {
         let mut pixels = [0u32; 256];
         for y in 0..16 {
             for x in 0..16 {
@@ -218,6 +220,21 @@ mod windows_tray {
     fn refresh(hwnd: HWnd) {
         let Some(target) = target() else { return };
         let running = target.healthy();
+        let health = target.health().ok();
+        let mismatch = health
+            .as_ref()
+            .and_then(|value| value.get("token_fingerprint"))
+            .and_then(|value| value.as_str())
+            .is_some_and(|remote| {
+                target
+                    .token()
+                    .ok()
+                    .is_some_and(|token| daemon::token_fingerprint(&token) != remote)
+            });
+        let hook_errors = matricis_cli::daemon::hook_error_count(
+            &target.dir,
+            std::time::Duration::from_secs(10 * 60),
+        ) > 0;
         let sessions = if running {
             target
                 .call("GET", "/v0/status", None, daemon::SHORT_TIMEOUT)
@@ -227,10 +244,16 @@ mod windows_tray {
         } else {
             0
         };
-        let text = wide(&state_tooltip(running, sessions));
+        let text = wide(&state_tooltip(running, sessions, mismatch, hook_errors));
         unsafe {
             if let Some(ref mut data) = DATA {
-                data.icon = if running { ICON_ON } else { ICON_OFF };
+                data.icon = if mismatch || hook_errors {
+                    ICON_WARNING
+                } else if running {
+                    ICON_ON
+                } else {
+                    ICON_OFF
+                };
                 data.tip = [0; 128];
                 data.tip[..text.len().min(128)].copy_from_slice(&text[..text.len().min(128)]);
                 Shell_NotifyIconW(NIM_MODIFY, data);
@@ -335,8 +358,9 @@ mod windows_tray {
                 instance,
                 null_mut(),
             );
-            ICON_ON = make_icon(true);
-            ICON_OFF = make_icon(false);
+            ICON_ON = make_icon(0xff20a020u32);
+            ICON_OFF = make_icon(0xff808080u32);
+            ICON_WARNING = make_icon(0xff00a5ffu32);
             let mut data: Notify = zeroed();
             data.cb = size_of::<Notify>() as u32;
             data.hwnd = hwnd;
@@ -372,7 +396,13 @@ fn main() {
 
 #[cfg(all(test, windows))]
 mod tests {
-    fn state_tooltip(running: bool, sessions: usize) -> String {
+    fn state_tooltip(running: bool, sessions: usize, mismatch: bool, hook_errors: bool) -> String {
+        if mismatch {
+            return "Matricis: token mismatch".into();
+        }
+        if hook_errors {
+            return "Matricis: hook errors".into();
+        }
         if running {
             format!("Matricis: running, {sessions} sessions")
         } else {
@@ -381,7 +411,15 @@ mod tests {
     }
     #[test]
     fn tooltip_has_expected_state() {
-        assert_eq!(state_tooltip(true, 2), "Matricis: running, 2 sessions");
-        assert_eq!(state_tooltip(false, 0), "Matricis: off");
+        assert_eq!(
+            state_tooltip(true, 2, false, false),
+            "Matricis: running, 2 sessions"
+        );
+        assert_eq!(state_tooltip(false, 0, false, false), "Matricis: off");
+        assert_eq!(
+            state_tooltip(true, 2, true, false),
+            "Matricis: token mismatch"
+        );
+        assert_eq!(state_tooltip(true, 2, false, true), "Matricis: hook errors");
     }
 }

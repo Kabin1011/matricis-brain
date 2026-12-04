@@ -10,9 +10,13 @@ fn main() {
         std::env::var("MATRICIS_HOME").ok().as_deref(),
         std::env::var("APPDATA").ok().as_deref(),
     );
+    let stdin = matricis_hook::read_stdin_capped(std::io::stdin());
+    let payload = matricis_hook::parse_payload(&stdin);
+    let event = payload
+        .get("hook_event_name")
+        .and_then(serde_json::Value::as_str);
     let result = catch_unwind(AssertUnwindSafe(|| {
         let tool = std::env::args().nth(1);
-        let stdin = matricis_hook::read_stdin_capped(std::io::stdin());
         matricis_hook::run(
             tool.as_deref(),
             &stdin,
@@ -27,8 +31,8 @@ fn main() {
             let _ = out.flush();
         }
         Ok(Ok(None)) => {}
-        Ok(Err(message)) => matricis_hook::log_error(dir.as_deref(), &message),
-        Err(_) => matricis_hook::log_error(dir.as_deref(), "panic"),
+        Ok(Err(message)) => matricis_hook::log_failure(dir.as_deref(), event, &message),
+        Err(_) => {}
     }
     std::process::exit(0);
 }
