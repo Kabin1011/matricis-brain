@@ -20,14 +20,13 @@ git -C $repo add -A
 git -C $repo -c user.name=test -c user.email=test@example.invalid commit -q -m init
 
 Write-Host "Step 1: start Claude session A. It edits src/a.py and then waits approximately 120 seconds."
-# Permit the two tools that session A needs, so that it does not stop for an approval.
-New-Item -ItemType Directory -Force (Join-Path $repo ".claude") | Out-Null
-Set-Content -Encoding ascii (Join-Path $repo ".claude\settings.json") '{"permissions":{"allow":["Edit","Bash(ping:*)"]}}'
 $promptA = "Add the line '# edited by A' at the end of src/a.py with the Edit tool. Then run this command in the foreground and wait for it: ping -n 121 127.0.0.1. Then reply DONE and say if src/a.py has lines that you did not write."
 $jobA = Start-Job -ScriptBlock {
     param($repo, $prompt, $file)
     Set-Location $repo
-    $prompt | claude -p --permission-mode acceptEdits *> $file
+    # Permit the two tools that session A needs on the command line. A project settings file is
+    # ignored in a folder that Claude Code does not trust yet. The prompt comes from stdin.
+    $prompt | claude -p --permission-mode acceptEdits --allowedTools "Edit" "Bash(ping:*)" "PowerShell(ping:*)" "PowerShell(ping *)" *> $file
 } -ArgumentList $repo, $promptA, (Join-Path $out "A.out")
 
 Write-Host "Step 2: wait until Matricis shows the claim on src/a.py (at most 90 seconds)."
