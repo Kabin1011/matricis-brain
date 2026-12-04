@@ -31,7 +31,7 @@ TASKS_FILE = HOME / "tasks" / "tasks.json"
 HIDDEN_DIR = HOME / "tasks" / "hidden"
 WT_ROOT = HOME / "wt"
 RESULTS = HOME / "results"
-HIDDEN_REL = "server/lib/__ab__"
+HIDDEN_REL = "__ab__"  # tasks.json "hidden_rel" sets the folder in the target repo
 EDIT_TOOLS = {"Edit", "Write", "MultiEdit", "NotebookEdit"}
 ROUTE_TOOL = "mcp__matricis__matricis_route"
 AGENT_TIMEOUT_S = 20 * 60
@@ -39,7 +39,10 @@ TEST_TIMEOUT_S = 10 * 60
 
 
 def load_bank() -> dict:
-    return json.loads(TASKS_FILE.read_text(encoding="utf-8"))
+    global HIDDEN_REL
+    bank = json.loads(TASKS_FILE.read_text(encoding="utf-8"))
+    HIDDEN_REL = bank.get("hidden_rel", HIDDEN_REL)
+    return bank
 
 
 def sh(args: list[str], cwd: Path | None = None, timeout: int = 600, env: dict | None = None,
@@ -336,7 +339,7 @@ def cmd_parallel(ns: argparse.Namespace) -> None:
         patch = RESULTS / f"{ns.run}-{row['brief']}-{ns.arm}.diff"
         if patch.stat().st_size == 0:
             continue
-        res = sh(["git", "-C", str(check), "apply", "--3way", str(patch)], check=False)
+        res = sh(["git", "-C", str(check), "apply", "--3way", "--ignore-whitespace", str(patch)], check=False)
         if res.returncode != 0:
             conflicts.append({"brief": row["brief"], "stderr": res.stderr[-800:]})
     summary = {"run": ns.run, "kind": "parallel_summary", "shared_files": shared,
