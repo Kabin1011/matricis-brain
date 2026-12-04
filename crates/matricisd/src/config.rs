@@ -273,6 +273,7 @@ git_timeout_ms=40 # note"
         assert!(is_valid_token(&token));
         assert!(!is_valid_token("ABC"));
         assert_eq!(token_fingerprint("abc"), "ba7816bf");
+        assert_eq!(token_fingerprint(&"0".repeat(64)), "60e05bd1");
     }
 
     #[test]
