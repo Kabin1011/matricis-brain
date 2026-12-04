@@ -22,6 +22,9 @@ pub enum Command {
     ImportBehaviour {
         path: String,
     },
+    Ui {
+        print_url: bool,
+    },
     DaemonStart,
     DaemonStop,
     DaemonStatus,
@@ -45,6 +48,7 @@ Usage:
   matricis summarize <repo path...> [--dry-run] [--jobs N]
                                            Generate behaviour text for units.
   matricis import-behaviour <jsonl>         Import behaviour text from JSONL.
+  matricis ui [--print-url]                Open the local dashboard.
   matricis daemon start|stop|status        Control the daemon (matricisd).
   matricis install [--dry-run]             Copy the programs, add the hooks and the autostart entry.
   matricis uninstall [--dry-run]           Remove the hooks and the autostart entry.
@@ -190,6 +194,17 @@ pub fn parse(args: &[String]) -> Result<Command, String> {
             [path] => Ok(Command::ImportBehaviour { path: path.clone() }),
             _ => Err("Use: matricis import-behaviour <jsonl>".into()),
         },
+        "ui" => {
+            let mut print_url = false;
+            for arg in rest {
+                if arg == "--print-url" {
+                    print_url = true;
+                } else {
+                    return Err(format!("Unknown option for ui: {arg}"));
+                }
+            }
+            Ok(Command::Ui { print_url })
+        }
         "daemon" => match rest {
             [word] if word == "start" => Ok(Command::DaemonStart),
             [word] if word == "stop" => Ok(Command::DaemonStop),
@@ -264,6 +279,11 @@ mod tests {
         );
         assert_eq!(p(&["uninstall"]), Ok(Command::Uninstall { dry_run: false }));
         assert!(p(&["install", "--force"]).is_err());
+        assert_eq!(p(&["ui"]), Ok(Command::Ui { print_url: false }));
+        assert_eq!(
+            p(&["ui", "--print-url"]),
+            Ok(Command::Ui { print_url: true })
+        );
     }
 
     #[test]

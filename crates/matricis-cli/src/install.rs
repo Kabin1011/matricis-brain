@@ -8,9 +8,15 @@ use std::io::Write;
 use std::path::{Path, PathBuf};
 
 /// Programs that the installer copies.
-pub const PROGRAMS: [&str; 3] = ["matricisd.exe", "matricis-hook.exe", "matricis.exe"];
+pub const PROGRAMS: [&str; 4] = [
+    "matricisd.exe",
+    "matricis-hook.exe",
+    "matricis.exe",
+    "matricis-tray.exe",
+];
 /// Name of the autostart file in the Startup folder.
 pub const STARTUP_FILE: &str = "matricisd.vbs";
+const OLD_STARTUP_FILE: &str = "matricis.vbs";
 /// First line of the autostart file. Uninstall looks for the program name inside it.
 const VBS_TITLE: &str =
     "' Matricis autostart. Written by \"matricis install\". Remove it with \"matricis uninstall\".";
@@ -77,6 +83,208 @@ impl Paths {
     pub fn installed_daemon(&self) -> PathBuf {
         self.bin_dir.join("matricisd.exe")
     }
+
+    pub fn installed_tray(&self) -> PathBuf {
+        self.bin_dir.join("matricis-tray.exe")
+    }
+}
+
+fn clean_path_entry(value: &str) -> String {
+    let mut value = value.trim().replace('/', "\\");
+    while value.len() > 3 && value.ends_with('\\') {
+        value.pop();
+    }
+    value
+}
+
+/// Add the bin folder to PATH when it is not already present.
+pub fn add_path_entry(path: &str, bin_dir: &Path) -> String {
+    let wanted = clean_path_entry(&bin_dir.to_string_lossy());
+    let entries: Vec<&str> = path.split(';').filter(|entry| !entry.is_empty()).collect();
+    if entries
+        .iter()
+        .any(|entry| clean_path_entry(entry).eq_ignore_ascii_case(&wanted))
+    {
+        return path.to_owned();
+    }
+    if path.is_empty() {
+        wanted
+    } else {
+        format!("{path};{wanted}")
+    }
+}
+
+/// Remove only the Matricis bin folder from PATH.
+pub fn remove_path_entry(path: &str, bin_dir: &Path) -> String {
+    let wanted = clean_path_entry(&bin_dir.to_string_lossy());
+    path.split(';')
+        .filter(|entry| !clean_path_entry(entry).eq_ignore_ascii_case(&wanted))
+        .collect::<Vec<_>>()
+        .join(";")
+}
+
+#[cfg(windows)]
+fn update_user_path(bin_dir: &Path, remove: bool) -> Result<bool, String> {
+    if std::env::var_os("MATRICIS_SKIP_PATH").is_some() {
+        return Ok(false);
+    }
+    use std::ptr::null_mut;
+    type Hkey = *mut std::ffi::c_void;
+    #[link(name = "advapi32")]
+    extern "system" {
+        fn RegOpenKeyExW(
+            key: Hkey,
+            subkey: *const u16,
+            options: u32,
+            access: u32,
+            result: *mut Hkey,
+        ) -> i32;
+        fn RegQueryValueExW(
+            key: Hkey,
+            name: *const u16,
+            reserved: *mut u32,
+            kind: *mut u32,
+            data: *mut u8,
+            size: *mut u32,
+        ) -> i32;
+        fn RegSetValueExW(
+            key: Hkey,
+            name: *const u16,
+            reserved: u32,
+            kind: u32,
+            data: *const u8,
+            size: u32,
+        ) -> i32;
+        fn RegCloseKey(key: Hkey) -> i32;
+    }
+    const HKCU: Hkey = 0x80000001usize as Hkey;
+    const KEY_QUERY_VALUE: u32 = 1;
+    const KEY_SET_VALUE: u32 = 2;
+    const REG_EXPAND_SZ: u32 = 2;
+    let subkey = wide("Environment");
+    let name = wide("Path");
+    let mut key = null_mut();
+    let error = unsafe {
+        RegOpenKeyExW(
+            HKCU,
+            subkey.as_ptr(),
+            0,
+            KEY_QUERY_VALUE | KEY_SET_VALUE,
+            &mut key,
+        )
+    };
+    if error != 0 {
+        return Err(format!(
+            "Cannot open the user environment registry key: error {error}"
+        ));
+    }
+    let mut kind = 0;
+    let mut size = 0;
+    let query = unsafe {
+        RegQueryValueExW(
+            key,
+            name.as_ptr(),
+            null_mut(),
+            &mut kind,
+            null_mut(),
+            &mut size,
+        )
+    };
+    let current = if query == 0 && size >= 2 {
+        let mut data = vec![0u8; size as usize];
+        let mut length = size;
+        let result = unsafe {
+            RegQueryValueExW(
+                key,
+                name.as_ptr(),
+                null_mut(),
+                &mut kind,
+                data.as_mut_ptr(),
+                &mut length,
+            )
+        };
+        if result == 0 {
+            let units: Vec<u16> = data[..length as usize]
+                .as_chunks::<2>()
+                .0
+                .iter()
+                .map(|part| u16::from_le_bytes(*part))
+                .take_while(|unit| *unit != 0)
+                .collect();
+            String::from_utf16_lossy(&units)
+        } else {
+            String::new()
+        }
+    } else {
+        String::new()
+    };
+    let next = if remove {
+        remove_path_entry(&current, bin_dir)
+    } else {
+        add_path_entry(&current, bin_dir)
+    };
+    if next == current {
+        return Ok(false);
+    }
+    let mut value: Vec<u16> = next.encode_utf16().chain([0]).collect();
+    let result = unsafe {
+        RegSetValueExW(
+            key,
+            name.as_ptr(),
+            0,
+            REG_EXPAND_SZ,
+            value.as_mut_ptr() as *const u8,
+            (value.len() * 2) as u32,
+        )
+    };
+    unsafe {
+        RegCloseKey(key);
+    }
+    if result != 0 {
+        return Err(format!("Cannot update the user PATH: error {result}"));
+    }
+    broadcast_environment_change();
+    Ok(true)
+}
+
+#[cfg(windows)]
+fn wide(text: &str) -> Vec<u16> {
+    text.encode_utf16().chain([0]).collect()
+}
+
+#[cfg(windows)]
+fn broadcast_environment_change() {
+    use std::ptr::null_mut;
+    #[link(name = "user32")]
+    extern "system" {
+        fn SendMessageTimeoutW(
+            hwnd: *mut std::ffi::c_void,
+            message: u32,
+            wparam: usize,
+            lparam: isize,
+            flags: u32,
+            timeout: u32,
+            result: *mut usize,
+        ) -> usize;
+    }
+    let mut result = 0;
+    let text: Vec<u16> = "Environment\0".encode_utf16().collect();
+    unsafe {
+        SendMessageTimeoutW(
+            null_mut(),
+            0x001A,
+            0,
+            text.as_ptr() as isize,
+            0x0002,
+            5000,
+            &mut result,
+        );
+    }
+}
+
+#[cfg(not(windows))]
+fn update_user_path(_bin_dir: &Path, _remove: bool) -> Result<bool, String> {
+    Ok(false)
 }
 
 /// One planned edit of a hook file.
@@ -174,8 +382,10 @@ pub fn apply_edit(edit: &FileEdit) -> Result<Option<PathBuf>, String> {
 /// A path with non-ASCII characters needs UTF-16 with a byte order mark.
 pub fn startup_script(daemon_exe: &Path) -> Vec<u8> {
     let exe = daemon_exe.to_string_lossy();
+    let tray = daemon_exe.with_file_name("matricis-tray.exe");
     let text = format!(
-        "{VBS_TITLE}\r\nSet shell = CreateObject(\"WScript.Shell\")\r\nshell.Run \"\"\"{exe}\"\"\", 0, False\r\n"
+        "{VBS_TITLE}\r\nSet shell = CreateObject(\"WScript.Shell\")\r\nshell.Run \"\"\"{exe}\"\"\", 0, False\r\nshell.Run \"\"\"{}\"\"\", 0, False\r\n",
+        tray.display()
     );
     if text.is_ascii() {
         text.into_bytes()
@@ -191,7 +401,8 @@ pub fn startup_script(daemon_exe: &Path) -> Vec<u8> {
 /// Return true if the bytes look like a Matricis autostart file.
 fn is_our_startup_file(bytes: &[u8]) -> bool {
     let plain: Vec<u8> = bytes.iter().copied().filter(|b| *b != 0).collect();
-    String::from_utf8_lossy(&plain).contains("matricisd.exe")
+    let text = String::from_utf8_lossy(&plain);
+    text.contains("matricisd.exe") || text.contains("matricis-tray.exe")
 }
 
 /// Copy one program. Return a clear error if the target is in use.
@@ -340,6 +551,16 @@ pub fn install(paths: &Paths, source_dir: &Path, dry_run: bool) -> Result<(), St
     if dry_run {
         println!("Dry run: no file is changed.");
     }
+    let path_would_change = std::env::var_os("MATRICIS_SKIP_PATH").is_none();
+    println!(
+        "{} user PATH with {}{}",
+        verb("update", "would update"),
+        paths.bin_dir.display(),
+        if path_would_change { "" } else { " (skipped)" }
+    );
+    if !dry_run {
+        update_user_path(&paths.bin_dir, false)?;
+    }
     println!(
         "Next: run /hooks in Codex CLI to trust the new hooks. Restart open Claude Code and Codex sessions."
     );
@@ -371,20 +592,33 @@ pub fn uninstall(paths: &Paths, dry_run: bool) -> Result<(), String> {
     if edits.iter().all(Option::is_none) {
         println!("keep the hook files (no Matricis hooks found)");
     }
-    let startup = paths.startup_file();
-    match fs::read(&startup) {
-        Ok(bytes) if is_our_startup_file(&bytes) => {
-            println!("{} {}", verb("remove", "would remove"), startup.display());
-            if !dry_run {
-                fs::remove_file(&startup)
-                    .map_err(|e| format!("{}: cannot remove: {e}", startup.display()))?;
+    for startup in [
+        paths.startup_file(),
+        paths.startup_dir.join(OLD_STARTUP_FILE),
+    ] {
+        match fs::read(&startup) {
+            Ok(bytes) if is_our_startup_file(&bytes) => {
+                println!("{} {}", verb("remove", "would remove"), startup.display());
+                if !dry_run {
+                    fs::remove_file(&startup)
+                        .map_err(|e| format!("{}: cannot remove: {e}", startup.display()))?;
+                }
             }
+            Ok(_) => println!("keep {} (not a Matricis autostart file)", startup.display()),
+            Err(_) => println!("keep {} (no autostart file found)", startup.display()),
         }
-        Ok(_) => println!(
-            "keep {} (the file does not start matricisd.exe)",
-            startup.display()
-        ),
-        Err(_) => println!("keep {} (no autostart file found)", startup.display()),
+    }
+    if std::env::var_os("MATRICIS_SKIP_PATH").is_some() {
+        println!("keep user PATH (MATRICIS_SKIP_PATH is set)");
+    } else {
+        println!(
+            "{} user PATH entry {}",
+            verb("remove", "would remove"),
+            paths.bin_dir.display()
+        );
+        if !dry_run {
+            update_user_path(&paths.bin_dir, true)?;
+        }
     }
     if dry_run {
         println!("Dry run: no file is changed.");
@@ -505,5 +739,42 @@ mod tests {
         assert_eq!(&wide[..2], &[0xff, 0xfe]);
         assert!(is_our_startup_file(&wide));
         assert!(!is_our_startup_file(b"MsgBox 1"));
+    }
+
+    #[test]
+    fn path_merge_adds_once_and_removes_only_ours() {
+        let bin = Path::new("C:\\Users\\x\\matricis\\bin");
+        let path = r"C:\Tools;C:\Users\X\MATRICIS\BIN\;C:\Other";
+        assert_eq!(add_path_entry(path, bin), path);
+        assert_eq!(
+            add_path_entry(r"C:\Tools", bin),
+            r"C:\Tools;C:\Users\x\matricis\bin"
+        );
+        assert_eq!(remove_path_entry(path, bin), r"C:\Tools;C:\Other");
+    }
+
+    #[test]
+    fn install_and_uninstall_handle_tray_in_temp_folder() {
+        let temp = Temp::new();
+        let source = temp.0.join("source");
+        let bin = temp.0.join("bin");
+        let startup = temp.0.join("startup");
+        fs::create_dir_all(&source).unwrap();
+        for name in PROGRAMS {
+            fs::write(source.join(name), name).unwrap();
+        }
+        let paths = Paths {
+            claude_settings: temp.0.join("claude.json"),
+            codex_hooks: temp.0.join("codex.json"),
+            startup_dir: startup.clone(),
+            bin_dir: bin.clone(),
+        };
+        std::env::set_var("MATRICIS_SKIP_PATH", "1");
+        install(&paths, &source, false).unwrap();
+        assert!(bin.join("matricis-tray.exe").is_file());
+        assert!(startup.join(STARTUP_FILE).is_file());
+        uninstall(&paths, false).unwrap();
+        assert!(!startup.join(STARTUP_FILE).exists());
+        std::env::remove_var("MATRICIS_SKIP_PATH");
     }
 }

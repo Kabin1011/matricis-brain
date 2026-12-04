@@ -1,0 +1,150 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Matricis dashboard</title>
+<style>
+:root { color-scheme: dark; --bg: #202020; --panel: #282828; --text: #d8dee9; --muted: #8b93a1; --line: #444; }
+* { box-sizing: border-box; }
+body { margin: 0; background: var(--bg); color: var(--text); font: 14px system-ui, sans-serif; }
+main { display: grid; grid-template-columns: minmax(0, 1fr) 350px; height: 100vh; }
+#graph { width: 100%; height: 100%; display: block; background: #202020; cursor: grab; }
+#graph:active { cursor: grabbing; }
+.side { padding: 16px; background: var(--panel); overflow: auto; }
+h1 { font-size: 18px; margin: 0 0 10px; }
+h2 { font-size: 14px; margin: 18px 0 8px; color: #fff; }
+button { padding: 5px 10px; border: 1px solid #596273; border-radius: 4px; background: #333b4a; color: var(--text); cursor: pointer; }
+.toolbar { display: flex; align-items: center; justify-content: space-between; margin-bottom: 8px; }
+.msg { padding: 9px; border: 1px solid #52606d; border-radius: 4px; color: #b7e3ba; }
+.msg.error { border-color: #b75d5d; color: #ffb5b5; }
+.header-row { display: grid; grid-template-columns: 1fr 1fr; gap: 4px 10px; margin: 10px 0; color: var(--muted); font-size: 11px; }
+.header-row strong { color: var(--text); font-weight: 500; }
+.counts { grid-column: 1 / -1; }
+.legend span { display: inline-block; margin: 4px 8px 4px 0; font-size: 12px; }
+.dot { display: inline-block; width: 9px; height: 9px; border-radius: 50%; margin-right: 4px; }
+.cards { display: flex; gap: 8px; }
+.card { min-width: 0; flex: 1; padding: 9px; background: #333; }
+.value { font-size: 20px; color: #fff; }
+svg.chart { width: 100%; height: 145px; background: #222; overflow: visible; }
+.chart text { fill: var(--muted); font-size: 10px; }
+.chart .axis { stroke: #555; stroke-width: 1; }
+.chart .grid { stroke: #383838; stroke-width: 1; }
+.chart-legend { color: var(--muted); font-size: 11px; }
+.chart-legend span { margin-right: 10px; }
+table { width: 100%; font-size: 11px; border-collapse: collapse; }
+td, th { padding: 4px; border-bottom: 1px solid var(--line); text-align: left; }
+.small { color: var(--muted); font-size: 11px; }
+.details { min-height: 78px; padding: 9px; border: 1px solid var(--line); border-radius: 4px; color: var(--muted); font-size: 12px; }
+.details strong { color: var(--text); }
+</style>
+</head>
+<body>
+<main>
+<canvas id="graph"></canvas>
+<aside class="side">
+<div class="toolbar"><h1>Matricis dashboard</h1><button id="fit" type="button">Fit</button></div>
+<div id="message" class="msg">Loading.</div>
+<div class="header-row"><span>State: <strong id="state">Loading</strong></span><span>Last update: <strong id="updated">-</strong></span><span class="counts">Sessions: <strong id="header-sessions">-</strong> · Claims: <strong id="header-claims">-</strong> · Files: <strong id="header-files">-</strong></span></div>
+<div class="legend"><span><i class="dot" style="background:#7aa2f7"></i>repo</span><span><i class="dot" style="background:#9ece6a"></i>folder</span><span><i class="dot" style="background:#bb9af7"></i>file</span><span><i class="dot" style="background:#2ac3de"></i>Claude</span><span><i class="dot" style="background:#ff9e64"></i>Codex</span><span><i class="dot" style="background:#e0af68"></i>WARN</span><span><i class="dot" style="background:#f7768e"></i>BLOCK</span><span><i class="dot" style="background:#bb9af7"></i>ALERT</span></div>
+<h2>Current totals</h2><div class="cards"><div class="card">Sessions<div id="sessions" class="value">-</div></div><div class="card">Claims<div id="claims" class="value">-</div></div><div class="card">Files<div id="files" class="value">-</div></div></div>
+<h2>Selected node</h2><div id="details" class="details">Click a node to view its details.</div>
+<h2>Latency, last 24 hours</h2><div class="chart-legend"><span style="color:#7aa2f7">● p50</span><span style="color:#f7768e">● p95</span></div><svg id="latency" class="chart" aria-label="Latency chart"></svg>
+<h2>Events per day</h2><div id="events-legend" class="chart-legend"></div><svg id="events" class="chart" aria-label="Events per day chart"></svg>
+<h2>Router evaluation</h2><div id="eval" class="small">No data yet.</div>
+</aside>
+</main>
+<script>
+(() => { "use strict";
+const canvas = document.getElementById("graph");
+const ctx = canvas.getContext("2d");
+const nodes = new Map();
+const edges = [];
+const colours = { repo: "#7aa2f7", folder: "#9ece6a", file: "#bb9af7", session: "#2ac3de", overlap: "#d3869b", alert: "#bb9af7" };
+const edgeColours = { WARN: "#e0af68", BLOCK: "#f7768e", ALERT: "#bb9af7" };
+let scale = 1, ox = 0, oy = 0, drag = null, pan = null, hovered = null, last = 0, alpha = 0.9, firstLoad = true;
+
+function token() {
+  const query = new URLSearchParams(location.hash.slice(1));
+  const value = query.get("token") || sessionStorage.getItem("matricis-token");
+  if (value) { sessionStorage.setItem("matricis-token", value); history.replaceState(null, "", location.pathname); }
+  return value;
+}
+async function get(path) {
+  const value = token();
+  if (!value) throw Error("The dashboard token is missing. Add #token=... to the URL.");
+  const response = await fetch(path, { headers: { Authorization: "Bearer " + value } });
+  if (!response.ok) throw Error(response.status === 401 ? "The dashboard token is wrong (401)." : "The dashboard request failed (" + response.status + ").");
+  return response.json();
+}
+function resize() {
+  const ratio = window.devicePixelRatio || 1;
+  canvas.width = Math.max(1, canvas.clientWidth * ratio);
+  canvas.height = Math.max(1, canvas.clientHeight * ratio);
+  ctx.setTransform(ratio, 0, 0, ratio, 0, 0);
+}
+function linkedSeed(node, graphEdges, index) {
+  const linked = graphEdges.find(edge => edge.source === node.id || edge.target === node.id);
+  const neighbour = linked && nodes.get(linked.source === node.id ? linked.target : linked.source);
+  if (neighbour) return { x: neighbour.x + (Math.random() - 0.5) * 36, y: neighbour.y + (Math.random() - 0.5) * 36 };
+  const angle = index * 2.399963;
+  const radius = 35 + Math.sqrt(index + 1) * 18;
+  return { x: canvas.clientWidth / 2 + Math.cos(angle) * radius, y: canvas.clientHeight / 2 + Math.sin(angle) * radius };
+}
+function update(graph) {
+  const kept = new Set(graph.nodes.map(node => node.id));
+  graph.nodes.forEach((data, index) => {
+    let node = nodes.get(data.id);
+    if (!node) { const seed = linkedSeed(data, graph.edges, index); node = { ...data, ...seed, vx: (Math.random() - 0.5) * 2, vy: (Math.random() - 0.5) * 2 }; nodes.set(data.id, node); }
+    Object.assign(node, data);
+  });
+  [...nodes.keys()].forEach(id => { if (!kept.has(id)) nodes.delete(id); });
+  edges.splice(0, edges.length, ...graph.edges);
+  alpha = Math.max(alpha, 0.75);
+}
+function degree(node) { return edges.reduce((count, edge) => count + (edge.source === node.id || edge.target === node.id ? 1 : 0), 0); }
+function tick(now) {
+  const dt = Math.min(0.04, (now - last) / 1000 || 0.016); last = now;
+  const active = [...nodes.values()];
+  for (let i = 0; i < active.length; i++) for (let j = i + 1; j < active.length; j++) {
+    const a = active[i], b = active[j], dx = b.x - a.x, dy = b.y - a.y, distance = Math.max(4, Math.hypot(dx, dy)), force = 4200 / (distance * distance);
+    a.vx -= dx / distance * force * dt * alpha; a.vy -= dy / distance * force * dt * alpha; b.vx += dx / distance * force * dt * alpha; b.vy += dy / distance * force * dt * alpha;
+  }
+  for (const edge of edges) {
+    const a = nodes.get(edge.source), b = nodes.get(edge.target); if (!a || !b) continue;
+    const dx = b.x - a.x, dy = b.y - a.y, distance = Math.max(1, Math.hypot(dx, dy)), spring = (distance - 90) * 0.012 * alpha;
+    a.vx += dx / distance * spring * dt; a.vy += dy / distance * spring * dt; b.vx -= dx / distance * spring * dt; b.vy -= dy / distance * spring * dt;
+  }
+  for (const node of active) { node.vx += (canvas.clientWidth / 2 - node.x) * 0.0012 * alpha * dt; node.vy += (canvas.clientHeight / 2 - node.y) * 0.0012 * alpha * dt; node.vx *= Math.pow(0.18, dt); node.vy *= Math.pow(0.18, dt); if (node !== drag) { node.x += node.vx * dt * 60; node.y += node.vy * dt * 60; } }
+  alpha = Math.max(0.04, alpha * Math.pow(0.08, dt)); draw(); requestAnimationFrame(tick);
+}
+function nodeRadius(node) { return (node.type === "session" ? 7 : 5) + Math.min(4, degree(node) * 0.35); }
+function draw() {
+  ctx.clearRect(0, 0, canvas.clientWidth, canvas.clientHeight); ctx.save(); ctx.translate(ox, oy); ctx.scale(scale, scale);
+  const overlap = edges.filter(edge => ["WARN", "BLOCK", "ALERT"].includes(edge.kind));
+  const structure = edges.filter(edge => !["WARN", "BLOCK", "ALERT"].includes(edge.kind));
+  for (const edge of [...structure, ...overlap]) { const a = nodes.get(edge.source), b = nodes.get(edge.target); if (!a || !b) continue; ctx.strokeStyle = edgeColours[edge.kind] || "#4b5263"; ctx.globalAlpha = hovered && edge.source !== hovered.id && edge.target !== hovered.id ? 0.2 : 0.85; ctx.lineWidth = edgeColours[edge.kind] ? 2.6 : 0.8; ctx.beginPath(); ctx.moveTo(a.x, a.y); ctx.lineTo(b.x, b.y); ctx.stroke(); }
+  for (const node of nodes.values()) { const linked = hovered && (node === hovered || edges.some(edge => (edge.source === hovered.id && edge.target === node.id) || (edge.target === hovered.id && edge.source === node.id))); ctx.globalAlpha = hovered && !linked ? 0.2 : 1; ctx.fillStyle = node.type === "session" ? (node.tool === "codex" ? "#ff9e64" : "#2ac3de") : (colours[node.type] || colours.alert); ctx.beginPath(); ctx.arc(node.x, node.y, nodeRadius(node), 0, Math.PI * 2); ctx.fill(); if (node === hovered) { ctx.strokeStyle = "#fff"; ctx.lineWidth = 2; ctx.stroke(); } const show = node.type !== "file" || scale > 1.2 || node === hovered; if (show) { ctx.fillStyle = "#c4cad4"; ctx.font = (node.type === "file" ? "10px" : "11px") + " system-ui, sans-serif"; ctx.fillText(String(node.label || ""), node.x + nodeRadius(node) + 3, node.y - 3); } }
+  ctx.restore();
+}
+function point(event) { const rect = canvas.getBoundingClientRect(); return { x: (event.clientX - rect.left - ox) / scale, y: (event.clientY - rect.top - oy) / scale }; }
+function findNode(p) { return [...nodes.values()].find(node => Math.hypot(node.x - p.x, node.y - p.y) <= nodeRadius(node) + 7); }
+function select(node) { hovered = node; if (!node) { document.getElementById("details").textContent = "Click a node to view its details."; return; } const box = document.getElementById("details"); box.replaceChildren(); const values = [["Type", node.type], ["Label", node.label], ["State", node.state || "-"], ["Tool", node.tool || "-"]]; values.forEach(([key, value]) => { const row = document.createElement("div"), strong = document.createElement("strong"); strong.textContent = key + ": "; row.append(strong, document.createTextNode(String(value))); box.append(row); }); const links = edges.filter(edge => edge.source === node.id || edge.target === node.id); const row = document.createElement("div"); row.textContent = "Links: " + links.length + " (" + links.filter(edge => edge.kind === "claimed").length + " claimed, " + links.filter(edge => ["WARN", "BLOCK", "ALERT"].includes(edge.kind)).length + " overlap)"; box.append(row); }
+canvas.addEventListener("mousedown", event => { const p = point(event); drag = findNode(p); if (!drag) pan = { x: event.clientX, y: event.clientY, ox, oy }; else select(drag); });
+canvas.addEventListener("mousemove", event => { const p = point(event); if (drag) { drag.x = p.x; drag.y = p.y; drag.vx = drag.vy = 0; } else if (pan) { ox = pan.ox + event.clientX - pan.x; oy = pan.oy + event.clientY - pan.y; } const next = findNode(p); if (next !== hovered && !drag) { hovered = next; draw(); } });
+canvas.addEventListener("mouseup", () => { drag = null; pan = null; });
+canvas.addEventListener("mouseleave", () => { drag = null; pan = null; hovered = null; draw(); });
+canvas.addEventListener("wheel", event => { event.preventDefault(); const before = point(event), factor = event.deltaY < 0 ? 1.1 : 0.9; scale = Math.max(0.2, Math.min(4, scale * factor)); const rect = canvas.getBoundingClientRect(); const afterX = event.clientX - rect.left, afterY = event.clientY - rect.top; ox = afterX - before.x * scale; oy = afterY - before.y * scale; draw(); }, { passive: false });
+function fit() { if (!nodes.size) return; const list = [...nodes.values()], minX = Math.min(...list.map(n => n.x)), maxX = Math.max(...list.map(n => n.x)), minY = Math.min(...list.map(n => n.y)), maxY = Math.max(...list.map(n => n.y)), width = Math.max(80, maxX - minX), height = Math.max(80, maxY - minY); scale = Math.min(2, Math.max(0.2, Math.min(canvas.clientWidth / (width + 80), canvas.clientHeight / (height + 80)))); ox = canvas.clientWidth / 2 - (minX + maxX) * scale / 2; oy = canvas.clientHeight / 2 - (minY + maxY) * scale / 2; draw(); }
+document.getElementById("fit").addEventListener("click", fit); addEventListener("resize", resize); resize(); requestAnimationFrame(tick);
+function svgElement(name, attrs) { const item = document.createElementNS("http://www.w3.org/2000/svg", name); Object.entries(attrs).forEach(([key, value]) => item.setAttribute(key, String(value))); return item; }
+function emptyChart(svg) { svg.replaceChildren(); const text = svgElement("text", { x: 12, y: 70 }); text.textContent = "No data yet."; svg.append(text); }
+function latencyChart(items) { const svg = document.getElementById("latency"); if (!items.length) { emptyChart(svg); return; } svg.replaceChildren(); const width = 330, height = 140, left = 40, right = 8, top = 8, bottom = 25, plotW = width - left - right, plotH = height - top - bottom, values = items.flatMap(item => [Number(item.p50 || 0) / 1000, Number(item.p95 || 0) / 1000]), max = Math.max(1, ...values); for (let i = 0; i <= 2; i++) { const y = top + plotH - plotH * i / 2; svg.append(svgElement("line", { x1: left, x2: width - right, y1: y, y2: y, class: "grid" })); const label = svgElement("text", { x: 2, y: y + 3 }); label.textContent = (max * i / 2).toFixed(2); svg.append(label); } svg.append(svgElement("line", { x1: left, x2: left, y1: top, y2: top + plotH, class: "axis" })); ["p50", "p95"].forEach((key, series) => { const points = items.map((item, index) => [left + plotW * (items.length === 1 ? 0.5 : index / (items.length - 1)), top + plotH - Number(item[key] || 0) / 1000 / max * plotH]); svg.append(svgElement("polyline", { fill: "none", stroke: series ? "#f7768e" : "#7aa2f7", "stroke-width": 2, points: points.map(p => p.join(",")).join(" ") })); points.forEach(([x, y], index) => { const circle = svgElement("circle", { cx: x, cy: y, r: 3, fill: series ? "#f7768e" : "#7aa2f7" }); const title = document.createElementNS("http://www.w3.org/2000/svg", "title"); title.textContent = (Number(items[index][key] || 0) / 1000).toFixed(2) + " ms"; circle.append(title); svg.append(circle); }); }); items.forEach((item, index) => { const x = left + plotW * (items.length === 1 ? 0.5 : index / (items.length - 1)), label = svgElement("text", { x: x - 14, y: height - 5 }); label.textContent = String(item.at || "").slice(11, 16) || "hour"; svg.append(label); }); }
+function eventsChart(items) { const svg = document.getElementById("events"), legend = document.getElementById("events-legend"), groups = ["BLOCK", "OVERLAP", "WARN", "ALERT", "ROUTE", "HOOK"], colors = { BLOCK: "#f7768e", OVERLAP: "#e0af68", WARN: "#d19a66", ALERT: "#bb9af7", ROUTE: "#7aa2f7", HOOK: "#9ece6a" }, days = [...new Set(items.map(item => item.at))]; if (!days.length) { legend.textContent = ""; emptyChart(svg); return; } svg.replaceChildren(); legend.replaceChildren(); groups.forEach(kind => { const span = document.createElement("span"); span.style.color = colors[kind]; span.textContent = "● " + kind; legend.append(span); }); const totals = days.map(day => groups.reduce((sum, kind) => sum + items.filter(item => item.at === day && (kind === "HOOK" ? !groups.slice(0, 5).includes(item.kind) : item.kind === kind)).reduce((value, item) => value + Number(item.count || 0), 0), 0)), max = Math.max(1, ...totals), width = 330, height = 140, left = 28, bottom = 25, plotH = 105; svg.append(svgElement("line", { x1: left, x2: width - 5, y1: plotH, y2: plotH, class: "axis" })); days.forEach((day, index) => { const x = left + (width - left - 8) * (index + 0.5) / days.length, barW = Math.max(4, (width - left - 8) / days.length - 4); let y = plotH; groups.forEach(kind => { const count = items.filter(item => item.at === day && (kind === "HOOK" ? !groups.slice(0, 5).includes(item.kind) : item.kind === kind)).reduce((sum, item) => sum + Number(item.count || 0), 0); if (!count) return; const barH = count / max * 100; y -= barH; const bar = svgElement("rect", { x: x - barW / 2, y, width: barW, height: barH, fill: colors[kind] }), title = document.createElementNS("http://www.w3.org/2000/svg", "title"); title.textContent = day + ": " + kind + " " + count; bar.append(title); svg.append(bar); }); const label = svgElement("text", { x: x - 16, y: height - 5 }); label.textContent = String(day || "").slice(5); svg.append(label); }); }
+function writeEval(rows) { const box = document.getElementById("eval"); box.replaceChildren(); if (!Array.isArray(rows) || !rows.length) { box.textContent = "No data yet."; return; } const table = document.createElement("table"), head = document.createElement("tr"); ["At", "Set", "N", "R@1", "R@5", "Router"].forEach(value => { const cell = document.createElement("th"); cell.textContent = value; head.append(cell); }); table.append(head); rows.forEach(row => { const tr = document.createElement("tr"); [row.at, row.set, row.n, row.recall_at_1, row.recall_at_5, row.router].forEach(value => { const cell = document.createElement("td"); cell.textContent = value == null ? "" : String(value); tr.append(cell); }); table.append(tr); }); box.append(table); }
+async function poll() { try { const graph = await get("/v0/ui/graph"), metrics = await get("/v0/ui/metrics"); update(graph); const fileCount = graph.nodes.filter(node => node.type === "file").length; document.getElementById("message").textContent = "Connected."; document.getElementById("message").className = "msg"; document.getElementById("state").textContent = "Connected"; document.getElementById("updated").textContent = new Date().toLocaleTimeString(); const sessions = metrics.totals?.live_sessions ?? 0, claims = metrics.totals?.claims ?? 0; ["sessions", "header-sessions"].forEach(id => document.getElementById(id).textContent = sessions); ["claims", "header-claims"].forEach(id => document.getElementById(id).textContent = claims); ["files", "header-files"].forEach(id => document.getElementById(id).textContent = fileCount); latencyChart(metrics.latency?.hour || []); eventsChart(metrics.events || []); writeEval(metrics.router_evaluation); if (firstLoad) { fit(); firstLoad = false; } } catch (error) { document.getElementById("message").textContent = error.message; document.getElementById("message").className = "msg error"; document.getElementById("state").textContent = "Error"; } }
+poll(); setInterval(poll, 2000);
+})();
+</script>
+</body>
+</html>

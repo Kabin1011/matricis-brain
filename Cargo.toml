@@ -1,6 +1,6 @@
 [workspace]
 resolver = "2"
-members = ["crates/matricis-core", "crates/matricisd", "crates/matricis-cli", "crates/matricis-hook"]
+members = ["crates/matricis-core", "crates/matricisd", "crates/matricis-cli", "crates/matricis-hook", "crates/matricis-tray"]
 
 [workspace.package]
 version = "0.0.1"

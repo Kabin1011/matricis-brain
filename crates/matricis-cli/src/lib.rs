@@ -50,6 +50,7 @@ pub fn run(raw_args: &[String]) -> i32 {
             jobs,
         } => report(run_summarize(&repos, dry_run, jobs)),
         Command::ImportBehaviour { path } => report(run_import_behaviour(&path)),
+        Command::Ui { print_url } => run_ui(print_url),
         other => {
             let target = match Target::from_env() {
                 Ok(target) => target,
@@ -103,9 +104,57 @@ fn run_daemon_command(command: Command, target: &Target) -> i32 {
         Command::Route { query, repo, k } => report(show_route(target, &query, repo, k)),
         Command::Index { repos } => run_index(target, &repos),
         Command::Summarize { .. } | Command::ImportBehaviour { .. } => 0,
+        Command::Ui { .. } => 0,
         // The caller handles the other commands.
         Command::Help | Command::Version | Command::Install { .. } | Command::Uninstall { .. } => 0,
     }
+}
+
+/// Open the local dashboard. Start the daemon when it is off.
+pub fn open_dashboard(
+    target: &Target,
+    print_url: bool,
+    daemon_exe: Option<&Path>,
+) -> Result<(), String> {
+    if !target.healthy() && daemon::start(target, daemon_exe.map(Path::to_path_buf)) != 0 {
+        return Err("Cannot start the daemon.".into());
+    }
+    let token = target.token()?;
+    let url = dashboard_url(target.port, &token);
+    if print_url {
+        println!("{url}");
+        return Ok(());
+    }
+    #[cfg(windows)]
+    let mut command = ProcessCommand::new("cmd");
+    #[cfg(windows)]
+    command.args(["/C", "start", "", &url]);
+    #[cfg(not(windows))]
+    let mut command = ProcessCommand::new("xdg-open");
+    #[cfg(not(windows))]
+    command.arg(&url);
+    command
+        .spawn()
+        .map_err(|e| format!("Cannot open the browser: {e}"))?;
+    Ok(())
+}
+
+/// Build the local dashboard URL.
+pub fn dashboard_url(port: u16, token: &str) -> String {
+    format!("http://127.0.0.1:{port}/ui#token={token}")
+}
+
+fn run_ui(print_url: bool) -> i32 {
+    let target = match Target::from_env() {
+        Ok(target) => target,
+        Err(message) => {
+            eprintln!("matricis: {message}");
+            return 1;
+        }
+    };
+    let bin_dir = install::Paths::from_env().ok().map(|paths| paths.bin_dir);
+    let daemon_exe = daemon::find_daemon_exe(own_dir().as_deref(), bin_dir.as_deref());
+    report(open_dashboard(&target, print_url, daemon_exe.as_deref()))
 }
 
 const BEHAVIOUR_MODEL: &str = "claude-haiku-5-5";
@@ -531,6 +580,14 @@ mod tests {
         assert!(text.contains("1. src/auth  score 3.21  commit abc123  STALE\n   Login code\n"));
         assert!(text.contains("2. src/db  score 1.00  commit def456\n   Storage\n"));
         assert!(format_route(&json!({"results": []})).contains("No result"));
+    }
+
+    #[test]
+    fn dashboard_url_puts_token_in_fragment() {
+        assert_eq!(
+            dashboard_url(47700, "abc"),
+            "http://127.0.0.1:47700/ui#token=abc"
+        );
     }
 
     #[test]

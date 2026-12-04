@@ -1,0 +1,14 @@
+[package]
+name = "matricis-tray"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[[bin]]
+name = "matricis-tray"
+path = "src/main.rs"
+
+[dependencies]
+matricis-cli = { path = "../matricis-cli" }
+

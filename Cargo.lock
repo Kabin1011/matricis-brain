@@ -478,6 +478,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "matricis-tray"
+version = "0.0.1"
+dependencies = [
+ "matricis-cli",
+]
+
+[[package]]
 name = "matricisd"
 version = "0.0.1"
 dependencies = [

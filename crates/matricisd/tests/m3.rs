@@ -102,6 +102,112 @@ fn context_of(reply: &Value) -> String {
 }
 
 #[tokio::test]
+async fn dashboard_routes_apply_local_security_and_return_graph_metrics() {
+    let h = Harness::new();
+    let repo = TempDir::new("m3-ui-repo");
+    make_repo(&repo.path);
+    let cwd = repo.text();
+    h.edit("A", &cwd, "src/a.rs").await;
+
+    let ui_request = Request::builder()
+        .uri("/ui")
+        .header("host", "127.0.0.1:47700")
+        .body(Body::empty())
+        .unwrap();
+    let ui_response = h.app.clone().oneshot(ui_request).await.unwrap();
+    assert_eq!(ui_response.status(), StatusCode::OK);
+    assert!(ui_response
+        .headers()
+        .contains_key("content-security-policy"));
+
+    let no_token = Request::builder()
+        .uri("/v0/ui/graph")
+        .header("host", "127.0.0.1:47700")
+        .body(Body::empty())
+        .unwrap();
+    assert_eq!(
+        h.app.clone().oneshot(no_token).await.unwrap().status(),
+        StatusCode::UNAUTHORIZED
+    );
+
+    let graph_request = Request::builder()
+        .uri("/v0/ui/graph")
+        .header("host", "127.0.0.1:47700")
+        .header("origin", "http://127.0.0.1:47700")
+        .header("authorization", format!("Bearer {}", h.token))
+        .body(Body::empty())
+        .unwrap();
+    let graph_response = h.app.clone().oneshot(graph_request).await.unwrap();
+    assert_eq!(graph_response.status(), StatusCode::OK);
+    let graph: Value = serde_json::from_slice(
+        &graph_response
+            .into_body()
+            .collect()
+            .await
+            .unwrap()
+            .to_bytes(),
+    )
+    .unwrap();
+    assert!(graph["nodes"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .any(|node| node["id"] == "session:claude_code:A"));
+    assert!(graph["nodes"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .any(|node| node["label"] == "src/a.rs"));
+
+    let metrics_request = Request::builder()
+        .uri("/v0/ui/metrics")
+        .header("host", "localhost:47700")
+        .header("authorization", format!("Bearer {}", h.token))
+        .body(Body::empty())
+        .unwrap();
+    let metrics_response = h.app.clone().oneshot(metrics_request).await.unwrap();
+    assert_eq!(metrics_response.status(), StatusCode::OK);
+    let metrics: Value = serde_json::from_slice(
+        &metrics_response
+            .into_body()
+            .collect()
+            .await
+            .unwrap()
+            .to_bytes(),
+    )
+    .unwrap();
+    assert!(metrics["latency"]["hour"].is_array());
+
+    let foreign_origin = Request::builder()
+        .uri("/v0/ui/graph")
+        .header("host", "127.0.0.1:47700")
+        .header("origin", "http://evil.test:47700")
+        .header("authorization", format!("Bearer {}", h.token))
+        .body(Body::empty())
+        .unwrap();
+    assert_eq!(
+        h.app
+            .clone()
+            .oneshot(foreign_origin)
+            .await
+            .unwrap()
+            .status(),
+        StatusCode::FORBIDDEN
+    );
+
+    let foreign_host = Request::builder()
+        .uri("/v0/ui/graph")
+        .header("host", "evil.test:47700")
+        .header("authorization", format!("Bearer {}", h.token))
+        .body(Body::empty())
+        .unwrap();
+    assert_eq!(
+        h.app.clone().oneshot(foreign_host).await.unwrap().status(),
+        StatusCode::FORBIDDEN
+    );
+}
+
+#[tokio::test]
 async fn shell_write_to_a_claimed_file_alerts_writer_and_owner_once() {
     let h = Harness::new();
     let repo = TempDir::new("m3-repo");

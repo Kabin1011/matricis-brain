@@ -25,7 +25,20 @@ The daemon `matricisd` is one process for each user (D-005). It listens on `127.
 | `POST /v0/route` | `{"query":string,"repo_id"?:string,"k"?:1..10}` | RouteResult (spec/schemas/route_result.v0) |
 | `POST /v0/index` | `{"repo_root":string}` | `{"protocol_version":0,"repo_id":string,"units":n}` |
 | `GET /v0/status` | none | live sessions, claims, open overlaps |
+| `GET /ui` | none | local dashboard HTML; token is accepted in the URL fragment only |
+| `GET /v0/ui/graph` | none | graph nodes and edges for live sessions and claims |
+| `GET /v0/ui/metrics` | none | hook latency, event counts, totals and router evaluation rows |
 | `POST /v0/shutdown` | none | `{"protocol_version":0,"stopping":true}`; starts graceful stop |
+
+The dashboard routes require a local `Host` header. The value must be `127.0.0.1:<port>` or
+`localhost:<port>`. They accept no origin or the matching local origin. The HTML route needs no
+token. The JSON routes need the bearer token. The page reads the token from `#token=...`, stores it
+in session storage, removes it from the address bar, and sends it only in the authorization header.
+The dashboard has no external network dependency.
+
+Each event row created by a hook stores `dur_us` in its metadata detail. The value is the server-side
+hook handling time in microseconds. It does not contain request text, file content, tool output or a
+shell command.
 
 `HookReply`: `{"protocol_version":0,"action":"none"|"deny"|"context","reason"?:string,"additional_context"?:string}`.
 

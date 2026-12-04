@@ -58,6 +58,7 @@ impl Sandbox {
         .unwrap();
         fs::write(sandbox.exe_dir().join("matricisd.exe"), b"dummy daemon").unwrap();
         fs::write(sandbox.exe_dir().join("matricis-hook.exe"), b"dummy hook").unwrap();
+        fs::write(sandbox.exe_dir().join("matricis-tray.exe"), b"dummy tray").unwrap();
         sandbox
     }
 
@@ -88,6 +89,7 @@ impl Sandbox {
             .env("MATRICIS_STARTUP_DIR", self.startup())
             .env("MATRICIS_BIN_DIR", self.bin())
             .env("MATRICIS_HOME", self.home())
+            .env("MATRICIS_SKIP_PATH", "1")
             .output()
             .unwrap()
     }
@@ -160,7 +162,12 @@ fn install_then_uninstall_round_trip() {
     let output = sandbox.run(&["install"]);
     assert!(output.status.success(), "{}", err(&output));
     assert!(out(&output).contains("/hooks"));
-    for name in ["matricisd.exe", "matricis-hook.exe", "matricis.exe"] {
+    for name in [
+        "matricisd.exe",
+        "matricis-hook.exe",
+        "matricis.exe",
+        "matricis-tray.exe",
+    ] {
         assert!(sandbox.bin().join(name).is_file(), "{name}");
     }
     assert!(sandbox.startup().join("matricisd.vbs").is_file());
