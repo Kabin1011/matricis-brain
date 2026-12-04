@@ -18,6 +18,63 @@ pub struct GitRoots {
     pub branch: Option<String>,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct IndexTarget {
+    pub path: String,
+    pub main: String,
+}
+
+pub type IndexSkip = (String, String);
+pub type IndexDiscovery = (Vec<IndexTarget>, Vec<IndexSkip>);
+
+/// Find repos at a path or one level below it.
+pub fn index_targets(start: &str) -> Result<IndexDiscovery, String> {
+    if let Some(roots) = find_roots(start) {
+        return Ok((
+            vec![IndexTarget {
+                path: roots.main.clone(),
+                main: roots.main,
+            }],
+            Vec::new(),
+        ));
+    }
+    let mut targets = Vec::new();
+    let mut skipped = Vec::new();
+    let mut entries = fs::read_dir(start)
+        .map_err(|e| format!("Cannot read {start}: {e}"))?
+        .flatten()
+        .map(|entry| entry.path())
+        .filter(|path| path.is_dir())
+        .collect::<Vec<_>>();
+    entries.sort_by_key(|path| !path.join(".git").is_dir());
+    for path in entries {
+        let text = path.to_string_lossy().into_owned();
+        let Some(roots) = find_roots(&text) else {
+            continue;
+        };
+        if targets
+            .iter()
+            .any(|item: &IndexTarget| item.main.eq_ignore_ascii_case(&roots.main))
+        {
+            skipped.push((
+                text,
+                "linked worktree shares the main repository".to_owned(),
+            ));
+        } else {
+            targets.push(IndexTarget {
+                path: text,
+                main: roots.main,
+            });
+        }
+    }
+    if targets.is_empty() {
+        return Err(format!(
+            "No git work area found at {start} or one level below it."
+        ));
+    }
+    Ok((targets, skipped))
+}
+
 /// Return true if the text is an absolute path (drive path, rooted path or UNC path).
 pub fn is_absolute_text(path: &str) -> bool {
     let bytes = path.as_bytes();

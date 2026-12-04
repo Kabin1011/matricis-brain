@@ -34,6 +34,10 @@ pub struct RouteItem {
 pub struct IndexStats {
     pub repo_id: String,
     pub units: usize,
+    pub files: usize,
+    pub untracked_files: usize,
+    pub indexed_at: String,
+    pub duration_ms: u64,
 }
 
 /// Result of `mark_stale`.
@@ -79,6 +83,7 @@ const MAX_README_CHARS: usize = 300;
 const MAX_SYMBOLS: usize = 40;
 const MAX_LISTED_UNITS: usize = 12;
 const MAX_FILE_BYTES: u64 = 300_000;
+const MAX_INDEX_FILES: usize = 20_000;
 const MAX_QUERY_TERMS: usize = 40;
 const MIN_SYMBOL_CHARS: usize = 6;
 /// Maximum length of the input sent to the behaviour model.
@@ -186,11 +191,16 @@ pub fn index_repo(conn: &Connection, repo_root: &Path) -> Result<String, String>
 /// One transaction writes the repo row, the unit rows (stale = 0), the FTS5 rows and the edge rows.
 /// The function deletes units that no longer exist.
 pub fn index_repo_stats(conn: &Connection, repo_root: &Path) -> Result<IndexStats, String> {
+    let started = std::time::Instant::now();
     let root_text = normalize_root(repo_root);
     let repo_id = repo_id_for(repo_root);
     // Do the slow work (git calls, file reads) before the write lock starts.
     let summary = summarize_repo(repo_root)?;
     let now = now_text();
+    let files = all_files(repo_root)?;
+    let tracked_count = tracked_files(repo_root)?.len();
+    let untracked_files = files.len().saturating_sub(tracked_count);
+    let duration_ms = started.elapsed().as_millis() as u64;
     let sql_err = |e: rusqlite::Error| e.to_string();
 
     let tx = Transaction::new_unchecked(conn, TransactionBehavior::Immediate).map_err(sql_err)?;
@@ -199,6 +209,10 @@ pub fn index_repo_stats(conn: &Connection, repo_root: &Path) -> Result<IndexStat
         params![repo_id, root_text, now],
     )
     .map_err(sql_err)?;
+    tx.execute(
+        "UPDATE repo SET indexed_at = ?2, duration_ms = ?3, unit_count = ?4, file_count = ?5, untracked_file_count = ?6 WHERE repo_id = ?1",
+        params![repo_id, now, duration_ms as i64, summary.units.len() as i64, files.len() as i64, untracked_files as i64],
+    ).map_err(sql_err)?;
     // Remove all old derived rows of this repo. Edges first, because of the foreign keys.
     let own_units = "SELECT unit_id FROM unit WHERE repo_id = ?1";
     tx.execute(
@@ -266,6 +280,10 @@ pub fn index_repo_stats(conn: &Connection, repo_root: &Path) -> Result<IndexStat
     Ok(IndexStats {
         repo_id,
         units: summary.units.len(),
+        files: files.len(),
+        untracked_files,
+        indexed_at: now,
+        duration_ms,
     })
 }
 
@@ -437,6 +455,27 @@ pub fn tracked_files(repo_root: &Path) -> Result<Vec<String>, String> {
         .collect())
 }
 
+/// Return tracked and non-ignored untracked files, with a stable cap.
+pub fn all_files(repo_root: &Path) -> Result<Vec<String>, String> {
+    let mut files = tracked_files(repo_root)?;
+    let out = git(
+        repo_root,
+        &["ls-files", "--others", "--exclude-standard", "-z"],
+    )?;
+    let mut untracked = String::from_utf8_lossy(&out)
+        .split('\0')
+        // Git lists a nested repository as a folder with a trailing slash. It is not a file, so skip it.
+        .filter(|item| !item.is_empty() && !item.ends_with('/'))
+        .map(str::to_string)
+        .collect::<Vec<_>>();
+    untracked.sort();
+    files.extend(untracked);
+    files.sort();
+    files.dedup();
+    files.truncate(MAX_INDEX_FILES);
+    Ok(files)
+}
+
 /// Return {tracked path: git blob hash} (`git ls-files -s -z`).
 pub fn git_blobs(repo_root: &Path) -> Result<BTreeMap<String, String>, String> {
     let out = git(repo_root, &["ls-files", "-s", "-z"])?;
@@ -463,12 +502,21 @@ pub fn head_sha(repo_root: &Path) -> Result<String, String> {
 pub fn find_units(files: &[String]) -> Vec<String> {
     let mut manifest_dirs: BTreeSet<&str> = BTreeSet::new();
     let mut source_count: HashMap<&str, usize> = HashMap::new();
+    let mut markdown_count: HashMap<&str, usize> = HashMap::new();
+    let mut root_markdown = false;
     for file in files {
         let name = file_name(file);
         if MANIFESTS.contains(&name) || file.ends_with(".csproj") {
             manifest_dirs.insert(parent_dir(file));
         }
         if !SOURCE_EXT.contains(&suffix_of(name).as_str()) {
+            if suffix_of(name) == ".md" {
+                if parent_dir(file) == "." {
+                    root_markdown = true;
+                } else {
+                    *markdown_count.entry(parent_dir(file)).or_insert(0) += 1;
+                }
+            }
             continue;
         }
         // Count the file in the folders of depth 1 and depth 2.
@@ -490,6 +538,15 @@ pub fn find_units(files: &[String]) -> Vec<String> {
             .filter(|(_, n)| *n >= 3)
             .map(|(dir, _)| dir),
     );
+    units.extend(
+        markdown_count
+            .into_iter()
+            .filter(|(_, n)| *n > 0)
+            .map(|(dir, _)| dir),
+    );
+    if root_markdown {
+        units.insert(".");
+    }
     units.into_iter().map(str::to_string).collect()
 }
 
@@ -508,8 +565,15 @@ pub fn unit_for_file<'a>(path: &'a str, units: &HashSet<String>) -> &'a str {
 
 /// Return {unit: source hash} for the current tracked files. This is cheap: no file is read.
 pub fn source_hashes(repo_root: &Path) -> Result<BTreeMap<String, String>, String> {
+    let files = all_files(repo_root)?;
     let blobs = git_blobs(repo_root)?;
-    let files = tracked_files(repo_root)?;
+    let untracked = files
+        .iter()
+        .filter(|file| !blobs.contains_key(*file))
+        .cloned()
+        .collect::<Vec<_>>();
+    let hashes = git_hash_paths(repo_root, &untracked)?;
+    let blobs = blobs.into_iter().chain(hashes).collect::<BTreeMap<_, _>>();
     let units = find_units(&files);
     let unit_set: HashSet<String> = units.iter().cloned().collect();
     let members = unit_members(&files, &unit_set);
@@ -524,8 +588,16 @@ pub fn source_hashes(repo_root: &Path) -> Result<BTreeMap<String, String>, Strin
 
 /// Summarize every routing unit of a repo. The result is the same for the same tracked files.
 pub fn summarize_repo(repo_root: &Path) -> Result<RepoSummary, String> {
+    let files = all_files(repo_root)?;
+    let tracked = tracked_files(repo_root)?;
     let blobs = git_blobs(repo_root)?;
-    let files = tracked_files(repo_root)?;
+    let untracked = files
+        .iter()
+        .filter(|file| !tracked.contains(*file))
+        .cloned()
+        .collect::<Vec<_>>();
+    let hashes = git_hash_paths(repo_root, &untracked)?;
+    let blobs = blobs.into_iter().chain(hashes).collect::<BTreeMap<_, _>>();
     let units = find_units(&files);
     let unit_set: HashSet<String> = units.iter().cloned().collect();
     let members = unit_members(&files, &unit_set);
@@ -558,6 +630,7 @@ pub fn summarize_repo(repo_root: &Path) -> Result<RepoSummary, String> {
             unit,
             unit_files,
             &symbols,
+            analysis.markdown.get(unit).map_or(&[][..], Vec::as_slice),
             &ranked(imports.get(unit.as_str())),
             &ranked(imported_by.get(unit.as_str())),
         );
@@ -796,6 +869,50 @@ fn git(repo_root: &Path, args: &[&str]) -> Result<Vec<u8>, String> {
     Ok(output.stdout)
 }
 
+fn git_hash_paths(repo_root: &Path, paths: &[String]) -> Result<BTreeMap<String, String>, String> {
+    if paths.is_empty() {
+        return Ok(BTreeMap::new());
+    }
+    let mut command = Command::new("git");
+    command
+        .arg("-C")
+        .arg(repo_root)
+        .args(["hash-object", "--stdin-paths"]);
+    command
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        command.creation_flags(0x0800_0000);
+    }
+    let mut child = command
+        .spawn()
+        .map_err(|e| format!("cannot start git: {e}"))?;
+    if let Some(mut stdin) = child.stdin.take() {
+        use std::io::Write;
+        for path in paths {
+            stdin
+                .write_all(path.as_bytes())
+                .map_err(|e| e.to_string())?;
+            stdin.write_all(b"\n").map_err(|e| e.to_string())?;
+        }
+    }
+    let output = child.wait_with_output().map_err(|e| e.to_string())?;
+    if !output.status.success() {
+        return Err(format!(
+            "git hash-object failed: {}",
+            String::from_utf8_lossy(&output.stderr).trim()
+        ));
+    }
+    let hashes = String::from_utf8_lossy(&output.stdout)
+        .lines()
+        .map(str::to_owned)
+        .collect::<Vec<_>>();
+    Ok(paths.iter().cloned().zip(hashes).collect())
+}
+
 /// Read a text file. Return an empty string for a missing, large or unreadable file.
 fn read_text(repo_root: &Path, rel: &str) -> String {
     let full = repo_root.join(rel);
@@ -804,8 +921,66 @@ fn read_text(repo_root: &Path, rel: &str) -> String {
         _ => return String::new(),
     }
     fs::read(&full)
-        .map(|bytes| String::from_utf8_lossy(&bytes).into_owned())
+        .map(|bytes| {
+            if bytes.contains(&0) {
+                String::new()
+            } else {
+                String::from_utf8_lossy(&bytes).into_owned()
+            }
+        })
         .unwrap_or_default()
+}
+
+fn markdown_terms(text: &str) -> Vec<String> {
+    let mut terms = Vec::new();
+    let mut front_matter = false;
+    for (number, line) in text.lines().enumerate() {
+        let line = line.trim();
+        if number == 0 && line == "---" {
+            front_matter = true;
+            continue;
+        }
+        if front_matter {
+            if line == "---" {
+                front_matter = false;
+                continue;
+            }
+            if let Some(value) = line.strip_prefix("title:") {
+                terms.push(trim(value.trim().trim_matches(['\"', '\'']), 120));
+            }
+            continue;
+        }
+        if let Some(value) = line.strip_prefix("# ") {
+            terms.push(trim(value, 120));
+        }
+        if let Some(value) = line.strip_prefix("## ") {
+            terms.push(trim(value, 120));
+        }
+        let mut rest = line;
+        while let Some(start) = rest.find("[[") {
+            let after = &rest[start + 2..];
+            let Some(end) = after.find("]]") else { break };
+            terms.push(trim(after[..end].split('|').next().unwrap_or(""), 80));
+            rest = &after[end + 2..];
+        }
+        let chars = line.as_bytes();
+        for (index, byte) in chars.iter().enumerate() {
+            if *byte == b'#' && (index == 0 || chars[index - 1].is_ascii_whitespace()) {
+                let end = chars[index + 1..]
+                    .iter()
+                    .position(|c| !c.is_ascii_alphanumeric() && *c != b'_' && *c != b'-')
+                    .map_or(chars.len(), |n| index + 1 + n);
+                if end > index + 1 {
+                    terms.push(line[index..end].to_owned());
+                }
+            }
+        }
+    }
+    terms
+        .into_iter()
+        .filter(|term| !term.is_empty())
+        .take(MAX_SYMBOLS)
+        .collect()
 }
 
 fn unit_id(repo_id: &str, rel_path: &str) -> String {
@@ -877,6 +1052,7 @@ struct Analysis {
     symbols: BTreeMap<String, BTreeSet<String>>,
     /// (importer unit, imported unit) to the number of imports.
     edges: BTreeMap<(String, String), usize>,
+    markdown: BTreeMap<String, Vec<String>>,
 }
 
 fn analyze_files(
@@ -899,6 +1075,7 @@ fn analyze_files(
     let mut analysis = Analysis {
         symbols: BTreeMap::new(),
         edges: BTreeMap::new(),
+        markdown: BTreeMap::new(),
     };
     for rel in files {
         let unit = unit_for_file(rel, unit_set);
@@ -906,6 +1083,12 @@ fn analyze_files(
             continue; // The repo root is not a unit. No summary and no edge uses it.
         }
         let suffix = suffix_of(file_name(rel));
+        if suffix == ".md" {
+            let terms = markdown_terms(&read_text(repo_root, rel));
+            let list = analysis.markdown.entry(unit.to_string()).or_default();
+            list.extend(terms);
+            continue;
+        }
         let is_js = JS_EXT.contains(&suffix.as_str());
         let is_py = suffix == ".py";
         let symbol_kind = is_js || matches!(suffix.as_str(), ".py" | ".rs" | ".go" | ".cs");
@@ -1519,6 +1702,7 @@ fn summarize_unit(
     unit: &str,
     unit_files: &[String],
     symbols: &[String],
+    markdown: &[String],
     imports: &[String],
     imported_by: &[String],
 ) -> String {
@@ -1546,7 +1730,7 @@ fn summarize_unit(
             .cloned()
             .collect::<Vec<_>>()
     };
-    let parts: [(usize, String); 8] = [
+    let parts: [(usize, String); 9] = [
         (BUDGET_UNIT, format!("unit {unit}")),
         (BUDGET_MANIFEST, manifest),
         (
@@ -1562,6 +1746,14 @@ fn summarize_unit(
                     "symbols {}",
                     joined(&symbol_phrases(symbols), BUDGET_SYMBOLS)
                 )
+            },
+        ),
+        (
+            BUDGET_SYMBOLS,
+            if markdown.is_empty() {
+                String::new()
+            } else {
+                format!("markdown {}", joined(markdown, BUDGET_SYMBOLS))
             },
         ),
         (

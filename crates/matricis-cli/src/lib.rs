@@ -552,11 +552,27 @@ fn run_index(target: &Target, repos: &[String]) -> i32 {
                 .map(|reply| (full, reply))
         });
         match outcome {
-            Ok((full, reply)) => println!(
-                "Indexed {full}: {} units, repo id {}",
-                reply.get("units").and_then(Value::as_u64).unwrap_or(0),
-                text(&reply, "repo_id")
-            ),
+            Ok((full, reply)) => {
+                for item in list(&reply, "indexed") {
+                    println!(
+                        "Indexed {}: {} units, {} files, repo id {}",
+                        text(item, "path"),
+                        item.get("units").and_then(Value::as_u64).unwrap_or(0),
+                        item.get("files").and_then(Value::as_u64).unwrap_or(0),
+                        text(item, "repo_id")
+                    );
+                }
+                for item in list(&reply, "skipped") {
+                    println!("Skipped {}: {}", text(item, "path"), text(item, "reason"));
+                }
+                if reply.get("indexed").and_then(Value::as_array).is_none() {
+                    println!(
+                        "Indexed {full}: {} units, repo id {}",
+                        reply.get("units").and_then(Value::as_u64).unwrap_or(0),
+                        text(&reply, "repo_id")
+                    );
+                }
+            }
             Err(message) => {
                 eprintln!("matricis: {repo}: {message}");
                 failed = true;

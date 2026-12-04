@@ -832,3 +832,63 @@ fn index_time_of_this_repo() {
         again.elapsed().as_secs_f64() * 1000.0
     );
 }
+
+#[test]
+fn untracked_markdown_is_routable_and_ignored_markdown_is_not() {
+    let dir = TempDir::new("markdown");
+    let repo = dir.path().join("repo");
+    fs::create_dir_all(&repo).unwrap();
+    write(&repo.join(".gitignore"), "ignored.md\n");
+    let output = Command::new("git")
+        .arg("init")
+        .arg("-q")
+        .arg(&repo)
+        .output()
+        .unwrap();
+    assert!(output.status.success());
+    git(&repo, &["add", ".gitignore"]);
+    git(&repo, &["commit", "-qm", "init"]);
+    write(
+        &repo.join("notes").join("knowledge.md"),
+        "---\ntitle: Quantum Title\n---\n# Astronomy Heading\nSee [[Nebula Target]].\nUse #stellar-tag.\n",
+    );
+    write(&repo.join("ignored.md"), "# SecretIgnoredUnique\n");
+    let conn = store::open_in_memory().unwrap();
+    router::index_repo(&conn, &repo).unwrap();
+    for query in [
+        "astronomy heading",
+        "nebula target",
+        "stellar-tag",
+        "quantum title",
+    ] {
+        let results = router::route(&conn, query, 5, None).unwrap();
+        assert!(
+            results.iter().any(|item| item.rel_path == "notes"),
+            "query {query:?}: {results:?}"
+        );
+    }
+    assert!(router::route(&conn, "secretignoredunique", 5, None)
+        .unwrap()
+        .is_empty());
+}
+
+#[test]
+fn nested_untracked_repository_does_not_break_indexing() {
+    let dir = TempDir::new("nested-repo");
+    let repo = make_repo(dir.path());
+    let nested = repo.join("nested");
+    fs::create_dir_all(&nested).unwrap();
+    let output = Command::new("git")
+        .arg("init")
+        .arg("-q")
+        .arg(&nested)
+        .output()
+        .unwrap();
+    assert!(output.status.success());
+    write(&nested.join("private.md"), "# Nested repository\n");
+    let files = router::all_files(&repo).unwrap();
+    assert!(!files.iter().any(|file| file == "nested/"));
+    assert!(!files.iter().any(|file| file.starts_with("nested/")));
+    let conn = store::open_in_memory().unwrap();
+    assert!(router::index_repo(&conn, &repo).is_ok());
+}

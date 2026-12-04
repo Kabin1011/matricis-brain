@@ -329,11 +329,66 @@ async fn ui_graph(State(state): State<AppState>) -> Response {
         let mut nodes = Vec::new();
         let mut edges = Vec::new();
         let mut seen = std::collections::HashSet::new();
+        let mut unit_nodes = std::collections::HashMap::new();
+        const INDEX_NODE_CAP: usize = 1500;
         let add_node = |nodes: &mut Vec<Value>, seen: &mut std::collections::HashSet<String>, id: String, kind: &str, label: String, state: Option<&str>| {
             if seen.insert(id.clone()) {
                 nodes.push(json!({"id": id, "type": kind, "label": label, "state": state}));
             }
         };
+        let conn = lock(&state.0.read_db);
+        let mut repo_names = std::collections::HashMap::new();
+        let mut repo_stmt = conn.prepare("SELECT repo_id, root_path, unit_count, file_count FROM repo WHERE indexed_at IS NOT NULL ORDER BY file_count DESC, root_path").map_err(|e| e.to_string())?;
+        let repo_rows = repo_stmt.query_map([], |row| Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?, row.get::<_, i64>(2)?, row.get::<_, i64>(3)?))).map_err(|e| e.to_string())?;
+        let mut indexed_repos = Vec::new();
+        for row in repo_rows {
+            let (id, root, units, files) = row.map_err(|e| e.to_string())?;
+            let name = Path::new(&root).file_name().map(|v| v.to_string_lossy().into_owned()).unwrap_or_else(|| root.clone());
+            repo_names.insert(id.clone(), name.clone());
+            indexed_repos.push((id, name, units.max(0) as usize, files.max(0) as usize));
+        }
+        drop(repo_stmt);
+        let mut index_nodes = 0;
+        let mut index_nodes_cut = false;
+        for (repo_id, name, _unit_count, _file_count) in &indexed_repos {
+            if index_nodes >= INDEX_NODE_CAP {
+                index_nodes_cut = true;
+                break;
+            }
+            let repo_node = format!("repo:{repo_id}");
+            add_node(&mut nodes, &mut seen, repo_node.clone(), "repo", name.clone(), None);
+            if let Some(node) = nodes.iter_mut().find(|node| node["id"] == repo_node) {
+                node["repo_id"] = json!(repo_id);
+            }
+            index_nodes += 1;
+            let mut unit_stmt = conn.prepare("SELECT unit_id, rel_path FROM unit WHERE repo_id = ?1 ORDER BY rel_path").map_err(|e| e.to_string())?;
+            let units = unit_stmt.query_map([repo_id], |row| Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?))).map_err(|e| e.to_string())?;
+            for unit in units {
+                if index_nodes >= INDEX_NODE_CAP {
+                    index_nodes_cut = true;
+                    break;
+                }
+                let (unit_id, rel_path) = unit.map_err(|e| e.to_string())?;
+                add_node(&mut nodes, &mut seen, unit_id.clone(), "unit", rel_path.clone(), None);
+                if let Some(node) = nodes.iter_mut().find(|node| node["id"] == unit_id) {
+                    node["repo_id"] = json!(repo_id);
+                    node["size"] = Value::Null;
+                }
+                unit_nodes.insert((repo_id.clone(), rel_path), unit_id.clone());
+                edges.push(json!({"source": unit_id, "target": repo_node, "kind": "unit_repo"}));
+                index_nodes += 1;
+            }
+        }
+        let mut edge_stmt = conn.prepare("SELECT src_unit, dst_unit, kind FROM edge").map_err(|e| e.to_string())?;
+        let unit_edges = edge_stmt.query_map([], |row| Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?, row.get::<_, String>(2)?))).map_err(|e| e.to_string())?;
+        for edge in unit_edges {
+            let (source, target, kind) = edge.map_err(|e| e.to_string())?;
+            if seen.contains(&source) && seen.contains(&target) {
+                edges.push(json!({"source": source, "target": target, "kind": kind, "index": true}));
+            }
+        }
+        drop(edge_stmt);
+        drop(conn);
         for (session, info) in &engine.sessions {
             let session_state = info.state_at(now);
             if session_state == "EXPIRED" { continue; }
@@ -341,18 +396,37 @@ async fn ui_graph(State(state): State<AppState>) -> Response {
             add_node(&mut nodes, &mut seen, sid.clone(), "session", session.clone(), Some(session_state));
             if let Some(node) = nodes.iter_mut().find(|node| node["id"] == sid) {
                 node["tool"] = json!(info.tool);
+                node["repo_id"] = json!(info.repo_id);
             }
             let rid = format!("repo:{}", info.repo_id);
-            add_node(&mut nodes, &mut seen, rid.clone(), "repo", info.repo_id.clone(), None);
+            add_node(&mut nodes, &mut seen, rid.clone(), "repo", repo_names.get(&info.repo_id).cloned().unwrap_or_else(|| info.repo_id.clone()), None);
+            if let Some(node) = nodes.iter_mut().find(|node| node["id"] == rid) {
+                node["repo_id"] = json!(info.repo_id);
+            }
             edges.push(json!({"source": sid, "target": rid, "kind": "session_repo"}));
             for claim in info.claims.values().filter(|claim| claim.expires_at > now) {
                 let file = format!("file:{}:{}", info.repo_id, claim.rel_path);
                 add_node(&mut nodes, &mut seen, file.clone(), "file", claim.rel_path.clone(), None);
+                if let Some(node) = nodes.iter_mut().find(|node| node["id"] == file) {
+                    node["repo_id"] = json!(info.repo_id);
+                }
                 edges.push(json!({"source": format!("session:{session}"), "target": file.clone(), "kind": "claimed"}));
+                if let Some(unit) = unit_nodes
+                    .iter()
+                    .filter(|((repo, path), _)| repo == &info.repo_id && (path == "." || claim.rel_path.starts_with(&format!("{path}/"))))
+                    .max_by_key(|((_, path), _)| path.len())
+                    .map(|(_, unit)| unit)
+                {
+                    edges.push(json!({"source": file, "target": unit, "kind": "claimed_unit"}));
+                    continue;
+                }
                 let folder_path = claim.rel_path.rsplit_once('/').map(|v| v.0).unwrap_or("");
                 if !folder_path.is_empty() {
                     let folder = format!("folder:{}:{}", info.repo_id, folder_path);
                     add_node(&mut nodes, &mut seen, folder.clone(), "folder", folder_path.to_owned(), None);
+                    if let Some(node) = nodes.iter_mut().find(|node| node["id"] == folder) {
+                        node["repo_id"] = json!(info.repo_id);
+                    }
                     edges.push(json!({"source": format!("file:{}:{}", info.repo_id, claim.rel_path), "target": folder.clone(), "kind": "folder"}));
                     edges.push(json!({"source": folder, "target": rid, "kind": "repo"}));
                 } else {
@@ -362,6 +436,9 @@ async fn ui_graph(State(state): State<AppState>) -> Response {
             for overlap in &info.overlaps {
                 let marker = format!("overlap:{session}:{}:{}", overlap.level, overlap.other_session);
                 add_node(&mut nodes, &mut seen, marker.clone(), "overlap", overlap.level.clone(), Some(&overlap.level));
+                if let Some(node) = nodes.iter_mut().find(|node| node["id"] == marker) {
+                    node["repo_id"] = json!(info.repo_id);
+                }
                 edges.push(json!({"source": format!("session:{session}"), "target": marker, "kind": overlap.level}));
                 edges.push(json!({"source": format!("session:{session}"), "target": format!("session:{}", overlap.other_session), "kind": overlap.level}));
             }
@@ -376,7 +453,7 @@ async fn ui_graph(State(state): State<AppState>) -> Response {
             add_node(&mut nodes, &mut seen, id.clone(), "alert", kind.clone(), Some(&kind));
             edges.push(json!({"source": format!("session:{session}"), "target": id, "kind": kind}));
         }
-        Ok::<Value, String>(json!({"protocol_version": PROTOCOL_VERSION, "nodes": nodes, "edges": edges}))
+        Ok::<Value, String>(json!({"protocol_version": PROTOCOL_VERSION, "nodes": nodes, "edges": edges, "index": {"node_cap": INDEX_NODE_CAP, "nodes": index_nodes, "cut": index_nodes_cut}}))
     }).await;
     match result {
         Ok(Ok(value)) => Json(value).into_response(),
@@ -402,7 +479,9 @@ async fn ui_metrics(State(state): State<AppState>) -> Response {
         let sessions = live_sessions_count(&conn).map_err(|e| e.to_string())?;
         let claims = snapshot["claims"].as_array().map_or(0, Vec::len);
         let eval = read_router_eval(&state.0.db_path);
-        Ok::<Value, String>(json!({"protocol_version": PROTOCOL_VERSION, "latency": {"hour": hourly, "day": daily}, "events": counts, "totals": {"live_sessions": sessions, "claims": claims}, "router_evaluation": eval}))
+        let repos = repo_stats(&conn).map_err(|e| e.to_string())?;
+        let database_size = std::fs::metadata(&state.0.db_path).map(|m| m.len()).unwrap_or(0);
+        Ok::<Value, String>(json!({"protocol_version": PROTOCOL_VERSION, "latency": {"hour": hourly, "day": daily}, "route_latency": route_latency(&conn).map_err(|e| e.to_string())?, "events": counts, "totals": {"live_sessions": sessions, "claims": claims}, "database_size": database_size, "repos": repos, "router_evaluation": eval}))
     }).await;
     match result {
         Ok(Ok(value)) => Json(value).into_response(),
@@ -416,6 +495,25 @@ async fn ui_metrics(State(state): State<AppState>) -> Response {
             None,
         ),
     }
+}
+
+fn route_latency(conn: &Connection) -> rusqlite::Result<Value> {
+    let mut values = conn.prepare("SELECT json_extract(detail, '$.dur_us') FROM event WHERE kind = 'ROUTE' AND json_extract(detail, '$.dur_us') IS NOT NULL ORDER BY event_id")?.query_map([], |row| row.get::<_, i64>(0))?.collect::<Result<Vec<_>, _>>()?;
+    values.sort_unstable();
+    if values.is_empty() {
+        return Ok(json!({"count": 0, "p50": null, "p95": null}));
+    }
+    let p = |part: usize| values[((values.len() - 1) * part) / 100];
+    Ok(json!({"count": values.len(), "p50": p(50), "p95": p(95)}))
+}
+
+fn repo_stats(conn: &Connection) -> rusqlite::Result<Vec<Value>> {
+    let mut stmt = conn.prepare("SELECT repo_id, root_path, unit_count, file_count, untracked_file_count, indexed_at, duration_ms FROM repo WHERE indexed_at IS NOT NULL ORDER BY root_path")?;
+    let rows = stmt.query_map([], |row| {
+        let root: String = row.get(1)?;
+        Ok(json!({"repo_id": row.get::<_, String>(0)?, "name": Path::new(&root).file_name().map(|v| v.to_string_lossy().into_owned()).unwrap_or(root), "units": row.get::<_, i64>(2)?, "files": row.get::<_, i64>(3)?, "untracked_files": row.get::<_, i64>(4)?, "indexed_at": row.get::<_, Option<String>>(5)?, "duration_ms": row.get::<_, Option<i64>>(6)?}))
+    })?;
+    rows.collect()
 }
 
 fn latency_groups(conn: &Connection, format: &str) -> rusqlite::Result<Vec<Value>> {
@@ -507,6 +605,7 @@ struct RouteRequest {
 }
 
 async fn route(State(state): State<AppState>, body: Bytes) -> Response {
+    let started = Instant::now();
     let request: RouteRequest = match serde_json::from_slice(&body) {
         Ok(request) => request,
         Err(error) => return invalid("", &format!("Body is not a valid route request: {error}")),
@@ -523,6 +622,7 @@ async fn route(State(state): State<AppState>, body: Bytes) -> Response {
     if !(router::MIN_K as i64..=router::MAX_K as i64).contains(&k) {
         return invalid("/k", "The value k must be from 1 to 10.");
     }
+    let log_state = state.clone();
     let result = tokio::task::spawn_blocking(move || {
         let conn = lock(&state.0.read_db);
         router::route(
@@ -535,6 +635,19 @@ async fn route(State(state): State<AppState>, body: Bytes) -> Response {
     .await;
     match result {
         Ok(Ok(items)) => {
+            let detail =
+                json!({"dur_us": started.elapsed().as_micros() as u64, "results": items.len()});
+            let _ = hooks::write_db(
+                &mut lock(&log_state.0.db),
+                &[hooks::DbWrite::Event {
+                    at: Utc::now().to_rfc3339(),
+                    session_id: None,
+                    kind: "ROUTE",
+                    rel_path: None,
+                    tool_name: None,
+                    detail: Some(detail),
+                }],
+            );
             Json(json!({"protocol_version": PROTOCOL_VERSION, "results": items})).into_response()
         }
         Ok(Err(message)) => error_response(
@@ -562,27 +675,52 @@ async fn index(State(state): State<AppState>, body: Bytes) -> Response {
         Ok(request) => request,
         Err(error) => return invalid("", &format!("Body is not a valid index request: {error}")),
     };
-    // A linked worktree is indexed as its main repo. This keeps the repo_id equal to the hook repo_id.
-    let Some(roots) = paths::find_roots(&request.repo_root) else {
-        return error_response(
-            StatusCode::BAD_REQUEST,
-            "NO_REPO",
-            "No git repo found at repo_root.",
-            Some("/repo_root"),
-        );
+    let targets = match paths::index_targets(&request.repo_root) {
+        Ok(targets) => targets,
+        Err(message) => {
+            return error_response(
+                StatusCode::BAD_REQUEST,
+                "NO_REPO",
+                &message,
+                Some("/repo_root"),
+            )
+        }
     };
     // The index build has its own connection. It does not hold the hook write lock.
     let result = tokio::task::spawn_blocking(move || {
         let conn = store::open_secondary(&state.0.db_path).map_err(|e| e.to_string())?;
-        router::index_repo_stats(&conn, Path::new(&roots.main))
+        let (targets, skipped) = targets;
+        let mut indexed = Vec::new();
+        for target in targets {
+            let stats = router::index_repo_stats(&conn, Path::new(&target.main))?;
+            indexed.push(json!({"path": target.path, "repo_id": stats.repo_id, "units": stats.units, "files": stats.files, "untracked_files": stats.untracked_files, "indexed_at": stats.indexed_at, "duration_ms": stats.duration_ms}));
+        }
+        Ok::<Value, String>(json!({"indexed": indexed, "skipped": skipped.into_iter().map(|(path, reason)| json!({"path": path, "reason": reason})).collect::<Vec<_>>() }))
     })
     .await;
     match result {
-        Ok(Ok(stats)) => {
-            Json(json!({"protocol_version": PROTOCOL_VERSION, "repo_id": stats.repo_id, "units": stats.units})).into_response()
+        Ok(Ok(mut value)) => {
+            if let Some((repo_id, units)) = value["indexed"].as_array().and_then(|items| {
+                (items.len() == 1).then(|| (items[0]["repo_id"].clone(), items[0]["units"].clone()))
+            }) {
+                value["repo_id"] = repo_id;
+                value["units"] = units;
+            }
+            value["protocol_version"] = json!(PROTOCOL_VERSION);
+            Json(value).into_response()
         }
-        Ok(Err(message)) => error_response(StatusCode::INTERNAL_SERVER_ERROR, "INDEX_NOT_READY", &message, None),
-        Err(_) => error_response(StatusCode::INTERNAL_SERVER_ERROR, "INTERNAL", "The indexer failed.", None),
+        Ok(Err(message)) => error_response(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "INDEX_NOT_READY",
+            &message,
+            None,
+        ),
+        Err(_) => error_response(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "INTERNAL",
+            "The indexer failed.",
+            None,
+        ),
     }
 }
 

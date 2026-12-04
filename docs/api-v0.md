@@ -23,11 +23,11 @@ The daemon `matricisd` is one process for each user (D-005). It listens on `127.
 | `GET /v0/health` | none | `{"protocol_version":0,"status":"ok"}` |
 | `POST /v0/hook` | `{"tool":"claude_code"|"codex","payload":<raw hook JSON>}` | `HookReply` |
 | `POST /v0/route` | `{"query":string,"repo_id"?:string,"k"?:1..10}` | RouteResult (spec/schemas/route_result.v0) |
-| `POST /v0/index` | `{"repo_root":string}` | `{"protocol_version":0,"repo_id":string,"units":n}` |
+| `POST /v0/index` | `{"repo_root":string}` | index results with `indexed` and `skipped` path rows; a single repo also has `repo_id` and `units` |
 | `GET /v0/status` | none | live sessions, claims, open overlaps |
 | `GET /ui` | none | local dashboard HTML; token is accepted in the URL fragment only |
 | `GET /v0/ui/graph` | none | graph nodes and edges for live sessions and claims |
-| `GET /v0/ui/metrics` | none | hook latency, event counts, totals and router evaluation rows |
+| `GET /v0/ui/metrics` | none | hook latency, route p50/p95, event counts, totals, database size, repository index rows and router evaluation rows |
 | `POST /v0/shutdown` | none | `{"protocol_version":0,"stopping":true}`; starts graceful stop |
 
 The dashboard routes require a local `Host` header. The value must be `127.0.0.1:<port>` or
