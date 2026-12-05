@@ -347,6 +347,7 @@ pub fn log_failure(dir: Option<&Path>, event: Option<&str>, message: &str) {
     } else if message.contains("timed out")
         || message.contains("timeout")
         || message.contains("time budget")
+        || message.contains("os error 10060")
     {
         "timeout"
     } else if message.starts_with("connect:")
@@ -657,6 +658,21 @@ mod tests {
         assert_eq!(text.lines().count(), 2);
         assert!(text.contains("event=PreToolUse"));
         assert!(!text.contains("payload"));
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn windows_read_timeout_is_a_timeout() {
+        let dir = std::env::temp_dir().join(format!("matricis-hook-10060-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        log_failure(
+            Some(&dir),
+            Some("PreToolUse"),
+            "read: no answer in time (os error 10060)",
+        );
+        let text = std::fs::read_to_string(dir.join("hook-errors.log")).unwrap();
+        assert!(text.contains("kind=timeout"), "{text}");
         let _ = std::fs::remove_dir_all(dir);
     }
 }

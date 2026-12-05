@@ -20,7 +20,7 @@ The daemon `matricisd` is one process for each user (D-005). It listens on `127.
 
 | Method and path | Body | Response |
 |---|---|---|
-| `GET /v0/health` | none | `{"protocol_version":0,"status":"ok"}` |
+| `GET /v0/health` | none | `{"protocol_version":0,"status":"ok","hooks_in_flight":0,"hooks_stuck":[]}`. `status` is `stuck` when a hook handler runs longer than 10 s. Each `hooks_stuck` item has `event`, `stage` and `age_s` only. |
 | `POST /v0/hook` | `{"tool":"claude_code"|"codex","payload":<raw hook JSON>,"route_inject"?:bool}` | `HookReply` |
 | `POST /v0/route` | `{"query":string,"repo_id"?:string,"cwd"?:string,"k"?:1..10}` | RouteResult (spec/schemas/route_result.v0). Without `repo_id`, `cwd` gives the repo (a worktree maps to its main repo). |
 | `POST /v0/index` | `{"repo_root":string}` | index results with `indexed` and `skipped` path rows; a single repo also has `repo_id` and `units` |

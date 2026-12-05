@@ -12,3 +12,4 @@
 | D-008 | Week 0 tools are Python (standard library only), not Rust. They are temporary. | Measurement must start before MVP-1 code. Rust is not installed on the target machine yet. |
 | D-009 | Automatic detection creates candidate incidents only. Only incidents that the owner confirms count for the stop rule. | Heuristics give false positives. The stop rule must not depend on them. |
 | D-010 | The week 0 hook logs metadata only and never blocks. It runs with `python -I -S`, so code in the session folder cannot load. | Privacy and fail-open rules (spec, sections 7 and 8). |
+| D-011 | Stop router work for agents (MCP tool and route injection stay, off by default). Use a lean agent profile for automated runs. Keep the coordination hooks until the decision on 17 Dec 2026. | M8: route gave no token saving (-0.4 % cost, n = 10). M9: lean profile gave 39 % lower cost with the same test pass rate. Owner approved, 5 Dec 2026. |

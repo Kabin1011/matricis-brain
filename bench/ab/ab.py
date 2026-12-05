@@ -1,4 +1,9 @@
-"""A/B runner: one coding task, two arms (Matricis route off and on).
+"""A/B runner: one coding task, more arms.
+
+Arms: off (route off), on (route on: MCP tool and injection), lean (route off and a lean
+agent profile: 6 built-in tools, no skills or slash commands, dynamic prompt sections in
+the first user message for cache reuse across worktrees). The coordination hooks stay
+active in all arms.
 
 Each run of a task and an arm gets its own git worktree of the target repo. The agent is
 `claude -p` with stream-json output. After the agent stops, a hidden acceptance test is
@@ -11,7 +16,7 @@ Usage:
   python bench/ab/ab.py validate                      # hidden tests must fail on the base commit
   python bench/ab/ab.py run --run R1 [--tasks T01,T02] [--arms off,on] [--model sonnet]
   python bench/ab/ab.py parallel --run P1 [--briefs W1,W2,W3] [--arm on]
-  python bench/ab/ab.py report --run R1
+  python bench/ab/ab.py report --run R1 [--arms off,on]
   python bench/ab/ab.py clean --run R1                # remove the worktrees and branches of a run
 """
 
@@ -34,6 +39,8 @@ RESULTS = HOME / "results"
 HIDDEN_REL = "__ab__"  # tasks.json "hidden_rel" sets the folder in the target repo
 EDIT_TOOLS = {"Edit", "Write", "MultiEdit", "NotebookEdit"}
 ROUTE_TOOL = "mcp__matricis__matricis_route"
+LEAN_TOOLS = "Bash,Edit,Glob,Grep,Read,Write"
+LEAN_FLAGS = ["--tools", LEAN_TOOLS, "--disable-slash-commands", "--exclude-dynamic-system-prompt-sections"]
 AGENT_TIMEOUT_S = 20 * 60
 TEST_TIMEOUT_S = 10 * 60
 
@@ -179,6 +186,8 @@ def agent_command(arm: str, model: str) -> tuple[list[str], dict]:
             "--verbose", "--max-turns", "60", "--permission-mode", "acceptEdits",
             "--strict-mcp-config", "--mcp-config", mcp_config(arm),
             "--allowedTools", ",".join(allowed)]
+    if arm == "lean":
+        args += LEAN_FLAGS
     env = dict(os.environ)
     env["MATRICIS_ROUTE_INJECT"] = "1" if arm == "on" else "0"
     return args, env
@@ -260,14 +269,15 @@ def cmd_report(ns: argparse.Namespace) -> None:
     for r in rows:
         by.setdefault(r["task"], {})[r["arm"]] = r
     print("task  arm  hidden module folder before_edit tool_calls tokens_total uncached cost route")
+    base, test = ns.arms.split(",")
     for task in sorted(by):
-        for arm in ("off", "on"):
+        for arm in (base, test):
             r = by[task].get(arm)
             if r:
-                print(f"{task}  {arm:3}  {r['hidden_pass']!s:6} {r['module_tests_pass']!s:6} {r['correct_folder']!s:6} "
+                print(f"{task}  {arm:4} {r['hidden_pass']!s:6} {r['module_tests_pass']!s:6} {r['correct_folder']!s:6} "
                       f"{r['tool_calls_before_first_edit']:>11} {r['tool_calls']:>10} {r['tokens_total']:>12} "
                       f"{r['tokens_uncached']:>8} {r['cost_usd'] or 0:.4f} {r['route_calls']}")
-    pairs = [(v["off"], v["on"]) for v in by.values() if "off" in v and "on" in v]
+    pairs = [(v[base], v[test]) for v in by.values() if base in v and test in v]
     if not pairs:
         return
     def ratio(key: str) -> float:
@@ -276,10 +286,10 @@ def cmd_report(ns: argparse.Namespace) -> None:
         return (off - on) / off if off else 0.0
     print(f"pairs={len(pairs)}")
     for key in ("tokens_total", "tokens_uncached", "cost_usd", "tool_calls", "tool_calls_before_first_edit"):
-        print(f"saving {key}: {ratio(key) * 100:.1f}% (positive means arm on uses less)")
+        print(f"saving {key}: {ratio(key) * 100:.1f}% (positive means arm {test} uses less)")
     wins = sum(1 for o, n in pairs if (n["cost_usd"] or 0) < (o["cost_usd"] or 0))
-    print(f"pairs where arm on costs less: {wins}/{len(pairs)}")
-    for arm, idx in (("off", 0), ("on", 1)):
+    print(f"pairs where arm {test} costs less: {wins}/{len(pairs)}")
+    for arm, idx in ((base, 0), (test, 1)):
         print(f"{arm}: hidden pass {sum(p[idx]['hidden_pass'] for p in pairs)}/{len(pairs)}, "
               f"module pass {sum(p[idx]['module_tests_pass'] for p in pairs)}/{len(pairs)}, "
               f"correct folder {sum(p[idx]['correct_folder'] for p in pairs)}/{len(pairs)}")
@@ -384,6 +394,8 @@ def main() -> None:
     for name in ("report", "clean"):
         q = sub.add_parser(name)
         q.add_argument("--run", required=True)
+        if name == "report":
+            q.add_argument("--arms", default="off,on")
     ns = parser.parse_args()
     {"run": cmd_run, "parallel": cmd_parallel, "validate": cmd_validate, "report": cmd_report, "clean": cmd_clean}[ns.cmd](ns)
 

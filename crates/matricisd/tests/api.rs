@@ -484,7 +484,10 @@ async fn route_by_cwd_finds_the_repo() {
     assert_eq!(status, StatusCode::OK);
     let cwd = format!("{}/src", repo.text());
     let (status, body) = h
-        .post("/v0/route", json!({"query": "gamma_helper", "cwd": cwd, "k": 3}))
+        .post(
+            "/v0/route",
+            json!({"query": "gamma_helper", "cwd": cwd, "k": 3}),
+        )
         .await;
     assert_eq!(status, StatusCode::OK, "{body}");
     let results = body["results"].as_array().unwrap();
@@ -548,4 +551,25 @@ async fn prompt_submit_injects_route_only_when_asked() {
     assert_eq!(injects, 1);
     assert!(!dump.contains("SECRET"), "{dump}");
     assert!(!dump.contains("gamma_helper"), "{dump}");
+}
+
+#[tokio::test]
+async fn health_reports_running_and_stuck_hooks() {
+    let h = Harness::new();
+    let (_, body) = h.get("/v0/health").await;
+    assert_eq!(body["status"], "ok");
+    assert_eq!(body["hooks_in_flight"], 0);
+    assert_eq!(body["hooks_stuck"], json!([]));
+    let track = h.state.track_hook("PreToolUse");
+    assert_eq!(h.state.hooks_in_flight(), 1);
+    let old = h.state.hooks_older_than(std::time::Duration::ZERO);
+    assert_eq!(old.len(), 1);
+    assert_eq!(old[0]["event"], "PreToolUse");
+    assert_eq!(old[0]["stage"], "queued");
+    // The record has metadata only.
+    assert_eq!(old[0].as_object().unwrap().len(), 3);
+    drop(track);
+    assert_eq!(h.state.hooks_in_flight(), 0);
+    let (_, body) = h.get("/v0/health").await;
+    assert_eq!(body["hooks_in_flight"], 0);
 }

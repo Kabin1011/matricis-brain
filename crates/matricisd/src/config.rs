@@ -256,7 +256,10 @@ mod tests {
     #[test]
     fn route_inject_is_read() {
         assert_eq!(parse_route_inject("route_inject = true"), Some(true));
-        assert_eq!(parse_route_inject("port = 1\nroute_inject=false # note"), Some(false));
+        assert_eq!(
+            parse_route_inject("port = 1\nroute_inject=false # note"),
+            Some(false)
+        );
         assert_eq!(parse_route_inject("route_inject = yes"), None);
         assert_eq!(parse_route_inject(""), None);
     }

@@ -16,6 +16,7 @@ use matricis_core::{router, store, PROTOCOL_VERSION};
 use rusqlite::Connection;
 use serde::Deserialize;
 use serde_json::{json, Value};
+use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard};
@@ -33,6 +34,39 @@ pub const MAX_QUERY_CHARS: usize = 4000;
 pub const ROUTE_INJECT_K: usize = 3;
 /// Maximum characters of the description of one injected route result.
 const ROUTE_INJECT_TEXT_CHARS: usize = 120;
+/// A hook handler that runs longer than this time counts as stuck.
+pub const HOOK_STUCK_AFTER: Duration = Duration::from_secs(10);
+/// Maximum number of hook handlers that run at the same time. Above it, a hook gets the reply
+/// "none" at once and no work is done. This stops a stuck handler from using all blocking threads.
+pub const MAX_HOOKS_IN_FLIGHT: usize = 64;
+
+/// One hook handler that runs now. Metadata only: no prompt, path or tool input.
+struct InFlight {
+    started: Instant,
+    event: String,
+    stage: &'static str,
+}
+
+/// Records a running hook handler. Drop removes the record.
+pub struct HookTrack {
+    state: AppState,
+    id: u64,
+}
+
+impl HookTrack {
+    /// Set the step that the handler does now: engine, shell, db or inject.
+    fn stage(&self, stage: &'static str) {
+        if let Some(entry) = lock(&self.state.0.hooks_in_flight).get_mut(&self.id) {
+            entry.stage = stage;
+        }
+    }
+}
+
+impl Drop for HookTrack {
+    fn drop(&mut self) {
+        lock(&self.state.0.hooks_in_flight).remove(&self.id);
+    }
+}
 
 struct Shared {
     token: String,
@@ -51,6 +85,9 @@ struct Shared {
     /// Default for route injection when the hook request does not say it.
     route_inject: AtomicBool,
     port: AtomicU64,
+    /// Hook handlers that run now, by id. Only short locks use it, never together with another lock.
+    hooks_in_flight: Mutex<HashMap<u64, InFlight>>,
+    next_hook_id: AtomicU64,
     /// Signal for a graceful daemon stop.
     shutdown: Notify,
 }
@@ -83,8 +120,54 @@ impl AppState {
             git_timeout_ms: AtomicU64::new(shellwrite::GIT_TIMEOUT.as_millis() as u64),
             route_inject: AtomicBool::new(false),
             port: AtomicU64::new(crate::config::DEFAULT_PORT as u64),
+            hooks_in_flight: Mutex::new(HashMap::new()),
+            next_hook_id: AtomicU64::new(1),
             shutdown: Notify::new(),
         }))
+    }
+
+    /// Record the start of a hook handler.
+    pub fn track_hook(&self, event: &str) -> HookTrack {
+        let id = self.0.next_hook_id.fetch_add(1, Ordering::Relaxed);
+        let entry = InFlight {
+            started: Instant::now(),
+            event: event.chars().take(40).collect(),
+            stage: "queued",
+        };
+        lock(&self.0.hooks_in_flight).insert(id, entry);
+        HookTrack {
+            state: self.clone(),
+            id,
+        }
+    }
+
+    /// Number of hook handlers that run now.
+    pub fn hooks_in_flight(&self) -> usize {
+        lock(&self.0.hooks_in_flight).len()
+    }
+
+    /// Hook handlers that run longer than `HOOK_STUCK_AFTER`, oldest first (at most 10).
+    pub fn stuck_hooks(&self) -> Vec<Value> {
+        self.hooks_older_than(HOOK_STUCK_AFTER)
+    }
+
+    /// Hook handlers that run longer than `limit`, oldest first (at most 10).
+    pub fn hooks_older_than(&self, limit: Duration) -> Vec<Value> {
+        let now = Instant::now();
+        let mut stuck: Vec<(u64, Value)> = lock(&self.0.hooks_in_flight)
+            .values()
+            .filter_map(|entry| {
+                let age = now.saturating_duration_since(entry.started);
+                (age >= limit).then(|| {
+                    (
+                        age.as_secs(),
+                        json!({"event": entry.event, "stage": entry.stage, "age_s": age.as_secs()}),
+                    )
+                })
+            })
+            .collect();
+        stuck.sort_by_key(|item| std::cmp::Reverse(item.0));
+        stuck.into_iter().take(10).map(|(_, value)| value).collect()
     }
 
     /// Wait for a graceful stop request.
@@ -186,13 +269,16 @@ impl AppState {
         tool: &str,
         payload: &Value,
         started: Instant,
+        track: &HookTrack,
     ) -> Result<hooks::HookReply, HookError> {
+        track.stage("engine");
         let mut plan = {
             let mut engine = lock(&self.0.engine);
             hooks::handle(&mut engine, tool, payload, Utc::now())?
         };
         // The git calls run outside of the engine lock. Other hooks do not wait for them.
         if let Some(step) = plan.shell.take() {
+            track.stage("shell");
             self.shell_step(step, &mut plan);
         }
         let duration = started.elapsed().as_micros() as u64;
@@ -205,6 +291,7 @@ impl AppState {
                 *detail = Some(value);
             }
         }
+        track.stage("db");
         if let Err(error) = hooks::write_db(&mut lock(&self.0.db), &plan.db) {
             // The coordinator in memory is the truth. A log error must not change the reply.
             eprintln!("matricisd: database write failed: {error}");
@@ -374,9 +461,16 @@ fn bearer_ok(request: &Request, token: &str) -> bool {
 }
 
 async fn health(State(state): State<AppState>) -> Json<Value> {
-    Json(
-        json!({"protocol_version": PROTOCOL_VERSION, "status": "ok", "token_fingerprint": crate::config::token_fingerprint(&state.0.token), "config_dir": state.0.config_dir}),
-    )
+    let stuck = state.stuck_hooks();
+    let status = if stuck.is_empty() { "ok" } else { "stuck" };
+    Json(json!({
+        "protocol_version": PROTOCOL_VERSION,
+        "status": status,
+        "token_fingerprint": crate::config::token_fingerprint(&state.0.token),
+        "config_dir": state.0.config_dir,
+        "hooks_in_flight": state.hooks_in_flight(),
+        "hooks_stuck": stuck,
+    }))
 }
 
 async fn shutdown(State(state): State<AppState>) -> Json<Value> {
@@ -682,7 +776,12 @@ pub fn route_inject_text(items: &[router::RouteItem]) -> Option<String> {
                 .filter(|text| !text.trim().is_empty())
                 .unwrap_or(&item.summary);
             let about: String = about.chars().take(ROUTE_INJECT_TEXT_CHARS).collect();
-            format!("{} (score {:.2}): {}", item.rel_path, item.score, about.trim())
+            format!(
+                "{} (score {:.2}): {}",
+                item.rel_path,
+                item.score,
+                about.trim()
+            )
         })
         .collect();
     if parts.is_empty() {
@@ -709,9 +808,21 @@ async fn hook(State(state): State<AppState>, body: Bytes) -> Response {
     let inject = request
         .route_inject
         .unwrap_or_else(|| state.0.route_inject.load(Ordering::Relaxed));
+    if state.hooks_in_flight() >= MAX_HOOKS_IN_FLIGHT {
+        // Fail open. Do not start more blocking work while earlier handlers do not end.
+        return Json(hooks::HookReply::none()).into_response();
+    }
+    let event = request
+        .payload
+        .get("hook_event_name")
+        .and_then(Value::as_str)
+        .unwrap_or("")
+        .to_owned();
+    let track = state.track_hook(&event);
     let result = tokio::task::spawn_blocking(move || {
-        let mut reply = state.hook_blocking(&request.tool, &request.payload, started)?;
+        let mut reply = state.hook_blocking(&request.tool, &request.payload, started, &track)?;
         if inject {
+            track.stage("inject");
             state.inject_route(&request.tool, &request.payload, &mut reply);
         }
         Ok::<_, HookError>(reply)

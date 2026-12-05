@@ -170,7 +170,10 @@ pub fn serve(route: &mut dyn FnMut(&Value) -> Result<Value, String>) -> i32 {
             continue;
         }
         if let Some(reply) = handle_line(&line, &default_cwd, route) {
-            if writeln!(stdout, "{reply}").and_then(|_| stdout.flush()).is_err() {
+            if writeln!(stdout, "{reply}")
+                .and_then(|_| stdout.flush())
+                .is_err()
+            {
                 break;
             }
         }
@@ -228,10 +231,16 @@ mod tests {
 
     #[test]
     fn tools_list_has_route_tool() {
-        let (reply, _) = run(r#"{"jsonrpc":"2.0","id":4,"method":"tools/list"}"#, Ok(json!({})));
+        let (reply, _) = run(
+            r#"{"jsonrpc":"2.0","id":4,"method":"tools/list"}"#,
+            Ok(json!({})),
+        );
         let reply = reply.unwrap();
         assert_eq!(reply["result"]["tools"][0]["name"], TOOL_NAME);
-        assert_eq!(reply["result"]["tools"][0]["inputSchema"]["required"][0], "query");
+        assert_eq!(
+            reply["result"]["tools"][0]["inputSchema"]["required"][0],
+            "query"
+        );
     }
 
     #[test]
@@ -250,7 +259,10 @@ mod tests {
             reply["result"]["content"][0]["text"],
             "server/lib\t5.12\tShared server code.\ndocs\t1.00\tDocs [stale]"
         );
-        assert_eq!(sent[0], json!({"query": "fix cost", "k": 2, "cwd": "C:/repo"}));
+        assert_eq!(
+            sent[0],
+            json!({"query": "fix cost", "k": 2, "cwd": "C:/repo"})
+        );
     }
 
     #[test]

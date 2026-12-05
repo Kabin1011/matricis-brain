@@ -1,0 +1,67 @@
+# Milestone M9: lean agent profile, and a watchdog for stuck hooks
+
+Status: DONE 2026-12-05.
+
+## Why
+
+The owner asked why the A/B cost went up and if the router is the wrong direction. The answer from M8 data:
+
+- The route arm adds 297 tokens to the first call of each session (injected route text and the MCP tool entry).
+  This is 0.8 % of the context. The total effect over 10 pairs is +0.005 USD. The pair-to-pair noise is
+  -0.018 to +0.026 USD. Thus the increase is noise.
+- Cost split (prices fitted on the 20 runs): cache write 69 %, cache read 16 %, output 15 %.
+- The fixed context is about 35,500 tokens for each API call: 27 tools, 66 skills, 104 slash commands,
+  9 agents. Search results (Grep and Read) are about 2,600 tokens for each task.
+- The calls before the first edit are 28 % of the tokens. This is the limit for any router. A folder route
+  cannot remove these calls in a repo with flat folders.
+
+Conclusion: the fixed context is the large lever, not the route. Decision D-011.
+
+## Lean profile
+
+Flags for `claude -p`:
+
+```
+--tools Bash,Edit,Glob,Grep,Read,Write --disable-slash-commands --exclude-dynamic-system-prompt-sections
+```
+
+- Fixed context of one call: 30,763 tokens (default) and 8,448 tokens (lean), -72 %.
+- `--exclude-dynamic-system-prompt-sections` moves the folder and git status out of the system prompt.
+  A second folder then reads 6,254 of 8,448 tokens from the cache.
+- The coordination hooks stay active. `--bare` is not used, because it skips the hooks.
+
+## A/B result (run R2, arm off against arm lean)
+
+Same 10 tasks, same hidden tests, same model, one run for each task and arm.
+
+| Measure | Arm off | Arm lean |
+|---|---|---|
+| Hidden tests pass | 10/10 | 10/10 |
+| Module tests pass | 10/10 | 10/10 |
+| Correct folder | 9/10 | 9/10 |
+| Cost (sum, USD) | 1.49 | 0.91 |
+| Tokens (sum) | 2.48 M | 1.21 M |
+| Tool calls (sum) | 94 | 96 |
+
+- Cost -39.1 %, tokens -51.0 %, tokens without cache reads -41.9 %. Arm lean cost less in 10 of 10 pairs.
+- Arm off in R2 against arm off in R1: cost 1.49 and 1.53 USD. The run-to-run noise is about 3 %.
+- Limit: the tasks are small and need no skill, web search or subagent. A task that needs them must not use
+  this profile.
+
+## Incident: stuck hook handlers
+
+- From 12:22 to 12:50 local time on 2026-12-05, every `POST /v0/hook` call stayed open. `GET /v0/health`
+  still answered in 3 ms. The daemon had 529 threads: the blocking thread pool was full of handlers that
+  did not end. The hook client failed open after 300 ms, so no agent was blocked. No event was written.
+- All R2 runs fall in this time. The coordination hooks did not work in either arm, so the R2 comparison
+  is still fair, but R2 does not test the coordination.
+- After a restart, the same hook sequence ends in 2 ms (90 ms for shell tools). The root cause is not known.
+- Changes:
+  - The daemon records each running hook handler (event name, step, start time; no other data).
+  - `GET /v0/health` gives `hooks_in_flight` and `hooks_stuck` (handlers older than 10 s, with the step).
+    `status` is `stuck` then.
+  - Above 64 running handlers, a new hook gets the reply `none` at once. No new thread starts.
+  - The tray restarts the daemon when it sees a stuck handler, at most once in 10 minutes. It adds one
+    line to `watchdog.log` with event, step and age. The next incident thus shows the step that hangs.
+  - `matricis daemon status` shows a warning for stuck handlers.
+  - The hook client logs the Windows read timeout (os error 10060) as `timeout`, not `connection`.
