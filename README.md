@@ -3,8 +3,11 @@
 Matricis gives parallel Claude Code and Codex sessions on one Windows machine a shared view:
 which session works on which files and intent, and which subfolder of a repo is relevant to a task.
 
-Status: **week 0 (measurement)**. MVP-1 is not built yet. The project builds MVP-1 only if the
-week 0 data passes the stop rule (see below).
+Status: **direction change (8 Dec 2026)**. The coordination hooks (M2 to M7) work. The router does not
+save tokens (D-011), so the project changes direction to a second brain: tickets, an agent council,
+spec gates and a verified work log. The design is a Claude Doc in the Matricis-Brain project. Proposed
+decisions D-012 to D-018 are in `docs/decisions.md`. The week 0 stop rule check on 17 Dec 2026 still
+decides the future of the coordination hooks.
 
 ## Repository layout
 
