@@ -10,7 +10,8 @@ import re
 
 # Keywords that change validation.
 RULES = {"type", "enum", "const", "required", "properties", "additionalProperties",
-         "items", "maxItems", "maxLength", "pattern", "oneOf", "if", "then", "$ref"}
+         "items", "maxItems", "maxLength", "pattern", "oneOf", "if", "then", "$ref",
+         "minimum", "maximum"}
 # Keywords that only describe or hold schemas.
 ANNOTATIONS = {"$schema", "$id", "$defs", "title", "description"}
 SCHEMA_DIR = os.path.dirname(os.path.abspath(__file__))
@@ -68,6 +69,10 @@ def _is_type(value, name):
     raise SchemaError(f"unsupported type {name!r}")
 
 
+def _is_number(value):
+    return isinstance(value, (int, float)) and not isinstance(value, bool)
+
+
 def _same(a, b):
     # JSON equality: True is not 1, and 0 is not False.
     return type(a) is type(b) and a == b if isinstance(a, bool) or isinstance(b, bool) else a == b
@@ -81,6 +86,9 @@ def _resolve(ref, root, registry):
         return node, root
     if ref in registry:
         return registry[ref], registry[ref]
+    base, _, fragment = ref.partition("#")
+    if base in registry and fragment.startswith("/"):
+        return _resolve("#" + fragment, registry[base], registry)
     raise SchemaError(f"cannot resolve $ref {ref!r}")
 
 
@@ -104,6 +112,11 @@ def errors(instance, schema, registry=None, root=None, path=""):
             out.append(f"{here}: longer than {schema['maxLength']}")
         if "pattern" in schema and not re.search(schema["pattern"], instance):
             out.append(f"{here}: does not match {schema['pattern']}")
+    if _is_number(instance):
+        if "minimum" in schema and instance < schema["minimum"]:
+            out.append(f"{here}: less than {schema['minimum']}")
+        if "maximum" in schema and instance > schema["maximum"]:
+            out.append(f"{here}: more than {schema['maximum']}")
     if isinstance(instance, list):
         if "maxItems" in schema and len(instance) > schema["maxItems"]:
             out.append(f"{here}: more than {schema['maxItems']} items")

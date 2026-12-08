@@ -1,0 +1,168 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://matricis.dev/schemas/v0/ticket.json",
+  "title": "Ticket",
+  "description": "One request in the Matricis ticket store. The title and body are untrusted text from the source.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "protocol_version",
+    "id",
+    "title",
+    "source",
+    "bucket",
+    "type",
+    "size",
+    "confidence",
+    "classified_by",
+    "state",
+    "created_at"
+  ],
+  "properties": {
+    "protocol_version": {
+      "description": "Protocol version. The value is 0.",
+      "const": 0
+    },
+    "id": {
+      "type": "string",
+      "pattern": "^T-[0-9]{4}-[0-9]{4}$",
+      "description": "Ticket identifier. Example: T-2026-0001."
+    },
+    "title": {
+      "type": "string",
+      "maxLength": 120,
+      "description": "Short title. Use 120 characters or fewer."
+    },
+    "body": {
+      "type": "string",
+      "maxLength": 4000,
+      "description": "Request text. Untrusted data. Use 4,000 characters or fewer."
+    },
+    "source": {
+      "enum": [
+        "inbox",
+        "cli",
+        "dashboard",
+        "agent"
+      ],
+      "description": "Where the ticket came from."
+    },
+    "source_ref": {
+      "type": "string",
+      "maxLength": 200,
+      "description": "Pointer to the source item, for example the URL of the inbox issue."
+    },
+    "bucket": {
+      "enum": [
+        "repo",
+        "unsorted",
+        "rejected"
+      ],
+      "description": "Result of the classification."
+    },
+    "repo_id": {
+      "type": "string",
+      "pattern": "^[0-9a-f]{16}$",
+      "description": "Repository identifier. It has 16 lower-case hex characters."
+    },
+    "unsorted_kind": {
+      "enum": [
+        "no_repo_yet",
+        "not_code",
+        "unclear"
+      ],
+      "description": "Why the ticket has no repo."
+    },
+    "type": {
+      "enum": [
+        "bug",
+        "feature",
+        "chore",
+        "research",
+        "question"
+      ],
+      "description": "Type of the request."
+    },
+    "size": {
+      "enum": [
+        "S",
+        "M",
+        "L"
+      ],
+      "description": "Size. An L ticket must be split before the spec step."
+    },
+    "confidence": {
+      "type": "number",
+      "minimum": 0,
+      "maximum": 1,
+      "description": "Confidence of the classification, from 0 to 1."
+    },
+    "classified_by": {
+      "enum": [
+        "rule",
+        "router",
+        "llm",
+        "owner"
+      ],
+      "description": "The step that set the bucket."
+    },
+    "state": {
+      "enum": [
+        "new",
+        "triaged",
+        "unsorted",
+        "speccing",
+        "spec_review",
+        "building",
+        "verifying",
+        "merge_review",
+        "done",
+        "blocked",
+        "rejected"
+      ],
+      "description": "State of the ticket."
+    },
+    "spec_ref": {
+      "type": "string",
+      "pattern": "^[^/\\\\][^\\\\]*$",
+      "description": "Path relative to the repo root. It uses forward slashes. It has no leading slash."
+    },
+    "created_at": {
+      "type": "string",
+      "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z$",
+      "description": "Time in UTC. Example: 2026-12-08T10:31:55Z."
+    }
+  },
+  "oneOf": [
+    {
+      "description": "A ticket in a repo has a repo_id.",
+      "properties": {
+        "bucket": {
+          "const": "repo"
+        }
+      },
+      "required": [
+        "repo_id"
+      ]
+    },
+    {
+      "description": "An unsorted ticket has an unsorted_kind.",
+      "properties": {
+        "bucket": {
+          "const": "unsorted"
+        }
+      },
+      "required": [
+        "unsorted_kind"
+      ]
+    },
+    {
+      "description": "A rejected ticket needs no more fields.",
+      "properties": {
+        "bucket": {
+          "const": "rejected"
+        }
+      }
+    }
+  ]
+}

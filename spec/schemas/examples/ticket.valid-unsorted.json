@@ -1,0 +1,14 @@
+{
+  "protocol_version": 0,
+  "id": "T-2026-0002",
+  "title": "Idea: a reading list app",
+  "source": "cli",
+  "bucket": "unsorted",
+  "unsorted_kind": "no_repo_yet",
+  "type": "feature",
+  "size": "M",
+  "confidence": 0.3,
+  "classified_by": "llm",
+  "state": "unsorted",
+  "created_at": "2026-12-08T11:00:00Z"
+}

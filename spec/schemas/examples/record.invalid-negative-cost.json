@@ -1,0 +1,18 @@
+{
+  "protocol_version": 0,
+  "id": "R-20261208-0001",
+  "type": "run",
+  "ticket_id": "T-2026-0001",
+  "author_role": "builder",
+  "provider": "claude",
+  "author_model": "claude-sonnet-5-5",
+  "session_id": "abc-123",
+  "created_at": "2026-12-08T12:00:00Z",
+  "verified": false,
+  "summary": "Builder turn for tasks 1 and 2.",
+  "metrics": {
+    "cost_usd": -1,
+    "duration_s": 312,
+    "exit_code": 0
+  }
+}
