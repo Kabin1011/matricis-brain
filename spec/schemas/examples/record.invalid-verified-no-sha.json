@@ -1,0 +1,17 @@
+{
+  "protocol_version": 0,
+  "id": "R-20261204-0007",
+  "type": "lesson",
+  "repo_id": "0123456789abcdef",
+  "ticket_id": "T-2026-0001",
+  "author_role": "verifier",
+  "provider": "program",
+  "author_model": "none",
+  "created_at": "2026-12-04T15:00:00Z",
+  "verified": true,
+  "verified_by": "owner",
+  "summary": "A daemon that an agent starts in its sandbox uses another token file. The owner's hooks then get HTTP 401. Live tests run in the owner's terminal.",
+  "links": [
+    "T-2026-0001"
+  ]
+}

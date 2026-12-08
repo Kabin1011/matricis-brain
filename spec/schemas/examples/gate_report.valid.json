@@ -1,0 +1,20 @@
+{
+  "protocol_version": 0,
+  "ticket_id": "T-2026-0001",
+  "gate": "G3",
+  "base_sha": "37ab199000000000000000000000000000000000",
+  "head_sha": "17e29b9000000000000000000000000000000000",
+  "checked_by": "verifier",
+  "checks": [
+    {
+      "name": "tests_red_on_base",
+      "command": "cargo test -p matricis-core record_writer",
+      "exit_code": 101,
+      "log_sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+      "passed": true,
+      "detail": "3 new tests fail on the base commit."
+    }
+  ],
+  "passed": true,
+  "created_at": "2026-12-08T13:00:00Z"
+}

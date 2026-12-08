@@ -12,3 +12,13 @@
 | D-008 | Week 0 tools are Python (standard library only), not Rust. They are temporary. | Measurement must start before MVP-1 code. Rust is not installed on the target machine yet. |
 | D-009 | Automatic detection creates candidate incidents only. Only incidents that the owner confirms count for the stop rule. | Heuristics give false positives. The stop rule must not depend on them. |
 | D-010 | The week 0 hook logs metadata only and never blocks. It runs with `python -I -S`, so code in the session folder cannot load. | Privacy and fail-open rules (spec, sections 7 and 8). |
+| D-011 | Matricis changes direction to the second brain. Router work with the goal to save tokens stops. | Owner, 8 Dec 2026. A/B on Stride: the router adds about 300 tokens to each session; the cost is the fixed context inside the provider harness. |
+| D-012 | Each milestone has a measured stop rule. The next milestone starts only after it passes. This replaces rule 3 of AGENTS.md. | Second brain design |
+| D-013 | OpenSpec is the spec format. Spec Kit only for new repos. | Second brain design, section "Build or reuse" |
+| D-014 | Basic Memory is the work-log store and search engine. Matricis writes only verified records. Embeddings are allowed for the work log only. Routing stays FTS5 (D-007). | Second brain design, part 4 |
+| D-015 | Council roles run as processes of the official CLIs (`claude -p`, `codex exec`). No direct API calls with login tokens. No dependency on experimental agent teams. | Second brain design, part 2 |
+| D-016 | The owner acts at gate G1 (spec) and gate G6 (merge) only. | Second brain design, part 3 |
+| D-017 | The Critic role runs on the other provider from the author. | Second brain design, part 2 |
+| D-018 | The phone inbox for tickets is GitHub Issues in a private repo. | Second brain design, part 1 |
+
+The owner accepted D-012 to D-018 on 8 Dec 2026, together with the second brain design.

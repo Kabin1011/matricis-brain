@@ -1,0 +1,16 @@
+{
+  "protocol_version": 0,
+  "id": "T-2026-0001",
+  "title": "Dashboard does not show the session graph",
+  "body": "The UI page is empty after the update.",
+  "source": "inbox",
+  "source_ref": "https://github.com/owner/inbox/issues/1",
+  "bucket": "repo",
+  "repo_id": "0123456789abcdef",
+  "type": "bug",
+  "size": "S",
+  "confidence": 0.92,
+  "classified_by": "router",
+  "state": "triaged",
+  "created_at": "2026-12-08T10:31:55Z"
+}

@@ -1,0 +1,125 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://matricis.dev/schemas/v0/gate_report.json",
+  "title": "GateReport",
+  "description": "Result of one gate check. The Verifier runs each check again. A gate passes only if it has at least one check and all checks pass (spec/reference/gate_model.py).",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "protocol_version",
+    "ticket_id",
+    "gate",
+    "base_sha",
+    "head_sha",
+    "checked_by",
+    "checks",
+    "passed",
+    "created_at"
+  ],
+  "properties": {
+    "protocol_version": {
+      "description": "Protocol version. The value is 0.",
+      "const": 0
+    },
+    "ticket_id": {
+      "type": "string",
+      "pattern": "^T-[0-9]{4}-[0-9]{4}$",
+      "description": "Ticket identifier. Example: T-2026-0001."
+    },
+    "gate": {
+      "enum": [
+        "G0",
+        "G1",
+        "G2",
+        "G3",
+        "G4",
+        "G5",
+        "G6"
+      ],
+      "description": "Gate identifier."
+    },
+    "base_sha": {
+      "type": "string",
+      "pattern": "^[0-9a-f]{40}$",
+      "description": "Git commit SHA. It has 40 hex characters."
+    },
+    "head_sha": {
+      "type": "string",
+      "pattern": "^[0-9a-f]{40}$",
+      "description": "Git commit SHA. It has 40 hex characters."
+    },
+    "checked_by": {
+      "enum": [
+        "verifier",
+        "hook",
+        "critic",
+        "owner"
+      ],
+      "description": "Who ran the checks."
+    },
+    "checks": {
+      "type": "array",
+      "maxItems": 64,
+      "description": "The checks of the gate.",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "name",
+          "passed"
+        ],
+        "description": "One check.",
+        "properties": {
+          "name": {
+            "type": "string",
+            "pattern": "^[a-z0-9_.-]{1,48}$",
+            "description": "Check name. Example: tests_red_on_base."
+          },
+          "command": {
+            "type": "string",
+            "maxLength": 500,
+            "description": "Command that ran. Do not include secrets."
+          },
+          "exit_code": {
+            "type": "integer",
+            "description": "Exit code of the command."
+          },
+          "log_sha256": {
+            "type": "string",
+            "pattern": "^[0-9a-f]{64}$",
+            "description": "SHA-256 of the log. It has 64 lower-case hex characters."
+          },
+          "passed": {
+            "type": "boolean",
+            "description": "Result of the check."
+          },
+          "detail": {
+            "type": "string",
+            "maxLength": 300,
+            "description": "Short reason. Use 300 characters or fewer."
+          }
+        },
+        "if": {
+          "required": [
+            "command"
+          ]
+        },
+        "then": {
+          "required": [
+            "exit_code",
+            "log_sha256"
+          ]
+        }
+      }
+    },
+    "passed": {
+      "type": "boolean",
+      "description": "Result of the gate."
+    },
+    "created_at": {
+      "type": "string",
+      "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z$",
+      "description": "Time in UTC. Example: 2026-12-08T10:31:55Z."
+    }
+  }
+}

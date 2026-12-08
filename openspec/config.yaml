@@ -1,0 +1,22 @@
+schema: spec-driven
+
+context: |
+  Write all artifacts in ASD-STE100 Simplified Technical English. Short sentences. Active voice. No emoji.
+  Matricis is a local Rust daemon on Windows x64. It only routes (D-001); it does not read or search code for agents.
+  Every change passes the gates G0 to G6 of the second brain design (D-011, D-016).
+  Hooks fail open. Never store prompt text, file content, tool output or full shell commands.
+
+rules:
+  proposal:
+    - State the non-goals.
+    - Name the milestone (S0 to S4) and the ticket id, if one exists.
+  specs:
+    - Start each scenario name with an acceptance criterion id, for example "AC-1".
+    - Each AC id is unique in the change. Each AC gets at least one test that fails on the base commit (gate G3).
+  design:
+    - List every file that the change creates or edits under "Planned files". Edits to other files fail gate G4.
+    - Answer the design checklist, item by item.
+    - Keep the planned diff at 400 changed lines or fewer. Split the change if it is larger.
+  tasks:
+    - Write the tests of a criterion before its code.
+    - The last task group runs the gates.

@@ -11,7 +11,8 @@ sys.path.insert(0, SCHEMAS)
 
 import minivalidate  # noqa: E402
 
-TYPES = ["handoff", "report", "overlap", "route_result", "pre_tool_decision", "errors"]
+TYPES = ["handoff", "report", "overlap", "route_result", "pre_tool_decision", "errors",
+         "ticket", "record", "council_message", "gate_report"]
 
 
 def load(path):
@@ -75,9 +76,39 @@ class Examples(unittest.TestCase):
         self.assertTrue(any("reason" in e for e in found), found)
 
 
+class SecondBrainRules(unittest.TestCase):
+    """Each invalid example of the second brain schemas fails for its own rule, not by chance."""
+
+    CASES = {
+        "ticket.invalid-repo-bucket-no-repo-id.json": "oneOf",
+        "ticket.invalid-unsorted-no-kind.json": "oneOf",
+        "ticket.invalid-confidence-above-one.json": "/confidence",
+        "ticket.invalid-state.json": "/state",
+        "record.invalid-verified-no-verifier.json": "verified_by",
+        "record.invalid-verified-no-sha.json": "commit_sha",
+        "record.invalid-summary-too-long.json": "/summary",
+        "record.invalid-negative-cost.json": "/metrics/cost_usd",
+        "council_message.invalid-critique-no-reply-to.json": "in_reply_to",
+        "council_message.invalid-ref-no-sha.json": "/refs/0",
+        "council_message.invalid-kind.json": "/kind",
+        "gate_report.invalid-command-no-log.json": "log_sha256",
+        "gate_report.invalid-gate.json": "/gate",
+        "gate_report.invalid-head-sha.json": "/head_sha",
+    }
+
+    def test_each_invalid_example_names_its_rule(self):
+        registry = minivalidate.load_registry(SCHEMAS)
+        for name, rule in self.CASES.items():
+            schema = load(os.path.join(SCHEMAS, name.split(".")[0] + ".v0.schema.json"))
+            with self.subTest(example=name):
+                found = minivalidate.errors(load(os.path.join(EXAMPLES, name)), schema, registry)
+                self.assertEqual(len(found), 1, found)
+                self.assertIn(rule, found[0])
+
+
 class Validator(unittest.TestCase):
     def test_rejects_unknown_keyword(self):
-        for keyword in ("minLength", "format", "allOf", "minimum", "patternProperties", "unevaluatedProperties"):
+        for keyword in ("minLength", "format", "allOf", "exclusiveMinimum", "patternProperties", "unevaluatedProperties"):
             with self.subTest(keyword=keyword):
                 with self.assertRaises(minivalidate.SchemaError):
                     minivalidate.check_schema({"type": "string", keyword: 1})
@@ -106,6 +137,19 @@ class Validator(unittest.TestCase):
         self.assertNotEqual(minivalidate.errors("ab", {"maxLength": 1}, reg), [])
         self.assertNotEqual(minivalidate.errors([1, 2], {"maxItems": 1}, reg), [])
         self.assertNotEqual(minivalidate.errors("a", {"pattern": "^b$"}, reg), [])
+
+    def test_minimum_and_maximum(self):
+        reg = {}
+        schema = {"type": "number", "minimum": 0, "maximum": 1}
+        self.assertEqual(minivalidate.errors(0.5, schema, reg), [])
+        self.assertNotEqual(minivalidate.errors(-0.1, schema, reg), [])
+        self.assertNotEqual(minivalidate.errors(1.5, schema, reg), [])
+
+    def test_ref_into_other_schema_file(self):
+        reg = {"https://matricis.dev/schemas/v0/a.json": {"$defs": {"Id": {"type": "string", "pattern": "^a$"}}}}
+        schema = {"$ref": "https://matricis.dev/schemas/v0/a.json#/$defs/Id"}
+        self.assertEqual(minivalidate.errors("a", schema, reg), [])
+        self.assertNotEqual(minivalidate.errors("b", schema, reg), [])
 
     def test_unknown_ref_raises(self):
         with self.assertRaises(minivalidate.SchemaError):
