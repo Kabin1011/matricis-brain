@@ -83,3 +83,7 @@ Same 10 tasks, same hidden tests, same model, one run for each task and arm.
 - The dashboard showed "The dashboard token is missing" when `/ui` was opened without `#token=...`
   (a bookmark, a new tab, a browser restart). The page now keeps the token in localStorage (D-012) and
   tells the user to run `matricis ui` when the token is missing or not valid.
+- Later the same day the owner still saw no dashboard: a browser profile that never opened `matricis ui`
+  has no stored token. Now the daemon puts the token in the page when the user opens `/ui` directly
+  (D-013). Live check: storage cleared, `http://127.0.0.1:47700/ui` and `http://localhost:47700/ui`
+  both show "Connected" with no token in the URL.

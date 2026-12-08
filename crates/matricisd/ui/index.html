@@ -3,6 +3,7 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="matricis-token" content="">
 <title>Matricis dashboard</title>
 <style>
 :root { color-scheme: dark; --bg: #202020; --panel: #282828; --text: #d8dee9; --muted: #8b93a1; --line: #444; }
@@ -70,14 +71,17 @@ const colours = { repo: "#7aa2f7", folder: "#9ece6a", unit: "#9ece6a", file: "#b
 const edgeColours = { WARN: "#e0af68", BLOCK: "#f7768e", ALERT: "#bb9af7" };
 let scale = 1, ox = 0, oy = 0, drag = null, pan = null, hovered = null, last = 0, alpha = 0.9, firstLoad = true, lastGraph = null, showIndex = true, repoFilter = "";
 
-// The token comes from the URL fragment once. localStorage keeps it for this origin, so a
-// bookmark, a new tab or a browser restart opens the dashboard without the fragment.
-// The token file in the user profile is already on disk, so this adds no new exposure.
+// Token sources, in this order: the URL fragment, the token that the daemon puts in the page
+// when the user opens /ui directly (D-013), and localStorage (D-012).
 const TOKEN_KEY = "matricis-token";
 const OPEN_HELP = " Open the dashboard from the tray menu or run: matricis ui";
+function pageToken() {
+  const meta = document.querySelector('meta[name="matricis-token"]');
+  return meta && meta.content ? meta.content : null;
+}
 function token() {
   const query = new URLSearchParams(location.hash.slice(1));
-  const value = query.get("token") || localStorage.getItem(TOKEN_KEY) || sessionStorage.getItem(TOKEN_KEY);
+  const value = query.get("token") || pageToken() || localStorage.getItem(TOKEN_KEY) || sessionStorage.getItem(TOKEN_KEY);
   if (value) { localStorage.setItem(TOKEN_KEY, value); sessionStorage.removeItem(TOKEN_KEY); }
   if (location.hash) history.replaceState(null, "", location.pathname);
   return value;

@@ -6,7 +6,7 @@ use crate::paths;
 use crate::shellwrite::{self, SnapshotStore};
 use axum::body::Bytes;
 use axum::extract::{DefaultBodyLimit, Request, State};
-use axum::http::{header, HeaderValue, Method, StatusCode};
+use axum::http::{header, HeaderMap, HeaderValue, Method, StatusCode};
 use axum::middleware::{self, Next};
 use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post};
@@ -479,9 +479,35 @@ async fn shutdown(State(state): State<AppState>) -> Json<Value> {
 }
 
 static UI_HTML: &str = include_str!("../ui/index.html");
+const UI_TOKEN_SLOT: &str = r#"<meta name="matricis-token" content="">"#;
 
-async fn ui() -> Response {
-    let mut response = Response::new(UI_HTML.into());
+/// Return true if the request is a top-level page load that the user started: an address typed
+/// in the browser, a bookmark, or a link on the dashboard itself. A page of another site gives
+/// `Sec-Fetch-Site: cross-site` and does not get the token.
+fn user_page_load(headers: &HeaderMap) -> bool {
+    let value = |name: &str| headers.get(name).and_then(|v| v.to_str().ok());
+    matches!(value("sec-fetch-site"), Some("none") | Some("same-origin"))
+        && value("sec-fetch-dest") == Some("document")
+}
+
+/// Build the dashboard page. For a page load that the user started, put the token in the page
+/// (D-013). The guard already accepts only a local Host header (no DNS rebinding), the page
+/// cannot be framed, and another site cannot read the response. A local program can read the
+/// token file of the user in any case.
+fn ui_page(headers: &HeaderMap, token: &str) -> String {
+    if user_page_load(headers) {
+        UI_HTML.replacen(
+            UI_TOKEN_SLOT,
+            &format!(r#"<meta name="matricis-token" content="{token}">"#),
+            1,
+        )
+    } else {
+        UI_HTML.to_owned()
+    }
+}
+
+async fn ui(State(state): State<AppState>, headers: HeaderMap) -> Response {
+    let mut response = Response::new(ui_page(&headers, &state.0.token).into());
     response.headers_mut().insert(
         header::CONTENT_TYPE,
         HeaderValue::from_static("text/html; charset=utf-8"),
@@ -1053,7 +1079,7 @@ fn live_sessions(conn: &Connection, now: chrono::DateTime<Utc>) -> rusqlite::Res
 
 #[cfg(test)]
 mod tests {
-    use super::UI_HTML;
+    use super::{ui_page, HeaderMap, UI_HTML, UI_TOKEN_SLOT};
 
     /// The dashboard must open from a bookmark or a new tab. Thus the page keeps the token in
     /// localStorage (D-012) and tells the user how to open it when the token is missing.
@@ -1062,5 +1088,25 @@ mod tests {
         assert!(UI_HTML.contains("localStorage.setItem(TOKEN_KEY"));
         assert!(!UI_HTML.contains("sessionStorage.setItem"));
         assert!(UI_HTML.contains("run: matricis ui"));
+    }
+
+    fn headers(site: &str, dest: &str) -> HeaderMap {
+        let mut headers = HeaderMap::new();
+        headers.insert("sec-fetch-site", site.parse().unwrap());
+        headers.insert("sec-fetch-dest", dest.parse().unwrap());
+        headers
+    }
+
+    #[test]
+    fn page_has_the_token_only_for_a_user_page_load() {
+        let token = "ab".repeat(32);
+        assert_eq!(UI_HTML.matches(UI_TOKEN_SLOT).count(), 1);
+        for site in ["none", "same-origin"] {
+            assert!(ui_page(&headers(site, "document"), &token).contains(&token));
+        }
+        assert!(!ui_page(&headers("cross-site", "document"), &token).contains(&token));
+        assert!(!ui_page(&headers("same-site", "document"), &token).contains(&token));
+        assert!(!ui_page(&headers("none", "iframe"), &token).contains(&token));
+        assert!(!ui_page(&HeaderMap::new(), &token).contains(&token));
     }
 }
