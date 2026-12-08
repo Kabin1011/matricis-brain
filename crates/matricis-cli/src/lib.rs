@@ -89,22 +89,29 @@ fn run_install(dry_run: bool) -> Result<(), String> {
         return install::install(&paths, &source, true);
     }
     // A running daemon or tray locks its program file. Stop them before the copy.
+    // Stop the tray first: its watchdog starts the daemon again when the daemon is off.
+    let tray_was_running = install::stop_tray(&paths);
     // Only stop the daemon that runs from the installed path, not a daemon of another folder.
+    // A daemon can stop to answer but not exit (for example with a blocked thread). Thus
+    // the check uses the process list, not the health call, and a process that does not
+    // exit after the graceful stop is stopped by its id.
     let daemon_target = Target::from_env()
         .ok()
-        .filter(|_| !install::processes_at(&paths.installed_daemon()).is_empty())
-        .filter(Target::healthy);
+        .filter(|_| !install::processes_at(&paths.installed_daemon()).is_empty());
+    let mut daemon_stopped = true;
     if let Some(target) = &daemon_target {
         println!("stop the running daemon before the copy");
-        if daemon::stop(target) != 0 {
-            return Err(
-                "Cannot stop the running daemon. Run \"matricis daemon stop\" and try again."
-                    .into(),
-            );
+        if target.healthy() {
+            daemon::stop(target);
         }
+        daemon_stopped =
+            install::stop_processes_at(&paths.installed_daemon(), Duration::from_secs(5));
     }
-    let tray_was_running = install::stop_tray(&paths);
-    let result = install::install(&paths, &source, false);
+    let result = if daemon_stopped {
+        install::install(&paths, &source, false)
+    } else {
+        Err("Cannot stop the running daemon. Run \"matricis daemon stop\" and try again.".into())
+    };
     if let Some(target) = &daemon_target {
         println!("start the daemon again");
         daemon::start(target, Some(paths.installed_daemon()));

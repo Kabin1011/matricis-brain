@@ -70,17 +70,27 @@ const colours = { repo: "#7aa2f7", folder: "#9ece6a", unit: "#9ece6a", file: "#b
 const edgeColours = { WARN: "#e0af68", BLOCK: "#f7768e", ALERT: "#bb9af7" };
 let scale = 1, ox = 0, oy = 0, drag = null, pan = null, hovered = null, last = 0, alpha = 0.9, firstLoad = true, lastGraph = null, showIndex = true, repoFilter = "";
 
+// The token comes from the URL fragment once. localStorage keeps it for this origin, so a
+// bookmark, a new tab or a browser restart opens the dashboard without the fragment.
+// The token file in the user profile is already on disk, so this adds no new exposure.
+const TOKEN_KEY = "matricis-token";
+const OPEN_HELP = " Open the dashboard from the tray menu or run: matricis ui";
 function token() {
   const query = new URLSearchParams(location.hash.slice(1));
-  const value = query.get("token") || sessionStorage.getItem("matricis-token");
-  if (value) { sessionStorage.setItem("matricis-token", value); history.replaceState(null, "", location.pathname); }
+  const value = query.get("token") || localStorage.getItem(TOKEN_KEY) || sessionStorage.getItem(TOKEN_KEY);
+  if (value) { localStorage.setItem(TOKEN_KEY, value); sessionStorage.removeItem(TOKEN_KEY); }
+  if (location.hash) history.replaceState(null, "", location.pathname);
   return value;
 }
 async function get(path) {
   const value = token();
-  if (!value) throw Error("The dashboard token is missing. Add #token=... to the URL.");
+  if (!value) throw Error("The dashboard token is missing." + OPEN_HELP);
   const response = await fetch(path, { headers: { Authorization: "Bearer " + value } });
-  if (!response.ok) throw Error(response.status === 401 ? "The dashboard token is wrong (401)." : "The dashboard request failed (" + response.status + ").");
+  if (response.status === 401) {
+    if (localStorage.getItem(TOKEN_KEY) === value) localStorage.removeItem(TOKEN_KEY);
+    throw Error("The dashboard token is not valid (401)." + OPEN_HELP);
+  }
+  if (!response.ok) throw Error("The dashboard request failed (" + response.status + ").");
   return response.json();
 }
 function resize() {

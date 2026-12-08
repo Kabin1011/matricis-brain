@@ -65,3 +65,21 @@ Same 10 tasks, same hidden tests, same model, one run for each task and arm.
     line to `watchdog.log` with event, step and age. The next incident thus shows the step that hangs.
   - `matricis daemon status` shows a warning for stuck handlers.
   - The hook client logs the Windows read timeout (os error 10060) as `timeout`, not `connection`.
+
+## Follow-up, 8 Dec 2026: dashboard deadlock and dashboard token
+
+- Root cause found for a hang of the same type. `GET /v0/ui/graph` held the engine lock and waited for
+  the read_db lock. `GET /v0/ui/metrics` held the read_db lock and waited for the engine lock. The
+  dashboard calls the two routes at the same time, so the two handlers can wait for each other for ever.
+  After that, each hook waits for the engine lock, and `GET /v0/health` still answers. This is the
+  probable cause of the incident of 5 Dec 2026, but there is no log of that time to prove it.
+- It was seen live: two dashboard tabs stopped the graph and metrics routes on the real daemon.
+- Fix: the two handlers do not hold the two locks at the same time. The test
+  `dashboard_graph_and_metrics_in_parallel_do_not_deadlock` sends 200 graph and metrics calls at the same
+  time. On the old code it fails after 30 s. On the new code it ends in 0.3 s.
+- `matricis install` could not replace a daemon that did not answer but did not exit. Now it stops the
+  tray first (its watchdog starts the daemon again), waits for the daemon process to exit, stops it by
+  its process id after 5 s, and tries the copy again on Windows error 1224.
+- The dashboard showed "The dashboard token is missing" when `/ui` was opened without `#token=...`
+  (a bookmark, a new tab, a browser restart). The page now keeps the token in localStorage (D-012) and
+  tells the user to run `matricis ui` when the token is missing or not valid.

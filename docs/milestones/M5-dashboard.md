@@ -20,7 +20,8 @@ Keep it light: no Electron, no external network requests, no new runtime.
 - The page is one HTML file with inline JavaScript, embedded with `include_str!`. The graph is a force layout on a
   canvas, written for this project. There is no CDN and no external request.
 - The token is in the URL fragment (`/ui#token=...`). The browser does not send the fragment to the server. The page
-  moves it to sessionStorage and removes it from the address bar.
+  moves it to localStorage and removes it from the address bar. Thus a bookmark, a new tab or a browser restart opens
+  `/ui` without the fragment (D-012). On a 401 the page removes the stored token and tells the user to run `matricis ui`.
 - `/v0/ui/*` needs the bearer token. These routes accept an Origin header only from `http://127.0.0.1:<port>` or
   `http://localhost:<port>`, and they check the Host header (defence against DNS rebinding). All other routes still
   refuse any Origin header.

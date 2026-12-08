@@ -500,7 +500,9 @@ async fn ui() -> Response {
 async fn ui_graph(State(state): State<AppState>) -> Response {
     let result = tokio::task::spawn_blocking(move || {
         let now = Utc::now();
-        let engine = lock(&state.0.engine);
+        // Lock order: never hold the engine lock and the read_db lock at the same time.
+        // ui_metrics once held read_db and waited for the engine, while this handler held the
+        // engine and waited for read_db. That deadlock stopped every hook (incident 5 Dec 2026).
         let mut nodes = Vec::new();
         let mut edges = Vec::new();
         let mut seen = std::collections::HashSet::new();
@@ -564,6 +566,7 @@ async fn ui_graph(State(state): State<AppState>) -> Response {
         }
         drop(edge_stmt);
         drop(conn);
+        let engine = lock(&state.0.engine);
         for (session, info) in &engine.sessions {
             let session_state = info.state_at(now);
             if session_state == "EXPIRED" { continue; }
@@ -646,11 +649,12 @@ async fn ui_graph(State(state): State<AppState>) -> Response {
 
 async fn ui_metrics(State(state): State<AppState>) -> Response {
     let result = tokio::task::spawn_blocking(move || {
+        // Take the engine snapshot before the read_db lock. See the lock order in ui_graph.
+        let snapshot = lock(&state.0.engine).snapshot(Utc::now());
         let conn = lock(&state.0.read_db);
         let hourly = latency_groups(&conn, "%Y-%m-%dT%H").map_err(|e| e.to_string())?;
         let daily = latency_groups(&conn, "%Y-%m-%d").map_err(|e| e.to_string())?;
         let counts = event_counts(&conn).map_err(|e| e.to_string())?;
-        let snapshot = lock(&state.0.engine).snapshot(Utc::now());
         let sessions = live_sessions_count(&conn).map_err(|e| e.to_string())?;
         let claims = snapshot["claims"].as_array().map_or(0, Vec::len);
         let eval = read_router_eval(&state.0.db_path);
@@ -1045,4 +1049,18 @@ fn live_sessions(conn: &Connection, now: chrono::DateTime<Utc>) -> rusqlite::Res
             .filter(|s| s["state"] != "EXPIRED")
             .collect(),
     ))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::UI_HTML;
+
+    /// The dashboard must open from a bookmark or a new tab. Thus the page keeps the token in
+    /// localStorage (D-012) and tells the user how to open it when the token is missing.
+    #[test]
+    fn dashboard_page_keeps_the_token_between_tabs() {
+        assert!(UI_HTML.contains("localStorage.setItem(TOKEN_KEY"));
+        assert!(!UI_HTML.contains("sessionStorage.setItem"));
+        assert!(UI_HTML.contains("run: matricis ui"));
+    }
 }

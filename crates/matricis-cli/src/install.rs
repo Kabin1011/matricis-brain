@@ -449,6 +449,29 @@ pub fn stop_tray(paths: &Paths) -> bool {
     !ids.is_empty()
 }
 
+/// Wait until no process runs from `exe`. After `wait`, stop the remaining processes by id.
+/// Return true when no process runs from `exe` at the end.
+pub fn stop_processes_at(exe: &Path, wait: std::time::Duration) -> bool {
+    let wait_for_exit = |limit: std::time::Duration| {
+        let deadline = std::time::Instant::now() + limit;
+        loop {
+            let ids = processes_at(exe);
+            if ids.is_empty() || std::time::Instant::now() >= deadline {
+                return ids;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(200));
+        }
+    };
+    let left = wait_for_exit(wait);
+    for id in &left {
+        println!("process {id} did not exit, stop it");
+        let _ = std::process::Command::new("taskkill")
+            .args(["/PID", &id.to_string(), "/F"])
+            .output();
+    }
+    left.is_empty() || wait_for_exit(std::time::Duration::from_secs(5)).is_empty()
+}
+
 /// Copy one program. Return a clear error if the target is in use.
 /// A process that stopped a moment ago can still lock the file, so try again for up to 3 seconds.
 fn copy_program(from: &Path, to: &Path) -> Result<(), String> {
@@ -457,7 +480,8 @@ fn copy_program(from: &Path, to: &Path) -> Result<(), String> {
     let mut result = fs::copy(from, to);
     for _ in 0..15 {
         match &result {
-            Err(error) if matches!(error.raw_os_error(), Some(32) | Some(5)) => {
+            // 1224 = the file is still mapped by a process that stopped a moment ago.
+            Err(error) if matches!(error.raw_os_error(), Some(32) | Some(5) | Some(1224)) => {
                 std::thread::sleep(std::time::Duration::from_millis(200));
                 result = fs::copy(from, to);
             }
@@ -466,7 +490,7 @@ fn copy_program(from: &Path, to: &Path) -> Result<(), String> {
     }
     result.map(|_| ()).map_err(|error| {
         // Windows error 32 = sharing violation. Error 5 = access denied (a running program).
-        if matches!(error.raw_os_error(), Some(32) | Some(5)) {
+        if matches!(error.raw_os_error(), Some(32) | Some(5) | Some(1224)) {
             format!(
                 "{}: the file is in use. Run \"matricis daemon stop\", close the sessions that use it, and try again.",
                 to.display()
