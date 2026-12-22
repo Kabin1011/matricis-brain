@@ -1,10 +1,11 @@
 """Command line of the intake prototype. Standard library only.
 
-  python proto/intake/intake.py read [--repo <path>] [--ref origin/main] [--text <file>] [pictures...]
+  python proto/intake/intake.py read [--repo <path>] [--ref origin/main] [--skip <path>]
+         [--text <file>] [pictures...]
   python proto/intake/intake.py list [--state draft]
   python proto/intake/intake.py show|approve|reject <number>
   python proto/intake/intake.py edit <number> "<note>"
-  python proto/intake/intake.py bot [--repo <path>] [--ref origin/main]
+  python proto/intake/intake.py bot [--repo <path>] [--ref origin/main] [--skip <path>]
 
 The data goes to %USERPROFILE%\\.matricis\\intake. For the bot, put the token in the file telegram-token
 in this folder, and your Telegram user id in the file telegram-owner.
@@ -34,6 +35,8 @@ def parser() -> argparse.ArgumentParser:
         command.add_argument("--repo", type=Path, help="Target repository. Without it, the code step does not run.")
         command.add_argument("--ref", default="origin/main")
         command.add_argument("--model", default="sonnet")
+        command.add_argument("--skip", action="append", default=[], metavar="PATH",
+                             help="Folder or file that the code step must not see, for example build output.")
         if name == "read":
             command.add_argument("--text", type=Path, help="UTF-8 file with copied chat text.")
             command.add_argument("pictures", nargs="*", type=Path)
@@ -69,7 +72,7 @@ def main(argv: list[str] | None = None) -> int:
     store = Store(args.data)
     try:
         if args.command in ("read", "bot", "edit"):
-            config = pipeline.Config(args.repo, args.ref, args.model)
+            config = pipeline.Config(args.repo, args.ref, args.model, tuple(args.skip))
         if args.command == "read":
             if args.text:
                 store.add_item(args.text.read_text(encoding="utf-8-sig"), None)

@@ -172,6 +172,18 @@ class RepoTests(Base):
         self.assertEqual(repo.export(path, "main", self.root / "cache"), (commit, folder))
         self.assertEqual((path / "src" / "clock.py").read_text(), "dirty")
 
+    def test_export_without_build_output(self):
+        path = self.make_repo()
+        (path / "out").mkdir()
+        (path / "out" / "bundle.js").write_text("x")
+        git(path, "add", ".")
+        git(path, "commit", "-qm", "build")
+        _, full = repo.export(path, "main", self.root / "cache")
+        _, folder = repo.export(path, "main", self.root / "cache", ("out",))
+        self.assertTrue((full / "out" / "bundle.js").exists())
+        self.assertFalse((folder / "out").exists())
+        self.assertTrue((folder / "src" / "clock.py").exists())
+
     def test_ref_cannot_be_an_option(self):
         with self.assertRaises(repo.RepoError):
             repo.export(self.make_repo(), "--output=x", self.root / "cache")

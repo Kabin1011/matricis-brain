@@ -5,6 +5,7 @@ folder, and the code step reads that copy. It changes nothing in the repository.
 """
 from __future__ import annotations
 
+import hashlib
 import os
 import re
 import subprocess
@@ -30,15 +31,19 @@ def git(repo: Path, *args: str, timeout: int = 60) -> str:
     return done.stdout.decode("utf-8", errors="replace").strip()
 
 
-def export(repo: Path, ref: str, cache: Path) -> tuple[str, Path]:
-    """Write the files of `ref` to the cache. Return the commit and the folder."""
+def export(repo: Path, ref: str, cache: Path, skip: tuple[str, ...] = ()) -> tuple[str, Path]:
+    """Write the files of `ref` to the cache, without the paths in `skip`. Return the commit and the folder."""
     commit = git(repo, "rev-parse", "--verify", "--end-of-options", f"{ref}^{{commit}}")
-    target = cache / commit
+    name = commit
+    if skip:
+        name += "-" + hashlib.sha256("\n".join(sorted(skip)).encode()).hexdigest()[:8]
+    target = cache / name
     if target.is_dir():
         return commit, target
     cache.mkdir(parents=True, exist_ok=True)
-    archive, partial = cache / f"{commit}.tar", cache / f"{commit}.partial"
-    git(repo, "archive", "--format=tar", "-o", str(archive), commit, timeout=300)
+    archive, partial = cache / f"{name}.tar", cache / f"{name}.partial"
+    git(repo, "archive", "--format=tar", "-o", str(archive), commit,
+        "--", ".", *[f":(exclude,top){path}" for path in skip], timeout=300)
     with tarfile.open(archive) as tar:
         tar.extractall(partial, filter="data")
     archive.unlink()

@@ -71,6 +71,7 @@ class Config:
     repo: Path | None = None
     ref: str = "origin/main"
     model: str = "sonnet"
+    skip: tuple[str, ...] = ()  # Paths that the code step must not see, for example build output.
 
 
 def _ground(drafts: list[dict], facts: dict[str, str], folder: Path, config: Config, ask, note: str = ""):
@@ -102,7 +103,7 @@ def run(store: Store, config: Config, ask=claude_cli.ask) -> tuple[list[int], li
     warnings = model.check_extract(result)
     commit = ""
     if config.repo and drafts:
-        commit, folder = repository.export(config.repo, config.ref, store.folder / "source")
+        commit, folder = repository.export(config.repo, config.ref, store.folder / "source", config.skip)
         facts = repository.branch_facts(config.repo, "\n".join(message["text"] for message in messages))
         drafts, stats = _ground(drafts, facts, folder, config, ask)
         all_stats.append(stats)
@@ -122,7 +123,7 @@ def revise(store: Store, config: Config, number: int, note: str, ask=claude_cli.
         return None
     if config.repo and row["commit"]:
         # Use the same commit as the first version.
-        _, folder = repository.export(config.repo, row["commit"], store.folder / "source")
+        _, folder = repository.export(config.repo, row["commit"], store.folder / "source", config.skip)
         drafts, _ = _ground([row["draft"]], {}, folder, config, ask, note)
         return store.replace(number, drafts[0])
     text = json.dumps({"draft": row["draft"], "messages": row["quotes"]}, ensure_ascii=False)
