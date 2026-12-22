@@ -8,7 +8,6 @@ from __future__ import annotations
 
 import base64
 import json
-import os
 import shutil
 import subprocess
 import tempfile
@@ -72,15 +71,27 @@ def parse(output: str) -> tuple[dict, dict]:
     return final["structured_output"], stats
 
 
-def ask(system: str, text: str, pictures: list[bytes], schema: dict, *, model: str = "sonnet",
-        folder: Path | None = None, timeout: int = 600) -> tuple[dict, dict]:
-    """Run one call. With `folder`, the call can read the files in this folder."""
+def find_claude() -> str:
+    """Return the path of the native program.
+
+    The npm package on Windows puts a batch file in PATH. A batch file breaks the JSON schema
+    argument, so use the program that the batch file starts.
+    """
     exe = shutil.which("claude")
     if not exe:
         raise ClaudeError("The claude command is not in PATH.")
-    if os.name == "nt" and exe.lower().endswith((".cmd", ".bat")):
-        raise ClaudeError("The claude command is a batch file. It breaks the JSON schema argument. "
-                          "Install the native claude.exe.")
+    if exe.lower().endswith((".cmd", ".bat")):
+        native = Path(exe).parent / "node_modules" / "@anthropic-ai" / "claude-code" / "bin" / "claude.exe"
+        if not native.is_file():
+            raise ClaudeError("The claude command is a batch file, and claude.exe is not beside it.")
+        return str(native)
+    return exe
+
+
+def ask(system: str, text: str, pictures: list[bytes], schema: dict, *, model: str = "sonnet",
+        folder: Path | None = None, timeout: int = 600) -> tuple[dict, dict]:
+    """Run one call. With `folder`, the call can read the files in this folder."""
+    exe = find_claude()
     with tempfile.TemporaryDirectory() as scratch:
         system_file = Path(scratch, "system.txt")
         system_file.write_text(system, encoding="utf-8")

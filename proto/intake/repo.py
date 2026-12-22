@@ -46,11 +46,11 @@ def export(repo: Path, ref: str, cache: Path) -> tuple[str, Path]:
     return commit, target
 
 
-def branch_facts(repo: Path, text: str) -> list[str]:
-    """Check each name in the chat that looks like a branch. The model does not decide this."""
+def branch_facts(repo: Path, text: str) -> dict[str, str]:
+    """Check each name in the chat that looks like a branch. Return one fact for each name."""
     names = sorted({name.rstrip(".") for name in _BRANCH.findall(text)})
     if not names:
-        return []
+        return {}
     try:
         heads = git(repo, "ls-remote", "--heads", "origin")
         source = "the remote repository, read now"
@@ -61,12 +61,12 @@ def branch_facts(repo: Path, text: str) -> list[str]:
     for line in heads.splitlines():
         commit, ref = line.split(maxsplit=1)
         known[re.sub(r"^refs/(heads|remotes/[^/]+)/", "", ref)] = commit
-    facts = []
+    facts = {}
     for name in names:
         if name in known:
-            facts.append(f"Branch {name} exists at {known[name][:8]} ({source}).")
+            facts[name] = f"Branch {name} exists at {known[name][:8]} ({source})."
         elif "." not in name.rsplit("/", 1)[-1]:
-            facts.append(f"Branch {name} does not exist ({source}).")
+            facts[name] = f"Branch {name} does not exist ({source})."
     return facts
 
 

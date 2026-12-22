@@ -12,6 +12,7 @@ import threading
 import unittest
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
+from unittest import mock
 
 INTAKE = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(INTAKE))
@@ -140,6 +141,17 @@ class ClaudeTests(unittest.TestCase):
             self.assertEqual(line[line.index("--tools") + 1], tools)
         self.assertFalse({"Bash", "Write", "Edit", "WebFetch"} & set(claude_cli.READ_TOOLS.split(",")))
 
+    def test_npm_batch_file_gives_the_native_program(self):
+        with tempfile.TemporaryDirectory() as temp:
+            batch = Path(temp, "claude.cmd")
+            with mock.patch("shutil.which", return_value=str(batch)):
+                with self.assertRaises(claude_cli.ClaudeError):
+                    claude_cli.find_claude()
+                native = Path(temp, "node_modules", "@anthropic-ai", "claude-code", "bin", "claude.exe")
+                native.parent.mkdir(parents=True)
+                native.touch()
+                self.assertEqual(claude_cli.find_claude(), str(native))
+
     def test_parse_reads_the_result_line(self):
         output = '{"type":"system"}\nnoise\n{"type":"result","structured_output":{"a":1},"total_cost_usd":0.5}\n'
         result, stats = claude_cli.parse(output)
@@ -170,11 +182,11 @@ class RepoTests(Base):
         git(self.root, "clone", "-q", "repo", "clone")
         facts = repo.branch_facts(self.root / "clone", "xem feat/new-clock, feat/old-clock với src/clock.py nhé")
         self.assertEqual(len(facts), 2)
-        self.assertRegex(facts[0], r"feat/new-clock exists at \w{8} \(the remote")
-        self.assertIn("feat/old-clock does not exist", facts[1])
+        self.assertRegex(facts["feat/new-clock"], r"exists at \w{8} \(the remote")
+        self.assertIn("does not exist", facts["feat/old-clock"])
 
     def test_branch_facts_without_a_remote(self):
-        self.assertIn("remote was not reachable", repo.branch_facts(self.make_repo(), "feat/x")[0])
+        self.assertIn("remote was not reachable", repo.branch_facts(self.make_repo(), "feat/x")["feat/x"])
 
     def test_line_counter_stays_in_the_folder(self):
         count = repo.line_counter(self.make_repo())
@@ -193,7 +205,9 @@ class PipelineTests(Base):
         self.assertIsNone(ask.calls[0]["folder"])
         self.assertEqual(ask.calls[0]["pictures"], [PNG])
         self.assertIn("feat/new-clock does not exist", ask.calls[1]["text"])
+        self.assertIn("does not exist", self.store.draft(numbers[1])["draft"]["findings"][0])
         row = self.store.draft(numbers[0])
+        self.assertEqual(row["draft"]["findings"], ["src/clock.py adds one hour."])
         self.assertEqual((row["quotes"], row["draft"]["size"]), (["đồng hồ bị trễ"], "S"))
 
     def test_messages_stay_when_a_step_fails(self):
