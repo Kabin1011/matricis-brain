@@ -3,7 +3,7 @@
 Arms: off (route off), on (route on: MCP tool and injection), lean (route off and a lean
 agent profile: 6 built-in tools, no skills or slash commands, dynamic prompt sections in
 the first user message for cache reuse across worktrees), leancg (lean plus the CodeGraph
-MCP server, with a new index in each worktree). The coordination hooks stay active in all arms.
+MCP server, with an index of the base commit in each worktree). The coordination hooks stay active in all arms.
 
 Each run of a task and an arm gets its own git worktree of the target repo. The agent is
 `claude -p` with stream-json output. After the agent stops, a hidden acceptance test is
@@ -13,7 +13,7 @@ Private data (task bank, hidden tests, transcripts, results) stays in
 %USERPROFILE%\\.matricis\\ab. This file holds no task text. Standard library only.
 
 Usage:
-  python bench/ab/ab.py validate                      # hidden tests must fail on the base commit
+  python bench/ab/ab.py validate [--tasks T01,T02]    # hidden tests must fail on the base commit
   python bench/ab/ab.py run --run R1 [--tasks T01,T02] [--arms off,on] [--model sonnet]
   python bench/ab/ab.py parallel --run P1 [--briefs W1,W2,W3] [--arm on]
   python bench/ab/ab.py report --run R1 [--arms off,on]
@@ -29,6 +29,7 @@ import json
 import os
 import random
 import shutil
+import sqlite3
 import subprocess
 import sys
 import time
@@ -39,6 +40,8 @@ TASKS_FILE = HOME / "tasks" / "tasks.json"
 HIDDEN_DIR = HOME / "tasks" / "hidden"
 WT_ROOT = HOME / "wt"
 RESULTS = HOME / "results"
+INDEX_ROOT = HOME / "index"
+MODULES: Path | None = None  # tasks.json "modules" sets a node_modules folder for the base commit
 HIDDEN_REL = "__ab__"  # tasks.json "hidden_rel" sets the folder in the target repo
 EDIT_TOOLS = {"Edit", "Write", "MultiEdit", "NotebookEdit"}
 ROUTE_TOOL = "mcp__matricis__matricis_route"
@@ -49,14 +52,19 @@ CG_ARM = "leancg"
 CG_PREFIX = "mcp__codegraph__"
 CG_ENV = {"CODEGRAPH_TELEMETRY": "0", "CODEGRAPH_NO_DAEMON": "1", "CODEGRAPH_NO_UPDATE_CHECK": "1"}
 CG_DIR = ".codegraph"
+CG_DB = "codegraph.db"
 AGENT_TIMEOUT_S = 20 * 60
 TEST_TIMEOUT_S = 10 * 60
 
 
 def load_bank() -> dict:
-    global HIDDEN_REL
+    global HIDDEN_REL, MODULES
     bank = json.loads(TASKS_FILE.read_text(encoding="utf-8"))
     HIDDEN_REL = bank.get("hidden_rel", HIDDEN_REL)
+    if bank.get("modules"):
+        MODULES = Path(bank["modules"])
+        if not MODULES.is_dir():
+            raise SystemExit(f"no folder {MODULES}")
     return bank
 
 
@@ -83,7 +91,7 @@ def make_worktree(repo: Path, base: str, run: str, name: str) -> Path:
         raise SystemExit(f"worktree exists: {wt}. Use a new --run name or run clean.")
     wt.parent.mkdir(parents=True, exist_ok=True)
     sh(["git", "-C", str(repo), "worktree", "add", "-q", "-b", branch, str(wt), base])
-    modules = repo / "node_modules"
+    modules = MODULES or repo / "node_modules"
     if modules.is_dir():
         # A junction gives the worktree the same dependencies without a copy.
         sh(["cmd", "/c", "mklink", "/J", str(wt / "node_modules"), str(modules)])
@@ -110,13 +118,45 @@ def full_diff(wt: Path) -> str:
     return sh(["git", "-C", str(wt), "diff", "--", ".", *skip], check=False).stdout
 
 
-def index_codegraph(wt: Path) -> float:
-    """Build the CodeGraph index of one worktree. Return the seconds. The agent does not pay for this."""
+def restore_index(saved: Path, wt: Path) -> None:
+    """Copy a saved index into a worktree of the same commit.
+
+    CodeGraph compares the time of a file with the time in the index, and gives less detail when they
+    are different. So each file gets the time that the index has. The content is the same.
+    """
+    shutil.copytree(saved, wt / CG_DIR)
+    db = sqlite3.connect(wt / CG_DIR / CG_DB)
+    try:
+        times = db.execute("select path, modified_at from files").fetchall()
+    finally:
+        db.close()
+    for rel, ms in times:
+        # The floor of the milliseconds must stay the same.
+        ns = int(ms) * 1_000_000 + 500_000
+        os.utime(wt / rel, ns=(ns, ns))
+
+
+def index_codegraph(wt: Path, base: str) -> tuple[float, bool]:
+    """Give one worktree its CodeGraph index. Return the build seconds, and True for a new build.
+
+    All worktrees have the same commit, so one build is sufficient for each commit and tool version.
+    The agent does not pay for this.
+    """
+    version = sh([which("codegraph"), "--version"], env={**os.environ, **CG_ENV}).stdout.strip()
+    saved = INDEX_ROOT / f"{base}-{version}"
+    note = saved / "build.json"
+    if note.is_file():
+        restore_index(saved / CG_DIR, wt)
+        return json.loads(note.read_text(encoding="utf-8"))["seconds"], False
     started = time.time()
     sh([which("codegraph"), "init", str(wt)], cwd=wt, timeout=15 * 60, env={**os.environ, **CG_ENV})
-    if not (wt / CG_DIR).is_dir():
+    if not (wt / CG_DIR / CG_DB).is_file():
         raise RuntimeError(f"no CodeGraph index in {wt}")
-    return round(time.time() - started, 1)
+    seconds = round(time.time() - started, 1)
+    shutil.rmtree(saved, ignore_errors=True)
+    shutil.copytree(wt / CG_DIR, saved / CG_DIR)
+    note.write_text(json.dumps({"seconds": seconds}), encoding="utf-8")  # last, so a stop leaves no half index
+    return seconds, True
 
 
 def run_hidden(wt: Path, task: dict) -> dict:
@@ -306,7 +346,7 @@ def run_one(ns: argparse.Namespace, bank: dict, repo: Path, task: dict, arm: str
     if (WT_ROOT / ns.run / name).exists():  # an interrupted run
         remove_worktree(repo, ns.run, name)
     wt = make_worktree(repo, bank["base"], ns.run, name)
-    index_s = index_codegraph(wt) if arm == CG_ARM else 0.0
+    index_s, index_fresh = index_codegraph(wt, bank["base"]) if arm == CG_ARM else (0.0, False)
     log = RESULTS / f"{ns.run}-{name}.stream.jsonl"
     started = time.time()
     code = run_agent(wt, task["prompt"] + bank.get("prompt_suffix", ""), arm, ns.model, log)
@@ -321,7 +361,8 @@ def run_one(ns: argparse.Namespace, bank: dict, repo: Path, task: dict, arm: str
     (RESULTS / f"{ns.run}-{name}.diff").write_text(full_diff(wt), encoding="utf-8")
     score = run_hidden(wt, task)
     row = {"run": ns.run, "task": task["id"], "arm": arm, "rep": rep, "model": ns.model, "exit": code,
-           "wall_s": round(time.time() - started, 1), "index_s": index_s, "changed_files": files,
+           "wall_s": round(time.time() - started, 1), "index_s": index_s, "index_fresh": index_fresh,
+           "changed_files": files,
            "exact_file": all(e in files for e in task["expect"]),
            "missed_files": [e for e in task["expect"] if e not in files],
            "correct_folder": in_expected(files, task["expect"]), **metrics, **score}
@@ -337,9 +378,13 @@ def run_one(ns: argparse.Namespace, bank: dict, repo: Path, task: dict, arm: str
 def cmd_validate(ns: argparse.Namespace) -> None:
     bank = load_bank()
     repo = Path(bank["repo"])
-    wt = make_worktree(repo, bank["base"], "validate", f"base-{int(time.time())}")
+    wanted = set(ns.tasks.split(",")) if ns.tasks else None
+    # The process id keeps the worktrees of parallel parts apart.
+    wt = make_worktree(repo, bank["base"], "validate", f"base-{int(time.time())}-{os.getpid()}")
     rows = []
     for task in bank["tasks"]:
+        if wanted and task["id"] not in wanted:
+            continue
         score = run_hidden(wt, task)
         rows.append((task["id"], score["hidden_pass"], score["module_tests_pass"]))
         print(f"[validate] {task['id']} hidden_pass_on_base={score['hidden_pass']} "
@@ -552,7 +597,8 @@ def main() -> None:
     pp.add_argument("--arm", default="on")
     pp.add_argument("--model", default="sonnet")
     pp.add_argument("--stagger", type=int, default=20)
-    sub.add_parser("validate")
+    v = sub.add_parser("validate")
+    v.add_argument("--tasks")
     for name in ("report", "compare", "clean"):
         q = sub.add_parser(name)
         q.add_argument("--run", required=True)

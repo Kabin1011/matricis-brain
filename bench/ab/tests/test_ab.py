@@ -1,10 +1,12 @@
 """Tests for the A/B runner. No agent, no network, no target repo."""
 
 import json
+import sqlite3
 import sys
 import tempfile
 import unittest
 from pathlib import Path
+from unittest import mock
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 import ab  # noqa: E402
@@ -68,6 +70,43 @@ class ResumeTest(unittest.TestCase):
             self.assertEqual(ab.done_runs(path), set())
             path.write_text(json.dumps(row("T01", "lean", 2, 1.0)) + "\n", encoding="utf-8")
             self.assertEqual(ab.done_runs(path), {("T01", "lean", 2)})
+
+
+class IndexTest(unittest.TestCase):
+    def test_a_restored_index_has_the_file_times_of_the_worktree(self):
+        with tempfile.TemporaryDirectory() as folder:
+            saved, wt = Path(folder) / "saved", Path(folder) / "wt"
+            saved.mkdir()
+            wt.mkdir()
+            (wt / "a.ts").write_text("x", encoding="utf-8")
+            db = sqlite3.connect(saved / ab.CG_DB)
+            db.execute("create table files (path text, modified_at real)")
+            db.execute("insert into files values ('a.ts', 1797936581268.659)")
+            db.commit()
+            db.close()
+            ab.restore_index(saved, wt)
+            self.assertTrue((wt / ab.CG_DIR / ab.CG_DB).is_file())
+            self.assertEqual((wt / "a.ts").stat().st_mtime_ns // 1_000_000, 1797936581268)
+
+
+class BankTest(unittest.TestCase):
+    def load(self, folder, bank):
+        path = Path(folder) / "tasks.json"
+        path.write_text(json.dumps(bank), encoding="utf-8")
+        with mock.patch.object(ab, "TASKS_FILE", path), mock.patch.object(ab, "MODULES", None), \
+                mock.patch.object(ab, "HIDDEN_REL", "__ab__"):
+            ab.load_bank()
+            return ab.MODULES
+
+    def test_the_modules_folder_is_optional(self):
+        with tempfile.TemporaryDirectory() as folder:
+            self.assertIsNone(self.load(folder, {"tasks": []}))
+            self.assertEqual(self.load(folder, {"tasks": [], "modules": folder}), Path(folder))
+
+    def test_a_missing_modules_folder_stops_the_run(self):
+        with tempfile.TemporaryDirectory() as folder:
+            with self.assertRaises(SystemExit):
+                self.load(folder, {"tasks": [], "modules": str(Path(folder) / "none")})
 
 
 if __name__ == "__main__":
