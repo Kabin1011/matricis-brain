@@ -27,11 +27,11 @@ The daemon `matricisd` is one process for each user (D-005). It listens on `127.
 | `GET /v0/status` | none | live sessions, claims, open overlaps |
 | `GET /ui` | none | main page: tasks of the intake bot, state of the bot, session events and file conflicts; the page has no action; token from the URL fragment, or put in the page for a direct user page load (D-013); the page keeps it in localStorage |
 | `GET /ui/diagnostics` | none | page with the session graph, latency and counts; same token rules as `/ui` |
-| `GET /v0/ui/state` | none | `recording` (`missing`, `last_event`, `last_session`), `hook_errors_24h`, `sessions`, `overlaps`; `missing` is true when a Claude Code session file is more than 15 minutes newer than the last hook event |
+| `GET /v0/ui/state` | none | `recording` (`missing`, `last_event`, `last_session`), `hook_errors_24h` (events that did not reach the daemon), `sessions`, `overlaps`; `missing` is true when a Claude Code session file is more than 15 minutes newer than the last hook event |
 | `GET /v0/ui/tasks` | none | `available`, `bot` (`state`: `running`, `stopped` or `not_set_up`; `error`; `work`) and the newest 200 tasks: `number`, `id`, `title`, `type`, `column` (`waiting`, `working`, `ready`, `closed`), `note`, `changed` (Unix seconds), `cost_usd`, `step` (only for the task that the bot works on) |
 | `GET /v0/ui/tasks/{number}` | none | one task: the fields above, `draft`, `plan` (the newest plan and the last build result, or null) and `versions`; 404 if the task does not exist |
 | `GET /v0/ui/graph` | none | graph nodes and edges for live sessions and claims |
-| `GET /v0/ui/metrics` | none | hook latency, route p50/p95, event counts, totals, database size, repository index rows and router evaluation rows |
+| `GET /v0/ui/metrics` | none | hook latency, route p50/p95, event counts, totals, database size, repository index rows, router evaluation rows, `hook_errors_24h` (lost events) and `hook_late_24h` (events with a late answer) |
 | `POST /v0/shutdown` | none | `{"protocol_version":0,"stopping":true}`; starts graceful stop |
 
 The dashboard routes require a local `Host` header. The value must be `127.0.0.1:<port>` or

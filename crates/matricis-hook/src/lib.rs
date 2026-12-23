@@ -251,6 +251,13 @@ pub fn post_hook(port: u16, request: &[u8], deadline: Instant) -> Result<Respons
     stream
         .write_all(request)
         .map_err(|e| format!("write: {e}"))?;
+    read_reply(&mut stream, deadline).map_err(|e| format!("{SENT}{e}"))
+}
+
+/// Start of an error message after the daemon got the full request.
+const SENT: &str = "after send: ";
+
+fn read_reply(stream: &mut TcpStream, deadline: Instant) -> Result<Response, String> {
     let mut buf: Vec<u8> = Vec::with_capacity(4096);
     let mut chunk = [0u8; 4096];
     loop {
@@ -342,8 +349,15 @@ pub fn read_stdin_capped(reader: impl Read) -> Vec<u8> {
 }
 
 /// Append one line to `hook-errors.log` in the configuration folder. Ignore all failures.
+///
+/// The kind `late` means that the daemon has the event, but its answer came too late. The hook then
+/// shows no warning about a file conflict. With each other kind, the event is lost.
 pub fn log_failure(dir: Option<&Path>, event: Option<&str>, message: &str) {
     let Some(dir) = dir else { return };
+    let (sent, message) = match message.strip_prefix(SENT) {
+        Some(rest) => (true, rest),
+        None => (false, message),
+    };
     let kind = if message.contains("status 401") || message.contains("status 403") {
         "http"
     } else if message.contains("timed out")
@@ -351,7 +365,11 @@ pub fn log_failure(dir: Option<&Path>, event: Option<&str>, message: &str) {
         || message.contains("time budget")
         || message.contains("os error 10060")
     {
-        "timeout"
+        if sent {
+            "late"
+        } else {
+            "timeout"
+        }
     } else if message.starts_with("connect:")
         || message.starts_with("read:")
         || message.starts_with("write:")
@@ -673,8 +691,16 @@ mod tests {
             Some("PreToolUse"),
             "read: no answer in time (os error 10060)",
         );
+        // A late answer is not a lost event, and it does not hide one.
+        log_failure(
+            Some(&dir),
+            Some("PreToolUse"),
+            "after send: read: no answer in time (os error 10060)",
+        );
+        log_failure(Some(&dir), Some("Stop"), "after send: time budget used");
         let text = std::fs::read_to_string(dir.join("hook-errors.log")).unwrap();
-        assert!(text.contains("kind=timeout"), "{text}");
+        let kinds: Vec<_> = text.lines().filter_map(|l| l.split(' ').nth(2)).collect();
+        assert_eq!(kinds, ["kind=timeout", "kind=late"], "{text}");
         let _ = std::fs::remove_dir_all(dir);
     }
 }

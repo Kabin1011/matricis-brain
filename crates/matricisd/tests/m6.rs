@@ -112,7 +112,7 @@ async fn metrics_report_index_counts_and_route_latency_without_query_text() {
     std::fs::write(
         h._home.path.join("hook-errors.log"),
         format!(
-            "{} event=PreToolUse kind=http status=401\n",
+            "{0} event=PreToolUse kind=http status=401\n{0} event=PreToolUse kind=late status=-\n",
             chrono::Utc::now().timestamp()
         ),
     )
@@ -122,6 +122,7 @@ async fn metrics_report_index_counts_and_route_latency_without_query_text() {
     h.index(&repo).await;
     let before = h.get("/v0/ui/metrics").await;
     assert_eq!(before["hook_errors_24h"], 1);
+    assert_eq!(before["hook_late_24h"], 1);
     let row = &before["repos"][0];
     assert!(row["units"].is_number());
     assert!(row["files"].is_number());

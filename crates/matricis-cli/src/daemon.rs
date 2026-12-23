@@ -271,22 +271,6 @@ pub fn status(target: &Target) -> i32 {
     }
 }
 
-pub fn hook_error_count(dir: &Path, within: Duration) -> usize {
-    let now = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map_or(0, |value| value.as_secs());
-    std::fs::read_to_string(dir.join("hook-errors.log")).map_or(0, |text| {
-        text.lines()
-            .filter(|line| {
-                line.split_whitespace()
-                    .next()
-                    .and_then(|value| value.parse::<u64>().ok())
-                    .is_some_and(|at| now.saturating_sub(at) <= within.as_secs())
-            })
-            .count()
-    })
-}
-
 /// File in the configuration folder where the watchdog writes one line for each restart.
 pub const WATCHDOG_LOG: &str = "watchdog.log";
 /// Minimum time between two watchdog restarts.
@@ -355,9 +339,10 @@ pub fn print_health_warnings(dir: &Path, local: Option<&str>, remote: Option<&st
     if token_mismatch(local, remote) {
         println!("Warning: the daemon uses another token or another folder. Run `matricis daemon stop` then `matricis daemon start`.");
     }
+    let errors = matricisd::activity::hook_errors(dir, Duration::from_secs(24 * 60 * 60));
     println!(
-        "Hook errors in the last 24 hours: {}",
-        hook_error_count(dir, Duration::from_secs(24 * 60 * 60))
+        "Hook events in the last 24 hours: {} lost, {} with a late answer",
+        errors.lost, errors.late
     );
 }
 

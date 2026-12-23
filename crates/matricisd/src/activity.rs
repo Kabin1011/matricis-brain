@@ -37,6 +37,40 @@ pub fn last_session_change(projects: &Path) -> Option<i64> {
         .max()
 }
 
+/// Number of hook calls with a problem.
+#[derive(Debug, Default, PartialEq, Eq)]
+pub struct HookErrors {
+    /// The daemon did not get the event.
+    pub lost: usize,
+    /// The daemon got the event, but the hook did not wait for the answer.
+    pub late: usize,
+}
+
+/// Count the lines of `hook-errors.log` that are not older than `within`.
+/// The hook writes at most one line of each kind in a minute, so the real number can be higher.
+pub fn hook_errors(dir: &Path, within: Duration) -> HookErrors {
+    let now = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map_or(0, |d| d.as_secs());
+    let mut errors = HookErrors::default();
+    for line in std::fs::read_to_string(dir.join("hook-errors.log"))
+        .unwrap_or_default()
+        .lines()
+    {
+        let mut words = line.split_whitespace();
+        let time = words.next().and_then(|word| word.parse::<u64>().ok());
+        if time.is_none_or(|at| now.saturating_sub(at) > within.as_secs()) {
+            continue;
+        }
+        if words.any(|word| word == "kind=late") {
+            errors.late += 1;
+        } else {
+            errors.lost += 1;
+        }
+    }
+    errors
+}
+
 /// Compare the two times. `missing` means: a session ran, and Matricis did not get its events.
 pub fn recording(last_event: Option<i64>, last_session: Option<i64>) -> Value {
     let missing = last_session.is_some_and(|s| s > last_event.unwrap_or(0) + TOLERANCE_S);

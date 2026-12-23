@@ -26,6 +26,7 @@ use std::time::Duration;
 use std::time::Instant;
 use tokio::sync::Notify;
 
+const DAY: Duration = Duration::from_secs(24 * 60 * 60);
 /// Maximum size of a request body in bytes.
 pub const MAX_BODY_BYTES: usize = 4 * 1024 * 1024;
 /// Default number of route results.
@@ -569,7 +570,7 @@ async fn ui_state(State(state): State<AppState>) -> Response {
         Ok::<Value, String>(json!({
             "protocol_version": PROTOCOL_VERSION,
             "recording": activity::recording(last_event, last_session),
-            "hook_errors_24h": count_recent_hook_errors(&state.0.config_dir, 24 * 60 * 60),
+            "hook_errors_24h": activity::hook_errors(&state.0.config_dir, DAY).lost,
             "sessions": sessions,
             "overlaps": overlaps,
         }))
@@ -818,8 +819,8 @@ async fn ui_metrics(State(state): State<AppState>) -> Response {
         let eval = read_router_eval(&state.0.db_path);
         let repos = repo_stats(&conn).map_err(|e| e.to_string())?;
         let database_size = std::fs::metadata(&state.0.db_path).map(|m| m.len()).unwrap_or(0);
-        let hook_errors_24h = count_recent_hook_errors(&state.0.config_dir, 24 * 60 * 60);
-        Ok::<Value, String>(json!({"protocol_version": PROTOCOL_VERSION, "latency": {"hour": hourly, "day": daily}, "route_latency": route_latency(&conn).map_err(|e| e.to_string())?, "events": counts, "totals": {"live_sessions": sessions, "claims": claims}, "database_size": database_size, "repos": repos, "router_evaluation": eval, "hook_errors_24h": hook_errors_24h}))
+        let hook_errors = activity::hook_errors(&state.0.config_dir, DAY);
+        Ok::<Value, String>(json!({"protocol_version": PROTOCOL_VERSION, "latency": {"hour": hourly, "day": daily}, "route_latency": route_latency(&conn).map_err(|e| e.to_string())?, "events": counts, "totals": {"live_sessions": sessions, "claims": claims}, "database_size": database_size, "repos": repos, "router_evaluation": eval, "hook_errors_24h": hook_errors.lost, "hook_late_24h": hook_errors.late}))
     }).await;
     match result {
         Ok(Ok(value)) => Json(value).into_response(),
@@ -833,22 +834,6 @@ async fn ui_metrics(State(state): State<AppState>) -> Response {
             None,
         ),
     }
-}
-
-fn count_recent_hook_errors(dir: &Path, seconds: u64) -> usize {
-    let now = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map_or(0, |d| d.as_secs());
-    std::fs::read_to_string(dir.join("hook-errors.log")).map_or(0, |text| {
-        text.lines()
-            .filter(|line| {
-                line.split_whitespace()
-                    .next()
-                    .and_then(|v| v.parse::<u64>().ok())
-                    .is_some_and(|at| now.saturating_sub(at) <= seconds)
-            })
-            .count()
-    })
 }
 
 fn route_latency(conn: &Connection) -> rusqlite::Result<Value> {

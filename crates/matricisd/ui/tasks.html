@@ -125,8 +125,10 @@ function botState(bot) {
 function recordingState(state) {
   const { missing, last_event: event, last_session: session } = state.recording;
   if (missing) return ["problem", "Events are missing", "A Claude Code session ran " + ago(session) + " ago, but the last event is " + (event ? "from " + when(event) : "not there") + ". File conflicts are not reliable now."];
-  const late = state.hook_errors_24h ? state.hook_errors_24h + " hook errors in 24 h. See Diagnostics." : "";
-  return [event ? "ok" : "none", event ? "Last event " + ago(event) + " ago" : "No event yet", late];
+  const lost = state.hook_errors_24h;
+  const text = event ? "Last event " + ago(event) + " ago" : "No event yet";
+  if (lost) return ["attention", text, "In the last 24 hours, " + (lost === 1 ? "1 event was lost." : lost + " events were lost.")];
+  return [event ? "ok" : "none", text, ""];
 }
 function conflictState(state) {
   const seen = new Set(), rows = [];
