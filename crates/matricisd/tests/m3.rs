@@ -103,7 +103,7 @@ fn context_of(reply: &Value) -> String {
 }
 
 #[tokio::test]
-async fn dashboard_routes_apply_local_security_and_return_graph_metrics() {
+async fn dashboard_routes_apply_local_security_and_return_state() {
     let h = Harness::new();
     let repo = TempDir::new("m3-ui-repo");
     make_repo(&repo.path);
@@ -122,7 +122,7 @@ async fn dashboard_routes_apply_local_security_and_return_graph_metrics() {
         .contains_key("content-security-policy"));
 
     let no_token = Request::builder()
-        .uri("/v0/ui/graph")
+        .uri("/v0/ui/state")
         .header("host", "127.0.0.1:47700")
         .body(Body::empty())
         .unwrap();
@@ -131,17 +131,17 @@ async fn dashboard_routes_apply_local_security_and_return_graph_metrics() {
         StatusCode::UNAUTHORIZED
     );
 
-    let graph_request = Request::builder()
-        .uri("/v0/ui/graph")
+    let state_request = Request::builder()
+        .uri("/v0/ui/state")
         .header("host", "127.0.0.1:47700")
         .header("origin", "http://127.0.0.1:47700")
         .header("authorization", format!("Bearer {}", h.token))
         .body(Body::empty())
         .unwrap();
-    let graph_response = h.app.clone().oneshot(graph_request).await.unwrap();
-    assert_eq!(graph_response.status(), StatusCode::OK);
-    let graph: Value = serde_json::from_slice(
-        &graph_response
+    let state_response = h.app.clone().oneshot(state_request).await.unwrap();
+    assert_eq!(state_response.status(), StatusCode::OK);
+    let page_state: Value = serde_json::from_slice(
+        &state_response
             .into_body()
             .collect()
             .await
@@ -149,38 +149,11 @@ async fn dashboard_routes_apply_local_security_and_return_graph_metrics() {
             .to_bytes(),
     )
     .unwrap();
-    assert!(graph["nodes"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .any(|node| node["id"] == "session:claude_code:A"));
-    assert!(graph["nodes"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .any(|node| node["label"] == "src/a.rs"));
-
-    let metrics_request = Request::builder()
-        .uri("/v0/ui/metrics")
-        .header("host", "localhost:47700")
-        .header("authorization", format!("Bearer {}", h.token))
-        .body(Body::empty())
-        .unwrap();
-    let metrics_response = h.app.clone().oneshot(metrics_request).await.unwrap();
-    assert_eq!(metrics_response.status(), StatusCode::OK);
-    let metrics: Value = serde_json::from_slice(
-        &metrics_response
-            .into_body()
-            .collect()
-            .await
-            .unwrap()
-            .to_bytes(),
-    )
-    .unwrap();
-    assert!(metrics["latency"]["hour"].is_array());
+    assert_eq!(page_state["sessions"], 1);
+    assert!(page_state["overlaps"].is_array());
 
     let foreign_origin = Request::builder()
-        .uri("/v0/ui/graph")
+        .uri("/v0/ui/state")
         .header("host", "127.0.0.1:47700")
         .header("origin", "http://evil.test:47700")
         .header("authorization", format!("Bearer {}", h.token))
@@ -197,7 +170,7 @@ async fn dashboard_routes_apply_local_security_and_return_graph_metrics() {
     );
 
     let foreign_host = Request::builder()
-        .uri("/v0/ui/graph")
+        .uri("/v0/ui/state")
         .header("host", "evil.test:47700")
         .header("authorization", format!("Bearer {}", h.token))
         .body(Body::empty())
@@ -537,7 +510,7 @@ fn snapshot_fails_open() {
 /// The test uses its own runtime: after a time-out, `shutdown_background` does not wait for
 /// the blocked threads, so the test fails and does not hang.
 #[test]
-fn dashboard_graph_and_metrics_in_parallel_do_not_deadlock() {
+fn page_state_and_status_in_parallel_do_not_deadlock() {
     let runtime = tokio::runtime::Builder::new_multi_thread()
         .worker_threads(4)
         .enable_all()
@@ -553,9 +526,9 @@ fn dashboard_graph_and_metrics_in_parallel_do_not_deadlock() {
         let mut tasks = Vec::new();
         for round in 0..200 {
             let path = if round % 2 == 0 {
-                "/v0/ui/graph"
+                "/v0/ui/state"
             } else {
-                "/v0/ui/metrics"
+                "/v0/status"
             };
             let request = Request::builder()
                 .uri(path)
@@ -584,5 +557,5 @@ fn dashboard_graph_and_metrics_in_parallel_do_not_deadlock() {
         finished
     });
     runtime.shutdown_background();
-    assert!(finished, "graph and metrics deadlocked");
+    assert!(finished, "the handlers deadlocked");
 }

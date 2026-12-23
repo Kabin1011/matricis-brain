@@ -1,29 +1,26 @@
 # Matricis Brain
 
-Matricis gives parallel Claude Code and Codex sessions on one Windows machine a shared view:
-which session works on which files and intent, and which subfolder of a repo is relevant to a task.
+Matricis is a Windows app for one developer who works with Claude Code and Codex. It changes chat messages
+into tasks, and agents do these tasks after an approval. It also shows which session works on which files,
+and what each commit changed.
 
-Status: **week 0 (measurement)**. MVP-1 is not built yet. The project builds MVP-1 only if the
-week 0 data passes the stop rule (see below).
+## Install and update
 
-## Repository layout
+1. Get `MatricisSetup.exe` from the [newest release](https://github.com/Kabin1011/matricis-brain/releases/latest).
+2. Start it. Matricis opens at the end. No command line is necessary.
 
-| Path | Content |
-|---|---|
-| `week0/` | Measurement tools (Python, standard library only). Hooks, incident detection, baseline, routing questions. |
-| `crates/` | Rust workspace for MVP-1. Scaffold only: `matricisd` (daemon), `matricis` (CLI), `matricis-hook`, `matricis-core`. |
-| `crates/matricis-core/migrations/` | Data model v0 (SQLite, FTS5). |
-| `docs/decisions.md` | Decision log (D-001 and later). |
-| `docs/week0-runbook.md` | What to run in week 0, and what Owner must do. |
+After that, Matricis starts at logon and looks for a new release four times each day. When there is one, Windows shows
+a message. Select the message, or "Update" in the menu of the icon. If a new version does not start, the old one
+comes back with its data. The old version stays in `%LOCALAPPDATA%\matricis\previous`.
+
+Windows can show a warning for the file from the browser, because it has no paid signature. An update from the menu
+gives no such warning.
 
 ## The Windows app
 
-Build with `cargo build --release`, then run `target\release\matricis.exe install` from a terminal that is not inside a
-Store app. The installer stops the old version, copies the programs and the bot, adds the hooks, and opens Matricis.
-
 - Start: "Matricis" in the Start Menu, or the icon beside the clock. The app starts at logon without a window.
 - The app starts the daemon and the Telegram bot without windows, and starts them again after an error.
-- The menu of the icon has: open, pause the bot, connect Telegram, bot settings, bot log, quit.
+- The menu of the icon has: open, pause the bot, connect Telegram, bot settings, bot log, version, update, quit.
 - The bot needs Python 3 and the Claude Code CLI. The window needs WebView2, which is a part of Windows 11.
 - Settings of the bot: `%USERPROFILE%\.matricis\intake\bot.json` (template: `proto/intake/bot.example.json`).
   `repos` holds one entry for each repository. The bot asks which repository a new message is for.
@@ -33,6 +30,28 @@ Store app. The installer stops the old version, copies the programs and the bot,
     `proto/intake/agents.py`. An agent is `opus`, `sonnet`, `haiku` or `codex`.
 - The bot also offers each repository that a session of Claude Code or Codex uses. "Repositories" in the window and
   `/repo` in Telegram show the list. Hide a repository there, and allow its commands before the first build.
+
+## Development
+
+A push to a pull request builds and tests the app on Windows (`.github/workflows/ci.yml`). The run has a
+`MatricisSetup.exe` to try. A merge into `main` that changes the app makes a release. A build on a laptop is
+not necessary.
+
+| Path | Content |
+|---|---|
+| `crates/matricis-tray` | The app: window, icon, menu, updates, and supervision of the daemon and the bot. |
+| `crates/matricisd` | The daemon: HTTP on 127.0.0.1 and the pages of the window. |
+| `crates/matricis-core` | Rules and data of the daemon. It knows no HTTP and no window. |
+| `crates/matricis-hook` | The small program that Claude Code and Codex start at each event. |
+| `crates/matricis-cli` | The command line, the installer and the updater. The app uses it as a library. |
+| `crates/matricis-setup` | `MatricisSetup.exe`: all programs in one file. |
+| `proto/intake` | The bot (Python, standard library only). `matricis.exe` contains these files. |
+| `tools/smoke-test.ps1` | Test of the setup program on a real Windows desktop. |
+| `docs/decisions.md` | Decision log (D-001 and later). |
+| `spec`, `bench`, `proto/router`, `week0` | Specification, experiments and the first measurements. The app does not use them. |
+
+Logs are in `%USERPROFILE%\.matricis\app`: `setup.log` (last install), `matricisd.log` (daemon),
+`app.log` (crash of the app). The log of the bot is `%USERPROFILE%\.matricis\intake\bot.log`.
 
 ## Use the router from an agent
 
@@ -58,11 +77,6 @@ The coordination hooks stay active. On 10 tasks the cost was 39 % lower and all 
 
 The daemon reports hook handlers that run longer than 10 s (`GET /v0/health`). The tray restarts the
 daemon when it sees one, at most once in 10 minutes, and adds one line to `watchdog.log`.
-
-## Stop rule
-
-If the baseline shows fewer than 1 confirmed overlap or wrong-location incident each week,
-do not build MVP-1. `python week0/w0.py analyze` computes this verdict.
 
 ## Specification
 
