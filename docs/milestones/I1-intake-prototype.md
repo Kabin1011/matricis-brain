@@ -39,8 +39,10 @@ Run 2 used the same screenshots, so it shows that the repairs work. It is not a 
 
 - The code step did not find that a part of the wanted function exists already. This occurred in both runs.
 - The extract step gave one phrase with two meanings as a fact. This occurred in both runs.
-- The code step named build output as a separate copy of the source. Use `--skip` for such folders.
-  The unit tests cover `--skip`. No live run used it.
+- The code step named build output as a separate copy of the source. The option `--skip` removes such folders.
+  A third live run with this option, on 23 December 2026, named no build output.
+- The third run read a small product name in a screenshot incorrectly. Send a screenshot as a file, not as a photo,
+  because Telegram makes photos smaller. Check names before you approve a draft.
 - The bot passed its tests against a local copy of the Bot API. It did not run against Telegram.
 
 ## Run
