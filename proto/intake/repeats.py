@@ -10,6 +10,7 @@ import difflib
 import json
 import re
 import unicodedata
+from dataclasses import dataclass, field
 
 import claude_cli
 import model
@@ -117,24 +118,39 @@ def compare_new(store: Store, drafts: list[dict], messages: list[dict], ask, mod
     try:
         return *find(tasks + new, [item["key"] for item in new], ask, model_name), []
     except claude_cli.ClaudeError as error:
-        return {}, [], [f"The new tasks were not compared with the open tasks: {error} Send /trung to try again."]
+        return {}, [], [f"The new tasks were not compared with the open tasks: {error} The bot tries again later."]
 
 
-def compare_open(store: Store, model_name: str, ask=claude_cli.ask) -> tuple[list[int], list[int]]:
-    """Compare all open tasks. Join the certain repeats. Return the joined tasks and the possible repeats."""
+@dataclass
+class Found:
+    """The result of a compare of all open tasks."""
+    joined: list[int] = field(default_factory=list)
+    possible: list[int] = field(default_factory=list)  # The owner decides with a button.
+    known: list[int] = field(default_factory=list)  # Possible repeats that a card showed before.
+    started: list[dict] = field(default_factory=list)  # Two tasks that both have a plan. The bot changes neither.
+
+
+def compare_open(store: Store, model_name: str, ask=claude_cli.ask) -> Found:
+    """Compare all open tasks with each other, and join the certain repeats."""
     tasks, rows = open_entries(store)
-    found, _ = find(tasks, [key for key, row in rows.items() if row["state"] == "draft"], ask, model_name)
-    joined, possible = [], []
-    for key, item in found.items():
-        row, first = rows[key], rows[item["same_as"]]["number"]
-        if first in row["draft"].get("not_same", []):
+    everything = [row["number"] for row in store.open_drafts()]
+    pairs, _ = find(tasks, list(rows), ask, model_name)
+    result = Found()
+    for key, item in pairs.items():
+        row, first = rows[key], rows[item["same_as"]]
+        if first["number"] in row["draft"].get("not_same", []) or row["number"] in first["draft"].get("not_same", []):
             continue  # The owner split these two before.
-        store.set_same(row["number"], same(first, item))
+        if row["state"] != "draft":
+            result.started.append(dict(item, first=first["id"]))
+            continue
+        known = row["draft"].get("same", {}).get("number") == first["number"]
+        store.set_same(row["number"], same(first["number"], item))
         if item["certain"] and store.join(row["number"]):
-            joined.append(row["number"])
+            result.joined.append(row["number"])
         else:
-            possible.append(row["number"])
-    return joined, possible
+            (result.known if known else result.possible).append(row["number"])
+    store.set_compared(everything)
+    return result
 
 
 def same(number: int, item: dict) -> dict:

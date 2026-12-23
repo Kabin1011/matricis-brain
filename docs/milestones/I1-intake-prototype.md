@@ -134,7 +134,10 @@ pictures. The hashes of the pictures and the titles were different.
 - A certain repeat is joined to the first task. The code step does not run for it. The bot sends one message with the
   reason, the new facts and a button to split it. The plan step gets the words of all joined requests.
 - A possible repeat stays a separate task. Its card names the other task and has a button to join them.
-- The command `/trung` compares all open tasks. The bot does not join two tasks again after the owner split them.
+- The bot also compares all open tasks with each other, when one of them was not compared yet. This includes the
+  tasks with a plan. It sends a message only for a result. After an error it tries again in 30 minutes.
+- Two tasks that both have a plan are never joined. The bot only tells the owner.
+- The command `/trung` starts this compare now. The bot does not join two tasks again after the owner split them.
 - A task with a plan always stays, and other tasks join it. Rejected and pushed tasks are not compared.
 - When the compare fails, the new drafts stay and the bot tells the owner.
 

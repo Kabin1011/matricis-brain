@@ -99,6 +99,16 @@ class Store:
             "WHERE draft.state='duplicate' AND json_extract(draft.body,'$.same.number')=? ORDER BY draft.id", (number,))
         return [self._draft(row) for row in rows]
 
+    def not_compared(self) -> bool:
+        """True if the bot did not compare an open task with the others yet."""
+        done = json.loads(self.get("compared", "[]"))
+        return any(row["number"] not in done for row in self.open_drafts())
+
+    def set_compared(self, numbers: list[int]) -> None:
+        done = json.loads(self.get("compared", "[]"))
+        still = {row["number"] for row in self.open_drafts()}
+        self.set("compared", json.dumps(sorted(still & {*done, *numbers})))
+
     def set_same(self, number: int, same: dict) -> None:
         with self.db:
             self.db.execute("UPDATE draft SET body=json_set(body,'$.same',json(?)) WHERE id=?",
@@ -181,6 +191,9 @@ class Store:
                 "SELECT batch,'draft',?,coalesce(?,quotes),id,? FROM draft WHERE id=?",
                 (json.dumps(body), json.dumps(quotes) if quotes else None, time.time(), number)).lastrowid
             self._move_repeats(number, new)
+            # A split must also hold for the new version.
+            self.db.execute("UPDATE draft SET body=json_insert(body,'$.not_same[#]',?) WHERE EXISTS("
+                            "SELECT 1 FROM json_each(draft.body,'$.not_same') WHERE value=?)", (new, number))
             return new
 
     # Plans. The states are waiting, running, built, pushed, rejected and replaced.

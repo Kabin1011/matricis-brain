@@ -13,7 +13,7 @@ TYPE = {"bug": "Lỗi", "change": "Thay đổi", "investigate": "Cần điều t
 HELP = ("Gửi hoặc chia sẻ tin nhắn, ảnh chụp chat vào đây. Tôi đọc sau khi bạn ngừng gửi một lúc, "
         "hoặc ngay khi bạn gõ /xong.\n/mau: hai mẫu để sếp điền (báo lỗi, đề xuất thay đổi).\n"
         "/cho: các task đang chờ duyệt.\n"
-        "/trung: tìm và gộp các task trùng nhau.\n"
+        "/trung: so lại ngay các task đang mở (tôi cũng tự so khi có task mới).\n"
         "Muốn sửa một task hoặc một plan: trả lời (reply) vào thẻ của nó.\n"
         "Tôi chỉ sửa code sau khi bạn bấm duyệt plan.")
 STEP = {
@@ -45,6 +45,8 @@ COMPARING = "Đang so các task đang mở với nhau. Thường mất dưới m
 NO_REPEATS = "Không thấy task nào trùng nhau."
 JOINED = "Đã gộp vì trùng yêu cầu:"
 JOIN_CLOSED = "Một trong hai task đã được xử lý trước đó, nên không gộp được."
+BOTH_STARTED = ("{key} và {first} có vẻ trùng nhau, nhưng cả hai đã có plan nên tôi không gộp.\nVì sao: {reason}\n"
+                "Nếu đúng là trùng, bấm Bỏ trên thẻ plan của một trong hai.")
 SPLIT = "Đã tách ra thành task riêng."
 
 

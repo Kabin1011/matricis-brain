@@ -180,6 +180,8 @@ def run(store: Store, config: Config, ask=claude_cli.ask) -> tuple[list[int], li
         store.set_same(number, repeats.same(first, item))
         if item["certain"]:
             store.join(number)
+    if not more:
+        store.set_compared(numbers)
     return numbers, warnings
 
 

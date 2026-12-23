@@ -545,6 +545,10 @@ class RepeatTests(Base):
         self.store.add_item(text, None)
         return pipeline.run(self.store, config, self.ask)
 
+    def compare(self):
+        found = repeats.compare_open(self.store, "sonnet", self.ask)
+        return found.joined, found.possible, len(found.started)
+
     def states(self):
         return [row["state"] for row in self.store.drafts()]
 
@@ -589,7 +593,24 @@ class RepeatTests(Base):
         self.read("z", chat)
         self.assertEqual(self.states(), ["draft", "duplicate", "draft"], "words alone do not join two tasks")
         self.ask.same = [match("T-0003", "T-0001", certain=False)]
-        self.assertEqual(repeats.compare_open(self.store, "sonnet", self.ask), ([3], []))
+        self.assertEqual(self.compare(), ([3], [], 0))
+
+    def test_two_tasks_with_a_plan_are_only_reported(self):
+        self.read("x", extraction())
+        for number in (1, 2):
+            self.store.decide(number, "approved")
+            self.store.add_plan(number, {})
+        self.ask.same = [match("T-0002", "T-0001")]
+        self.assertEqual(self.compare(), ([], [], 1))
+        self.assertEqual(self.states(), ["approved"] * 2)
+
+    def test_split_holds_for_a_new_version_and_in_both_directions(self):
+        self.read("x", extraction())
+        self.read(BUG_FORM, same=[match("N1", "T-0001")])
+        self.store.split(3)
+        number = self.store.replace(1, draft("New title"))
+        self.ask.same = [match(f"T-000{number}", "T-0003")]
+        self.assertEqual(self.compare(), ([], [], 0))
 
     def test_chain_goes_to_the_first_task(self):
         self.read("x", extraction())
@@ -600,7 +621,8 @@ class RepeatTests(Base):
         self.read("x", extraction())
         numbers, warnings = self.read(BUG_FORM, same=claude_cli.ClaudeError("limit"))
         self.assertEqual(self.states(), ["draft"] * 3)
-        self.assertIn("/trung", warnings[-1])
+        self.assertIn("limit", warnings[-1])
+        self.assertTrue(self.store.not_compared())
 
     def test_split_stays_split(self):
         self.read("x", extraction())
@@ -608,7 +630,7 @@ class RepeatTests(Base):
         self.assertEqual(self.store.split(3), 1)
         self.assertIsNone(self.store.split(3))
         self.ask.same = [match("T-0003", "T-0001")]
-        self.assertEqual(repeats.compare_open(self.store, "sonnet", self.ask), ([], []))
+        self.assertEqual(self.compare(), ([], [], 0))
         self.assertEqual(self.states(), ["draft"] * 3)
 
     def test_new_version_keeps_its_repeats(self):
@@ -623,7 +645,7 @@ class RepeatTests(Base):
         self.store.decide(1, "rejected")
         self.assertFalse(self.store.join(3))
         self.ask.same = []
-        repeats.compare_open(self.store, "sonnet", self.ask)
+        self.compare()
         self.assertEqual([item["key"] for item in self.ask.compared[-1]["requests"]], ["T-0002", "T-0003"])
 
     def test_task_with_a_plan_stays_and_an_older_draft_joins_it(self):
@@ -632,7 +654,7 @@ class RepeatTests(Base):
         self.store.decide(3, "approved")
         self.store.add_plan(3, {})
         self.ask.same = [match("T-0001", "T-0003")]
-        self.assertEqual(repeats.compare_open(self.store, "sonnet", self.ask), ([1], []))
+        self.assertEqual(self.compare(), ([1], [], 0))
         self.assertEqual(self.states(), ["duplicate", "draft", "approved"])
 
     def test_plan_and_task_file_get_the_words_of_the_repeat(self):
@@ -715,7 +737,7 @@ class BotBase(Base):
     def make_bot(self):
         return telegram.Bot(self.api, self.store, pipeline.Config(), OWNER, clock=lambda: self.now, say=self.log.append,
                             run=lambda store, config: pipeline.run(store, config, self.ask),
-                            revise=lambda *args: pipeline.revise(*args, self.ask))
+                            revise=lambda *args: pipeline.revise(*args, self.ask), ask=self.ask)
 
     def push(self, sender=OWNER, **content):
         self.state["updates"].append({"update_id": len(self.state["updates"]) + 1, "message": {
@@ -864,11 +886,6 @@ class BotTests(BotBase):
 
 
 class BotRepeatTests(BotBase):
-    def make_bot(self):
-        bot = super().make_bot()
-        bot._ask = self.ask
-        return bot
-
     def send(self, *updates):
         for text in updates:
             self.push(text=text)
@@ -907,6 +924,46 @@ class BotRepeatTests(BotBase):
         self.bot.step()
         self.assertEqual(self.store.draft(2)["state"], "duplicate")
         self.assertIn("split:2", self.last_keys())
+
+    def test_bot_compares_the_old_tasks_alone_and_one_time(self):
+        self.read_two_drafts()
+        self.store.set("compared", "[]")  # The tasks of an older version have no mark.
+        self.ask.same, self.ask.compared = [match("T-0002", "T-0001")], []
+        count = len(self.texts())
+        self.bot.step()
+        self.bot.step()
+        self.assertEqual(len(self.ask.compared), 1)
+        self.assertEqual(self.store.draft(2)["state"], "duplicate")
+        self.assertEqual(len(self.texts()), count + 1, "one message only")
+
+    def test_bot_is_silent_without_a_repeat_and_waits_after_an_error(self):
+        self.read_two_drafts()
+        self.store.set("compared", "[]")
+        self.ask.same, self.ask.compared = claude_cli.ClaudeError("limit"), []
+        count = len(self.texts())
+        self.bot.step()
+        self.bot.step()
+        self.assertEqual(len(self.ask.compared), 1)
+        self.ask.same = []
+        self.now += telegram.COMPARE_AGAIN_SECONDS
+        self.bot.step()
+        self.bot.step()
+        self.assertEqual(len(self.ask.compared), 2)
+        self.assertEqual(len(self.texts()), count)
+
+    def test_a_known_doubt_is_shown_again_only_on_the_command(self):
+        self.read_two_drafts()
+        self.ask.same = [match("T-0002", "T-0001", certain=False)]
+        counts = []
+        for command in (None, None, "/trung"):
+            self.store.set("compared", "[]")
+            if command:
+                self.push(text=command)
+            self.bot.step()
+            counts.append(len(self.texts()))
+        self.assertEqual(counts[0], counts[1])
+        self.assertGreater(counts[2], counts[1])
+        self.assertNotIn(cards.NO_REPEATS, self.texts())
 
     def test_command_without_repeats(self):
         self.read_two_drafts()

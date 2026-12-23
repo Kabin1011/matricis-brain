@@ -24,6 +24,7 @@ from store import Store
 
 QUIET_SECONDS = 45
 POLL_SECONDS = 25
+COMPARE_AGAIN_SECONDS = 1800  # After an error, for example a usage limit.
 
 
 class TelegramError(Exception):
@@ -94,6 +95,7 @@ class Bot:
         self._run, self._revise, self._clock, self._say = run, revise, clock, say
         self._form_url, self._ask = form_url, ask
         self._last_item = clock() if store.waiting() else None
+        self._next_compare = 0.0
 
     def _send(self, text: str, **extra) -> int:
         return self.api.call("sendMessage", chat_id=self.owner, text=text[:cards.LIMIT], **extra)["message_id"]
@@ -182,6 +184,8 @@ class Bot:
             self.store.set("offset", str(update["update_id"] + 1))
         if self._last_item and self._clock() - self._last_item >= QUIET_SECONDS:
             self.read_inbox()
+        if not self._last_item and self._clock() >= self._next_compare and self.store.not_compared():
+            self._find_repeats(asked=False)
 
     def _update(self, update: dict) -> None:
         if "callback_query" in update:
@@ -213,7 +217,7 @@ class Bot:
             if not waiting:
                 self._send(cards.NO_WAITING)
         elif text == "/trung":
-            self._find_repeats()
+            self._find_repeats(asked=True)
         elif "reply_to_message" in message and (row := self.store.by_card(message["reply_to_message"]["message_id"])):
             self._revise_draft(row, text)
         elif "reply_to_message" in message and (
@@ -256,18 +260,26 @@ class Bot:
         if warnings:
             self._send("\n".join([cards.CHECK, *[f"• {line}" for line in warnings]]))
 
-    def _find_repeats(self) -> None:
-        self._send(cards.COMPARING)
+    def _find_repeats(self, asked: bool) -> None:
+        """Compare all open tasks. When the owner did not ask, send a message only for a result."""
+        if asked:
+            self._send(cards.COMPARING)
         try:
             with self._working("", "compare"):
-                joined, possible = repeats.compare_open(self.store, self.config.model, self._ask)
+                found = repeats.compare_open(self.store, self.config.model, self._ask)
         except ClaudeError as error:
-            self._send(f"/trung: {error}")
+            self._next_compare = self._clock() + COMPARE_AGAIN_SECONDS
+            if asked:
+                self._send(f"/trung: {error}")
+            else:
+                self._say(f"The compare of the open tasks failed. {error}")
             return
-        self._show_joined(joined)
-        for number in possible:
+        self._show_joined(found.joined)
+        for number in found.possible + (found.known if asked else []):
             self._send_card(number)
-        if not joined and not possible:
+        for item in found.started:
+            self._send(cards.BOTH_STARTED.format(**item))
+        if asked and not (found.joined or found.possible or found.known or found.started):
             self._send(cards.NO_REPEATS)
 
     def _revise_draft(self, row: dict, note: str) -> None:
