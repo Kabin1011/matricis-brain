@@ -4,11 +4,13 @@ The chat text in these tests is invented. Never put a real chat in this reposito
 """
 import contextlib
 import datetime
+import html
 import io
 import json
 import os
 import queue
 import socket
+import re
 import sqlite3
 import subprocess
 import sys
@@ -769,6 +771,11 @@ class RepeatTests(Base):
         self.assertIn("bấm hai lần", pipeline.approve(self.store, 1).read_text(encoding="utf-8"))
 
 
+def shown(text):
+    """Return the length that Telegram counts: without the tags."""
+    return len(html.unescape(re.sub("<[^>]*>", "", text)))
+
+
 class CardTests(unittest.TestCase):
     def row(self, **extra):
         return {"number": 1, "id": "T-0001", "batch": 1, "state": "draft", "draft": draft(**extra), "quotes": ["a < b"]}
@@ -781,7 +788,7 @@ class CardTests(unittest.TestCase):
         long = ["word " * 200] * 9
         text = cards.card(self.row(what="w " * 3000, why="y " * 900, done_when=long, assumptions=long, findings=long,
                                    warnings=long, questions=[{"text": long[0], "blocking": True}] * 9))
-        self.assertLessEqual(len(text), cards.LIMIT)
+        self.assertLessEqual(shown(text), cards.LIMIT)
         self.assertEqual(text.count("<b>"), text.count("</b>"))
 
 

@@ -47,6 +47,11 @@ ERRAND_ORDERS = ("errand", "write", "refuse", "again", "totask", "tonotion")
 ASKED_FIRST = ("build:", "push:", "pr:", "write:")
 
 
+def _below(message: dict) -> dict:
+    """Show an answer as a reply to a message, also when the owner deleted this message."""
+    return {"reply_parameters": {"message_id": message.get("message_id", 0), "allow_sending_without_reply": True}}
+
+
 class Bot:
     def __init__(self, api: Api | None, store: Store, configs: list[pipeline.Config], owner: int, *,
                  clock=time.time, say=print, ask=None, form_url: str = "",
@@ -140,7 +145,7 @@ class Bot:
         row = self.store.errand(number)
         if row["kind"] == "research" and row["state"] == "done":
             self.api.send_file(self.owner, f"{row['id']}.md", errands.report(row).encode())
-        elif row["state"] == "waiting" and notion.long(row["calls"]):
+        elif row["kind"] == "notion" and row["state"] == "waiting" and cards.needs_file(row):
             self.api.send_file(self.owner, f"{row['id']}.txt", notion.full(row["calls"]).encode())
 
     def _post_plan_file(self, number: int) -> None:
@@ -295,6 +300,8 @@ class Bot:
                 if not error.permanent:
                     raise
                 self._say(f"Skipped one update. {error}")
+                if "message" in update:  # Only the download of a file gives this error.
+                    self._send(cards.NOT_LOADED, **_below(update["message"]))
             self.store.drop_news(update["update_id"])  # The message is in the inbox now.
 
     def _idle(self) -> None:
@@ -370,7 +377,7 @@ class Bot:
             text = f"{text}\n[{document['file_name']}]\n{words}".strip()
         unread = next((name for name in cards.CANNOT_READ if message.get(name)), "") if kind in ("", "text") else ""
         if unread:
-            self._send(cards.CANNOT_READ[unread], reply_to_message_id=message.get("message_id"))
+            self._send(cards.CANNOT_READ[unread], **_below(message))
         if text or kind == "picture":
             self.store.add_item(text, self._picture(message), update_id)
             if not self.desk.many():
@@ -617,6 +624,9 @@ class Bot:
 
     def _errand_from(self, items: list[int], kind: str) -> str:
         """Start an errand from messages of the inbox."""
+        if kind == "notion" and (note := errands.remember(self.store, items)) is not None:
+            self._send(cards.REMEMBERED.format(note=note) if note else cards.FORGOTTEN)
+            return "remembered"
         return self._start("errand", errands.add(self.store, kind, items))
 
     def _to_notion(self, action: str, number: int) -> str:

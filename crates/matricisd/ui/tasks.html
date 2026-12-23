@@ -416,6 +416,7 @@ board.addEventListener("keydown", event => {
 const RESULTS = {
   closed: "The bot did nothing, because this task or plan changed before.", missing: "A field is empty. Write \"name of the field: text\" in the box.",
   answer_first: "Answer the question that stops the plan first.", join_closed: "One of the two tasks is closed, so the bot did not join them.",
+  remembered: "The bot uses this note for each change in Notion.",
   no_repo: "The bot has no repository with this name.",
   commands: "Allow the commands of this repository first. Then approve the plan again.",
   no_commands: "The bot found no check command in this repository, so it cannot build. Add the repository with its check commands to bot.json.",
@@ -556,7 +557,7 @@ if (app) {
 const HELP = {
   "": "Paste the chat text or a filled form. Claude reads it and makes the tasks. Send pictures in Telegram.",
   research: "Write the question. The bot searches the web, and checks each source of its answer. Do not write names of persons or private projects.",
-  notion: "Say what to change in Notion. The bot prepares the changes, and writes them after your approval.",
+  notion: "Say what to change in Notion. The bot prepares the changes, and writes them after your approval. To set your usual database one time, write \"remember: my tasks are in ...\".",
 };
 const requestKind = () => dialog.querySelector('[name="kind"]:checked').value;
 function drawKind() {

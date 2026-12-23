@@ -30,7 +30,7 @@ STEPS = {
     "report": ("opus", "codex"),
     # Errands. Codex cannot do them: its calls have no network and no connector.
     "web": ("sonnet", "opus"),
-    "notion": ("sonnet", "haiku"),
+    "notion": ("haiku", "sonnet"),
     "write": ("haiku", "sonnet"),
 }
 UNKNOWN_SECONDS = 3600  # Wait for a limit that has no time.

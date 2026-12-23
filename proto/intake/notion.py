@@ -34,7 +34,7 @@ wait-session""".split()
 SETTINGS = {"allowedMcpServers": [{"serverUrl": "https://mcp.notion.com/*"}]}
 # A change of these kinds can remove text that the owner does not see on the card.
 SAFE_COMMANDS = ("update_properties", "update_content", "insert_content")
-SHOWN = 500  # Characters of one text on the card.
+SHOWN, MOST_LINES = 500, 20  # Characters of one text on the card, and texts of one change.
 _ID = re.compile(r"[0-9a-f]{32}")
 _LINK = re.compile(r"https://(?:www\.|app\.)?notion\.(?:so|com)/[^\s\"'<>)\\\]]+")
 
@@ -120,7 +120,8 @@ def full(calls: list[dict]) -> str:
 
 def long(calls: list[dict]) -> bool:
     """True when the card has no room for all text of the changes."""
-    return len(full(calls)) > 2500 or any(len(line) > SHOWN for call in calls for line in show(call)[1])
+    details = [show(call)[1] for call in calls]
+    return any(len(lines) > MOST_LINES or max(map(len, lines), default=0) > SHOWN for lines in details)
 
 
 def link(text: str) -> str:

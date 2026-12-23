@@ -5,8 +5,9 @@ The task text stays in English. The owner approves the exact words that the agen
 from __future__ import annotations
 
 import hashlib
+import re
 import urllib.parse
-from html import escape
+from html import escape, unescape
 
 import notion
 
@@ -32,8 +33,11 @@ ERRAND_COMMANDS = {"/tim": "research", "/notion": "notion"}
 ERRANDS_OF_INBOX = {"web": "research", "notion": "notion"}
 ERRAND_HELP = {
     "research": "Gõ câu hỏi ngay sau lệnh. Ví dụ: /tim nên dùng Stripe hay Paddle cho SaaS ở Úc?",
-    "notion": "Gõ việc cần đổi ngay sau lệnh. Ví dụ: /notion chuyển task đăng nhập sang Done",
+    "notion": ("Gõ việc cần đổi ngay sau lệnh. Ví dụ: /notion chuyển task đăng nhập sang Done\n\n"
+               "Để tôi khỏi hỏi lại, ghi chú một lần. Ví dụ: /notion nhớ: task của tôi ở database Sprint, người làm là An"),
 }
+REMEMBERED = "Đã nhớ cho mọi lần cập nhật Notion sau này:\n{note}\n\nGõ /notion nhớ: để xoá."
+FORGOTTEN = "Đã xoá ghi chú về Notion."
 CANNOT_READ = {
     "voice": "Tôi chưa nghe được tin thoại. Bạn dùng nút micro của bàn phím để đọc thành chữ nhé.",
     "audio": "Tôi chưa nghe được file âm thanh. Bạn gửi nội dung bằng chữ nhé.",
@@ -45,6 +49,7 @@ CANNOT_READ = {
     "location": "Tôi không đọc vị trí. Bạn gửi địa chỉ bằng chữ nhé.",
     "contact": "Tôi không đọc danh bạ. Bạn gửi nội dung bằng chữ nhé.",
 }
+NOT_LOADED = "Tôi không tải được file này từ Telegram (giới hạn là 20 MB). Bạn gửi lại bản nhỏ hơn, hoặc gửi bằng chữ nhé."
 PICK = "{n} tin này là việc gì? Tôi làm ngay sau khi bạn chọn."
 CLEARED = "Đã bỏ {n} tin, không tạo task."
 INTERRUPTED = "Lần làm trước bị ngắt giữa chừng. Chưa có gì thay đổi."
@@ -301,11 +306,16 @@ PLAN_STATE = {"running": "ĐANG LÀM", "built": "ĐÃ LÀM XONG, CHỜ BẠN XEM
               "rejected": "ĐÃ BỎ", "replaced": "ĐÃ THAY BẰNG PLAN MỚI"}
 
 
+def _shown(text: str) -> int:
+    """Return the length after Telegram read the HTML. An address of a link does not count."""
+    return len(unescape(re.sub(r"</?\w[^<>]*>", "", text)))
+
+
 def _fit(make) -> str:
     """Return the longest version of a text that fits in one message."""
-    for scale in (1, 0.7, 0.5, 0.3, 0.15):
+    for scale in (1, 0.7, 0.5, 0.3, 0.15, 0.05):
         text = make(scale)
-        if len(text) <= LIMIT:
+        if _shown(text) <= LIMIT:
             break
     return text
 
@@ -378,14 +388,21 @@ CALL_STATE = {"open": "", "done": "Đã ghi", "failed": "KHÔNG ghi được", "
 
 def errand_card(row: dict) -> str:
     """Return the HTML of the card of an errand."""
-    def make(scale: float) -> str:
-        state = f"[{ERRAND_STATE[row['state']]}] " if row["state"] in ERRAND_STATE else ""
-        lines = [f"<b>{state}{row['id']} · {ERRAND_KIND[row['kind']]}</b>", f"<b>{escape(_cut(row['title'], 120))}</b>"]
-        if row.get("error"):
-            lines += ["", f"Lỗi: {escape(_cut(row['error'], 400))}"]
-        lines += _research(row, scale) if "findings" in row else _notion(row, scale) if "calls" in row else []
-        return "\n".join(lines)
-    return _fit(make)
+    return _fit(lambda scale: _errand(row, scale))
+
+
+def _errand(row: dict, scale: float) -> str:
+    state = f"[{ERRAND_STATE[row['state']]}] " if row["state"] in ERRAND_STATE else ""
+    lines = [f"<b>{state}{row['id']} · {ERRAND_KIND[row['kind']]}</b>", f"<b>{escape(_cut(row['title'], 120))}</b>"]
+    if row.get("error"):
+        lines += ["", f"Lỗi: {escape(_cut(row['error'], 400))}"]
+    lines += _research(row, scale) if "findings" in row else _notion(row, scale) if "calls" in row else []
+    return "\n".join(lines)
+
+
+def needs_file(row: dict) -> bool:
+    """True when the card does not show all text of the changes that the owner must approve."""
+    return row["state"] == "waiting" and (notion.long(row["calls"]) or _shown(_errand(row, 1)) > LIMIT)
 
 
 def _research(row: dict, scale: float) -> list[str]:
@@ -413,14 +430,14 @@ def _notion(row: dict, scale: float) -> list[str]:
     lines = []
     for call in row["calls"]:
         what, details = notion.show(call)
-        page = escape(_cut(call["page"] or "Xem trang", 80))
-        page = f"<a href=\"{escape(call['url'])}\">{page}</a>" if call["url"] else escape(_cut(call["page"], 80))
+        page = escape(_cut(call["page"] or "Xem trang", max(20, int(80 * scale))))
+        page = f"<a href=\"{escape(call['url'])}\">{page}</a>" if call["url"] else page if call["page"] else ""
         done = f"[{CALL_STATE[call['state']]}] " if CALL_STATE[call["state"]] else ""
         lines += ["", f"<b>{call['number'] + 1}. {done}{escape(what)}</b>", *([page] if page else [])]
         lines += [f"Hiện tại: {escape(_cut(call['now'], int(200 * scale)))}"] if call["now"] else []
-        lines += [escape(_cut(line, int(notion.SHOWN * scale))) for line in details]
+        lines += [escape(_cut(line, int(notion.SHOWN * scale))) for line in details[:int(notion.MOST_LINES * scale) + 1]]
         lines += [f"Lỗi: {escape(_cut(call['result'], 200))}"] if call.get("result") else []
-    if row["state"] == "waiting" and notion.long(row["calls"]):
+    if row["state"] == "waiting" and (scale < 1 or notion.long(row["calls"])):
         lines += ["", "<b>Nội dung dài hơn thẻ này. Đọc file đi kèm trước khi duyệt.</b>"]
     if row.get("question"):
         lines += ["", f"<b>Cần bạn trả lời (reply vào thẻ này)</b>\n{escape(_cut(row['question'], 600))}"]

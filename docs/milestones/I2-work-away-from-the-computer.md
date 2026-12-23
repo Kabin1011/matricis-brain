@@ -65,7 +65,7 @@ The bot uses the Notion connector of the owner's Claude account. It has no token
 
 ## Tests
 
-- 176 tests of the bot pass, 44 of them new. They use fake models and a local copy of the Bot API over real HTTP.
+- 179 tests of the bot pass, 47 of them new. They use fake models and a local copy of the Bot API over real HTTP.
 - A test in a browser used the real daemon, the real bot without Telegram, and prepared answers of the models:
   research from the inbox, a new request for Notion, the approval, an error and a rejection.
 - A live test on the owner's laptop used the real Claude Code and the real Notion connector. No page changed.
@@ -76,8 +76,21 @@ The bot uses the Notion connector of the owner's Claude account. It has no token
 | Make a new page | 8 s | 0.14 USD | 1 correct change |
 | Close one task in a database | 23 s | 0.25 USD | 1 correct change, with the exact name of the option |
 | Change a page that does not exist | 7 s | 0.14 USD | No change, and a question |
+| A second question for research | 36 s | 0.06 USD | 8 of 8 quotes are on the pages |
 | The hook with one approved call | - | 0.002 USD | The first call ran, the second was refused |
 | The hook with a broken list, and without a list | - | 0.002 USD | All calls refused |
+
+A second run gave eight requests for Notion to Haiku and to Sonnet. A separate session read the database and judged the results.
+
+| | Haiku | Sonnet |
+|---|---|---|
+| Correct proposals | 4 of 4 | 4 of 4 |
+| Correct questions in place of a guess | 4 of 4, one of them weak | 4 of 4 |
+| Mean cost at API prices | 0.007 USD | 0.070 USD |
+| Mean time | 13.5 s | 13.1 s |
+
+Haiku now does this step first. Most questions asked for the database, so the owner can keep a note one time:
+`/notion nhớ: my tasks are in the database X`. Each request ran one time, so this comparison is a hint and not a proof.
 
 ## Limits
 

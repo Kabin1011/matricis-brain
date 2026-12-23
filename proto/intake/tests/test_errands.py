@@ -10,7 +10,7 @@ from pathlib import Path
 from unittest import mock
 
 import test_intake as base
-from test_intake import BUG_FORM, OWNER, PASSES, PNG, draft, edit, extraction, git, grounding, plan, research
+from test_intake import BUG_FORM, OWNER, PASSES, PNG, draft, edit, extraction, git, grounding, plan, research, shown
 
 import agents
 import cards
@@ -176,6 +176,13 @@ class DeskTests(ErrandBase):
         self.bot.step()
         self.assertEqual(self.store.waiting()[0]["text"], "[Log.TXT]\nLỗi 500 ở /login")
 
+    def test_file_that_telegram_does_not_give(self):
+        self.state["fail"] = {"getFile": 400}
+        self.push(photo=[{"file_id": "large"}], message_id=9)
+        self.bot.step()
+        self.assertEqual(self.texts()[-1], cards.NOT_LOADED)
+        self.assertEqual(self.store.news(), [])
+
     def test_steps_use_one_silent_message(self):
         self.send(BUG_FORM)
         self.step("inbox:web")
@@ -205,7 +212,7 @@ class DeskTests(ErrandBase):
 
     def test_long_texts_stay_under_the_limits_of_telegram(self):
         self.assertLessEqual(len(cards.later({"id": "T-0001", "step": "x" * 300})), 200)
-        self.assertLessEqual(len(cards.to_copy(cards.ASK_BOSS, "<" * 5000)), cards.LIMIT)
+        self.assertLessEqual(shown(cards.to_copy(cards.ASK_BOSS, "<" * 5000)), cards.LIMIT)
         for line in cards.picker(["r" * 30] * 9, [("toplan:123456", "T-0001: " + "x" * 200)])["inline_keyboard"]:
             for key in line:
                 self.assertLessEqual(len(key["callback_data"].encode()), 64)
@@ -452,11 +459,32 @@ class NotionTests(ErrandBase):
         self.assertEqual((self.store.errand(1)["state"], self.store.errand(2)["state"]), ("replaced", "waiting"))
         self.assertIn("Trang nào: A hay B?", self.ask.calls[-1]["text"])
 
+    def test_note_of_the_owner_goes_to_each_later_request(self):
+        self.send("/notion Nhớ: task của tôi ở database Sprint Work")
+        self.assertIn("Sprint Work", self.texts()[-1])
+        self.assertIsNone(self.store.errand(1))
+        self.do(change())
+        self.assertEqual(json.loads(self.ask.calls[0]["text"])["note_of_the_owner_about_the_workspace"], "task của tôi ở database Sprint Work")
+        self.bot.order(json.dumps({"id": "k", "do": "add", "note": "nhớ:", "kind": "notion"}))
+        self.assertEqual(json.loads(self.store.get("replies"))[-1]["result"], "remembered")
+        self.assertEqual(self.store.get("notion_note"), "")
+
     def test_long_change_comes_as_a_file(self):
         with mock.patch.object(telegram.Api, "send_file") as send:
             self.do(change(command="insert_content", content="x" * 900, properties=None))
         self.assertIn("x" * 900, send.call_args[0][2].decode())
         self.assertIn("Đọc file đi kèm", self.texts()[-1])
+
+    def test_card_with_much_text_is_sent_and_names_the_file(self):
+        many = {"pages": [{"properties": {f"Name {number}": "<&>" * 60 for number in range(12)}, "content": "y" * 900}] * 5}
+        calls = [{"tool": notion.PREFIX + "create-pages", "input": many, "number": number, "state": "open", "page": "p" * 80,
+                  "url": PAGE_LINK, "now": "n" * 300} for number in range(errands.MOST_CHANGES)]
+        for count in (1, len(calls)):
+            row = {"id": "N-0001", "number": 1, "kind": "notion", "state": "waiting", "title": "t" * 200, "calls": calls[:count],
+                   "question": "q" * 900, "warnings": ["w" * 300] * 5}
+            self.assertLessEqual(shown(cards.errand_card(row)), cards.LIMIT)
+            self.assertIn("Đọc file đi kèm", cards.errand_card(row))
+            self.assertTrue(cards.needs_file(row))
 
     def test_stop_while_writing(self):
         self.do(change())

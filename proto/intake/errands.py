@@ -28,6 +28,9 @@ KINDS = ("research", "notion")
 MOST_CHANGES = 10  # More changes do not fit on one card, so the owner cannot approve them with open eyes.
 
 
+_NOTE = re.compile(r"\s*(?:nhớ|remember)\s*:(.*)", re.I | re.S)
+
+
 def _list(**fields) -> dict:
     return {"type": "array", "items": model._object(fields)}
 
@@ -78,11 +81,12 @@ refused call to the owner. This is the correct result. The owner approves the ex
 - Make the smallest change that does what the request says. To change a status, a date or a person, use the command
   "update_properties". Never replace the content of a full page. Do not add things that the request does not ask for.
 - Before you make a new entry, search for an entry about the same thing. Prefer the change of the present entry.
+- "note_of_the_owner_about_the_workspace" names the usual database and the usual values. Use it when the request does not.
 - When no page fits, when more than one page fits, or when a value is not known, make no call for it. Write one question in
-  Vietnamese in "question", with the names of the pages that can fit. Else "question" is an empty string.
+  Vietnamese in "question", with the names of the pages that can fit, 5 or fewer. Else "question" is an empty string.
 - "changes": one entry for each call, in the same order. "page" is the title of the page, or of the database for a new
   entry. "url" is its address. "now" is only the present value of the property that changes, for
-  example "Status: In progress". Do not add other facts there. Use an empty string for a new entry.
+  example "Status: In progress". Do not add other facts there. Use an empty string for a new entry and for a comment.
 - "title": what the changes do, in Vietnamese, 80 characters or fewer."""
 WRITE_PROMPT = """Do the calls of Notion in the input. The owner approved them. Call each tool one time for each entry, in order,
 with the input of the entry. A long text can end with "...": the program puts in the full approved input. Do not try a
@@ -102,6 +106,17 @@ def add(store: Store, kind: str, items: list[int]) -> int:
     number = store.add_errand(kind, {"request": text, "title": _short(text) or "Ảnh", "pictures": pictures})
     store.close_items([row["id"] for row in rows])
     return number
+
+
+def remember(store: Store, items: list[int]) -> str | None:
+    """Keep a note about the workspace: a request that starts with "nhớ:". Return the note, or None for all other requests."""
+    text = "\n".join(row["text"] for row in store.waiting() if row["id"] in items)
+    found = _NOTE.match(unicodedata.normalize("NFC", text))
+    if found is None:
+        return None
+    store.set("notion_note", found[1].strip())
+    store.close_items(items)
+    return found[1].strip()
 
 
 def _short(text: str) -> str:
@@ -177,8 +192,10 @@ def check_sources(findings: list[dict], trace: list[dict]) -> None:
             item["url"], item["source"] = "", "unknown"
 
 
-def _input(row: dict) -> str:
+def _input(row: dict, note: str = "") -> str:
     text = {"request": row["request"]}
+    if note:
+        text["note_of_the_owner_about_the_workspace"] = note
     if row.get("before"):
         text["before"] = row["before"]
         text["task"] = "Do what the last note of the owner says. The earlier results are in \"before\"."
@@ -196,7 +213,7 @@ def prepare(store: Store, row: dict, ask) -> None:
         store.move_errand(row["number"], "running", "done", **result, stats=[dict(stats, step="web")], day=_today())
         _keep(store, row["number"])
         return
-    result, stats = ask(NOTION_PROMPT.replace("{today}", _today()), _input(row), pictures, NOTION_SCHEMA,
+    result, stats = ask(NOTION_PROMPT.replace("{today}", _today()), _input(row, store.get("notion_note")), pictures, NOTION_SCHEMA,
                         step="notion", reach=notion.READER, timeout=600)
     stats = dict(stats)
     # The marks of an older proposal must not close a call of this one.
