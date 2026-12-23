@@ -377,6 +377,6 @@ def plan_markdown(row: dict) -> str:
         "## Questions", *bullets([f"{'(blocking) ' if item['blocking'] else ''}{item['text']}"
                                   for item in plan["questions"]]), "",
         "## Review of the first version", *bullets([f"{item['effect'].replace('_', ' ')}: {item['problem']} "
-                                                   f"Evidence: {item['evidence']}" for item in row["review"]]), "",
+                                                   f"Evidence: {item['evidence']}" for item in row.get("review", [])]), "",
         "## Warnings of the program", *bullets(row["warnings"]), "",
     ])

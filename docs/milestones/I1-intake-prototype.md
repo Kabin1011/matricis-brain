@@ -69,11 +69,18 @@ The owner asked for this sequence on 23 December 2026, with one condition: the b
 Limits: a check runs code that the model wrote, with the rights of the owner's account. The bot does one job at a time.
 The steps for simulated user behaviour and for a drift report after the merge do not exist yet.
 
-Live test, 23 December 2026: a filled bug form about a private repository. The research and the plan needed 77 seconds
-and 0.24 USD at API prices. The main cause was correct. Four faults were in the plan: a missing generated file, a folder
-in place of a file name, an invented quote, and a rule conflict without a blocking question. The program now finds the
-second and the third fault. The instructions of the model now cover the first and the fourth.
-The build step has no live test with a real model yet.
+Live tests on 23 December 2026 used one filled bug form about a private repository. The model was Sonnet.
+A separate session compared each plan with the code. It did not run the product.
+
+| Run | Change before the run | Time | Cost at API prices | Main cause | Judgement of the plan |
+|---|---|---|---|---|---|
+| 1 | None | 77 s | 0.24 USD | Correct | A generated file is missing, a quote is invented, and a rule conflict does not block. |
+| 2 | Checks of quotes and paths, better instructions | 70 s | 0.28 USD | Correct | The repair breaks a button on the same screen. |
+| 3 | The review step | 149 s | 0.58 USD | Correct | The plan repairs the fault. One effect on another client is not named. |
+
+The review step also got the plan of run 2 alone. It found the broken button. It also reported one false problem.
+All runs used the same form, so they show that the repairs work. They are not independent tests.
+The second version of a plan gets no second review. The build step has no live test with a real model yet.
 
 ## Live test of the chat steps
 

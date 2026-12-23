@@ -130,7 +130,7 @@ def plan_card(row: dict) -> str:
             ("Kết quả phải đạt", [f"{item['id']}: {item['text']}" for item in plan["requirements"]], 8, 200),
             ("Các bước", [step["title"] for step in plan["steps"]], 10, 140),
             ("Test", [f"{item['requirement']}: {item['check']}" for item in plan["tests"]], 6, 140),
-            ("Phản biện bản đầu, plan này đã sửa theo", [item["problem"] for item in row["review"]
+            ("Phản biện bản đầu, plan này đã sửa theo", [item["problem"] for item in row.get("review", [])
                                                          if item["effect"] != "minor"], 4, 220),
             ("Không đụng tới", plan["not_in_scope"], 4, 120), ("Rủi ro", plan["risks"], 3, 160),
             ("Cảnh báo", row["warnings"], 4, 140),
