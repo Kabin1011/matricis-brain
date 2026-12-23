@@ -18,6 +18,8 @@ The command "build" is your approval of the plan. It changes code in the folder 
 
 The command "service" is the bot for the Matricis app. It asks no question. It reads its options from the file
 bot.json in the data folder (see bot.example.json), and it writes its state to the store for the app.
+The app writes the orders of the owner to the standard input of this command, one JSON object in each line.
+The orders also work without Telegram.
 The command "connect" does the first start only: it asks for the token and pairs the phone.
 
 The command "form" writes the web page with the two forms for the requester.
@@ -30,6 +32,8 @@ from __future__ import annotations
 import argparse
 import getpass
 import json
+import os
+import queue
 import secrets
 import sqlite3
 import sys
@@ -102,7 +106,10 @@ def connect(folder: Path, read_token=getpass.getpass, make_api=telegram.Api) -> 
     code = f"{secrets.randbelow(10**6):06d}"
     print(f"Open https://t.me/{name} on your phone, press Start, and send this code: {code}", flush=True)
     owner = telegram.pair(api, code)["id"]
-    path.write_text(json.dumps({"token": token, "owner": owner}), encoding="utf-8")
+    # A bot that runs without Telegram waits for this file, so it must be complete when it appears.
+    new = path.with_suffix(".new")
+    new.write_text(json.dumps({"token": token, "owner": owner}), encoding="utf-8")
+    new.replace(path)
     api.call("sendMessage", chat_id=owner, text=cards.HELP)
     print("Paired. The bot answers this account only.")
     return api, owner
@@ -147,12 +154,30 @@ def _beat(folder: Path) -> None:
             pass  # The store is busy. The next beat is soon.
 
 
-def service(store: Store, folder: Path) -> int:
+def app_orders() -> queue.Queue:
+    """Read the orders of the app from the standard input, in a thread.
+
+    This pipe comes from the app process only. A different program on this computer cannot write to it.
+    """
+    events = queue.Queue()
+    lines = os.fdopen(os.dup(0), "rb", buffering=0)
+    # The programs that the bot starts must not read the orders. On Windows, they would also wait for this pipe.
+    nothing = os.open(os.devnull, os.O_RDONLY)
+    os.dup2(nothing, 0)
+    os.close(nothing)
+
+    def read() -> None:
+        for line in iter(lines.readline, b""):
+            events.put(("order", line.decode("utf-8", errors="replace")))
+
+    threading.Thread(target=read, daemon=True).start()
+    return events
+
+
+def service(store: Store, folder: Path, events: queue.Queue | None = None) -> int:
     """Run the bot without a window. Return NOT_READY when the owner must do something first."""
     try:
         config, form_url = read_settings(folder / "bot.json")
-        if not (folder / "telegram.json").is_file():
-            raise SettingsError("The bot has no Telegram token. In the menu of the Matricis icon, select Connect Telegram.")
     except SettingsError as error:
         store.set("error", str(error))
         print(f"ERROR: {error}", file=sys.stderr)
@@ -160,9 +185,15 @@ def service(store: Store, folder: Path) -> int:
     store.set("error", "")
     store.set("alive", str(time.time()))
     threading.Thread(target=_beat, args=(folder,), daemon=True).start()
-    api, owner = connect(folder)
+    paired = (folder / "telegram.json").is_file
     try:
-        telegram.Bot(api, store, config, owner, form_url=form_url).forever()
+        if not paired():
+            # The app can give orders already. The bot uses Telegram as soon as the owner connects it.
+            store.set("telegram", "off")
+            telegram.Bot(None, store, config, 0, form_url=form_url).forever(events, until=paired)
+        store.set("telegram", "on")
+        api, owner = connect(folder)
+        telegram.Bot(api, store, config, owner, form_url=form_url).forever(events)
     except Exception as error:
         # The text of an unknown error can hold task text. The app shows the type only.
         store.set("error", f"The bot stopped: {type(error).__name__}. The file bot.log has the details.")
@@ -199,7 +230,7 @@ def main(argv: list[str] | None = None) -> int:
                 store.add_item("", path.read_bytes())
             show_batch(store, *pipeline.run(store, config))
         elif args.command == "service":
-            return service(store, args.data)
+            return service(store, args.data, app_orders())
         elif args.command == "connect":
             try:
                 connect(args.data)

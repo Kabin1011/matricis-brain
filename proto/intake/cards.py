@@ -48,6 +48,7 @@ JOIN_CLOSED = "Một trong hai task đã được xử lý trước đó, nên k
 BOTH_STARTED = ("{key} và {first} có vẻ trùng nhau, nhưng cả hai đã có plan nên tôi không gộp.\nVì sao: {reason}\n"
                 "Nếu đúng là trùng, bấm Bỏ trên thẻ plan của một trong hai.")
 SPLIT = "Đã tách ra thành task riêng."
+REFUSED = {"closed": CLOSED, "missing": MISSING, "answer_first": ANSWER_FIRST, "join_closed": JOIN_CLOSED}
 
 
 def _cut(text: str, size: int) -> str:

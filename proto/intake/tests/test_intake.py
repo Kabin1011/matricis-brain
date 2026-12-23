@@ -5,6 +5,7 @@ The chat text in these tests is invented. Never put a real chat in this reposito
 import contextlib
 import io
 import json
+import queue
 import subprocess
 import sys
 import tempfile
@@ -822,19 +823,39 @@ class BotTests(BotBase):
         self.assertEqual(self.store.get("offset"), "4")
 
     def test_app_sees_a_connection_error_until_the_next_good_step(self):
-        steps = iter([telegram.TelegramError("Telegram request failed: 409."), None, KeyboardInterrupt])
+        results = iter([telegram.TelegramError("Telegram request failed: 409."), [], []])
         seen = []
 
-        def step():
-            seen.append(self.store.get("error"))
-            result = next(steps)
-            if result:
-                raise result
+        def updates(offset, wait):
+            return_value = next(results, None)
+            if return_value is None:
+                threading.Event().wait()  # Telegram has no news.
+            if isinstance(return_value, Exception):
+                raise return_value
+            return return_value
 
-        with mock.patch.object(self.bot, "step", step), mock.patch.object(telegram.time, "sleep"):
-            with self.assertRaises(KeyboardInterrupt):
-                self.bot.forever()
+        def until():
+            seen.append(self.store.get("error"))
+            return seen[-1] == "" and len(seen) > 2
+
+        with mock.patch.object(self.bot, "_updates", updates), mock.patch.object(telegram.time, "sleep"):
+            self.bot.forever(until=until)
         self.assertEqual(seen, ["", "Telegram request failed: 409.", ""])
+
+    def test_messages_wait_in_their_order_for_the_connection(self):
+        self.read_two_drafts()
+        before = len(self.state["sent"])
+        self.state["fail"] = {"sendMessage": 502, "editMessageText": 502}
+        self.assertEqual(self.bot._act("reject", 1), "")
+        self.bot._send("a")
+        self.bot._send("b")
+        self.bot._act("reject", 1)
+        self.assertEqual(len(self.state["sent"]), before)
+        self.bot = self.make_bot()  # The messages also stay after a restart.
+        self.state["fail"] = {}
+        self.bot.step()
+        self.assertEqual([body.get("text", "")[:9] for _, body in self.state["sent"][before:]], ["a", "b", "<b>[ĐÃ BỎ"])
+        self.assertEqual(self.store.get("outbox"), "[]")
 
     def test_error_does_not_show_the_token(self):
         self.state["fail"] = {"getUpdates": 401}
@@ -1060,6 +1081,72 @@ class BotPlanTests(BotBase):
         self.assertEqual(self.store.draft(1)["state"], "draft")
 
 
+class AppOrderTests(BotPlanTests):
+    """The window of the app gives the same orders as Telegram, also without a connection."""
+
+    test_form_to_plan_to_build = test_button_does_not_start_two_times_after_a_crash = None
+    test_store_shows_the_current_step_to_the_app = test_error_in_the_plan_step_keeps_the_task = None
+
+    def order(self, do, number=0, task="T-0001", *results, **more):
+        self.ask.results = list(results)
+        self.bot.order(json.dumps({"id": "k", "do": do, "number": number, "task": task, **more}))
+        reply = json.loads(self.store.get("replies"))[-1]
+        return reply["result"], reply["number"]
+
+    def test_all_steps_without_telegram(self):
+        self.bot.api = None
+        self.assertEqual(self.order("add", note=BUG_FORM), ("done", 1))
+        self.assertEqual(self.order("correct", 1, note="Chỉ sửa web"), ("done", 2))
+        self.assertEqual(self.order("plan", 1), ("closed", 0))
+        self.assertEqual(self.order("plan", 2, "T-0002", research(), plan(blocking=True))[0], "done")
+        self.assertEqual(self.order("build", 1, "T-0002")[0], "answer_first")
+        self.assertEqual(self.order("answer", 1, "T-0002", plan(), note="UTC+7")[0], "done")
+        self.assertFalse(any(call["write"] for call in self.ask.calls))
+        self.assertEqual(self.order("build", 2, "T-0002", edit())[0], "done")
+        self.assertEqual(self.store.plan(2)["state"], "built")
+        self.assertEqual(self.order("push", 2, "T-0002")[0], "error", "the repository has no remote")
+        git(self.root, "init", "-q", "--bare", "remote")
+        git(self.config.repo, "remote", "add", "origin", str(self.root / "remote"))
+        self.assertEqual(self.order("push", 2, "T-0002")[0], "done")
+        self.assertEqual(self.store.plan(2)["state"], "pushed")
+
+    def test_order_changes_the_card_on_the_phone(self):
+        self.ask.results = []
+        self.send_form()
+        self.assertEqual(self.order("reject", 1)[0], "done")
+        self.assertIn("ĐÃ BỎ", self.texts("editMessageText")[-1])
+        self.assertEqual(self.order("plan", 1)[0], "closed")
+
+    def test_build_ends_when_the_connection_breaks(self):
+        self.ask.results = []
+        self.send_form()
+        self.press_and_step("plan:1", research(), plan())
+        self.state["fail"] = {"sendMessage": 502, "editMessageText": 502}
+        self.assertEqual(self.order("build", 1, "T-0001", edit())[0], "done")
+        self.assertEqual(self.store.plan(1)["state"], "built")
+        self.state["fail"] = {}
+        self.bot.step()
+        self.assertIn("đã làm xong", "".join(self.texts()))
+
+    def test_plan_of_a_different_task_does_not_start(self):
+        self.ask.results = []
+        self.send_form()
+        self.press_and_step("plan:1", research(), plan())
+        self.assertEqual(self.order("build", 1, "T-0007")[0], "closed")
+        self.assertEqual(self.order("forever", 1)[0], "closed")
+        self.assertEqual(self.store.plan(1)["state"], "waiting")
+
+    def test_error_and_a_line_that_is_not_an_order(self):
+        self.ask.results = []
+        self.send_form()
+        self.assertEqual(self.order("plan", 1, "T-0001", claude_cli.ClaudeError("limit"))[0], "error")
+        self.assertEqual(json.loads(self.store.get("replies"))[-1]["detail"], "limit")
+        for line in ("x", "[]", '{"id": 1}', '{"id": 1, "do": "plan", "number": "x"}'):
+            self.bot.order(line)
+        self.assertEqual(len(json.loads(self.store.get("replies"))), 1)
+        self.assertEqual(len(self.log), 4)
+
+
 class CommandLineTests(Base):
     def test_list_and_reject(self):
         self.store.add_item("x", None)
@@ -1085,7 +1172,7 @@ class CommandLineTests(Base):
     def test_service_never_asks_and_says_what_is_missing(self):
         self.assertEqual(self.service()[0], intake.NOT_READY)
         for settings, words in [({"repo": "/does/not/exist"}, "repo is not a folder"), ({"token": "x"}, "unknown name"),
-                                ({"repo": ".", "check": "npm test"}, "list of texts"), ({"repo": "."}, "Connect Telegram")]:
+                                ({"repo": ".", "check": "npm test"}, "list of texts")]:
             code, error = self.service(settings)
             self.assertEqual(code, intake.NOT_READY)
             self.assertIn(words, error)
@@ -1103,6 +1190,42 @@ class CommandLineTests(Base):
         self.assertIn("ValueError", self.store.get("error"))
         self.assertNotIn("private", self.store.get("error"))
         self.assertTrue(float(self.store.get("alive", "0")) > 0)
+
+    def test_service_works_without_telegram_until_the_owner_connects_it(self):
+        self.store.add_item("x", None)
+        numbers, _ = pipeline.run(self.store, pipeline.Config(), FakeClaude(extraction()))
+        (self.store.folder / "bot.json").write_text('{"repo": "."}', encoding="utf-8")
+        events, pairs = queue.Queue(), self.store.folder / "telegram.json"
+        orders = [{"id": "a", "do": "reject", "number": numbers[0], "task": "T-0001"},
+                  {"id": "b", "do": "reject", "number": numbers[0], "task": "T-0001"}]
+        for order in orders:
+            events.put(("order", json.dumps(order)))
+        made = []
+
+        def bot(api, *args, _make=telegram.Bot, **options):
+            made.append(api)
+            if api is None:
+                bot = _make(api, *args, **options)
+                order = bot.order
+                bot.order = lambda line: (order(line), pairs.write_text('{"token": "SECRET", "owner": 42}'))
+                return bot
+            return mock.Mock()
+
+        with mock.patch.object(telegram, "Bot", bot):
+            self.assertEqual(intake.service(self.store, self.store.folder, events), 0)
+        self.assertEqual(self.store.draft(1)["state"], "rejected")
+        self.assertEqual([made[0], type(made[1])], [None, telegram.Api])
+        self.assertEqual(self.store.get("telegram"), "on")
+        self.assertEqual(events.qsize(), 1, "the next bot does the other order")
+
+    def test_orders_come_from_the_input_and_child_programs_do_not_get_them(self):
+        code = ("import subprocess, sys; sys.path.insert(0, sys.argv[1]); import intake\n"
+                "events = intake.app_orders()\n"
+                "child = subprocess.run([sys.executable, '-c', 'import sys; print(len(sys.stdin.read()))'], stdout=-1)\n"
+                "print(events.get(timeout=20)[1].strip(), child.stdout.decode().strip())")
+        done = subprocess.run([sys.executable, "-I", "-X", "utf8", "-c", code, str(INTAKE)], input='{"note": "giờ"}\n'.encode(),
+                              capture_output=True, timeout=60)
+        self.assertEqual(done.stdout.decode().strip(), '{"note": "giờ"} 0', done.stderr.decode())
 
 
 if __name__ == "__main__":

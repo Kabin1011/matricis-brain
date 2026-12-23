@@ -26,7 +26,8 @@ class RepoError(Exception):
 def git(repo: Path, *args: str, timeout: int = 60) -> str:
     env = dict(os.environ, GIT_OPTIONAL_LOCKS="0", GIT_TERMINAL_PROMPT="0")
     try:
-        done = subprocess.run(["git", "-C", str(repo), *args], capture_output=True, timeout=timeout, env=env)
+        done = subprocess.run(["git", "-C", str(repo), *args], capture_output=True, timeout=timeout, env=env,
+                              stdin=subprocess.DEVNULL)
     except (subprocess.TimeoutExpired, FileNotFoundError) as error:
         raise RepoError(f"git {args[0]}: {error}") from error
     if done.returncode:
