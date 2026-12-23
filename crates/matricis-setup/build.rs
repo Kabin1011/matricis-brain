@@ -1,6 +1,6 @@
 //! Put the programs of the app and the icon in the setup program.
 //!
-//! `MATRICIS_PROGRAMS` is the folder with the release build of the programs. Without this variable,
+//! `MATRICIS_PROGRAMS` is the full path of the folder with the release build of the programs. Without this variable,
 //! the setup program has no programs and refuses to run, so `cargo test` needs no release build.
 
 use std::path::{Path, PathBuf};

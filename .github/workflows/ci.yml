@@ -59,7 +59,7 @@ jobs:
       - run: cargo build --release --locked --workspace --exclude matricis-setup
       - run: cargo build --release --locked -p matricis-setup
         env:
-          MATRICIS_PROGRAMS: target/release
+          MATRICIS_PROGRAMS: ${{ github.workspace }}/target/release
       - run: tools/smoke-test.ps1 -Setup target/release/MatricisSetup.exe -Version $env:MATRICIS_VERSION
       - uses: actions/upload-artifact@v7
         with:
