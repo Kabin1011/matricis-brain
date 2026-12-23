@@ -2,6 +2,7 @@
 
   Research reads the code and writes facts. It has read-only tools.
   Plan writes the specification, the steps and the tests. It has read-only tools and starts with an empty context.
+  A review, also with an empty context, looks for faults in the plan. A serious fault gives one new version.
   Implement starts only after the owner approves the plan. It works in its own folder, on a new branch.
   It can edit files there, but it cannot run commands. The program runs the checks that the owner configured.
 
@@ -43,6 +44,9 @@ PLAN_SCHEMA = model._object({
     "tests": _list(requirement=_T, file=_T, check=_T),
     "not_in_scope": _TS, "risks": _TS,
     "questions": {"type": "array", "items": model._QUESTION},
+})
+REVIEW_SCHEMA = model._object({
+    "problems": _list(problem=_T, effect={"enum": ["wrong_result", "missing_part", "minor"]}, evidence=_T),
 })
 BUILD_SCHEMA = model._object({
     "summary": _T,
@@ -93,6 +97,21 @@ The input has the task and the research. The research can be wrong: read the imp
   answer gives a different plan. Do not choose silently. When a document or a test says that the present behaviour
   is intended, and the task asks to change it, ask a blocking question.
 - "size": S is less than half a day, M is one or two days, L is more. An L task must be split, so say how."""
+REVIEW_PROMPT = """You review a plan for one task in a source code repository. The current folder is a copy of one commit.
+You can only read. Another agent wrote the plan. Try to prove that it fails. Do not write a new plan.
+""" + _COMMON + """
+Read each file that the plan changes, and each place that uses the changed function, state or data. Then imagine that
+the plan is done, and follow these cases through the code:
+- the reported situation, on the first load, after a reload, and after an event from the server,
+- each button or control on the same screen: does it still do what its label says?
+- data that exists already, and each other user of the same code.
+Also examine these points:
+- Does the plan remove the cause, or does it only hide it?
+- Does each test fail when the fault is still there? Can the commands of the program run it?
+- Is a generated file, a migration, a type file or a document missing, although a rule or a test needs it?
+Report only problems that you can show with a file and a line in "evidence". "wrong_result": the product does something
+wrong after the plan. "missing_part": the plan cannot pass its checks or leaves a requirement open. "minor": all other
+problems. An empty list is a good answer when you find nothing."""
 BUILD_PROMPT = """You do the implement step for one task. The current folder is a separate copy of the repository on a
 new branch. The owner approved the plan. Follow it. You can read and edit files. You cannot run commands. The program
 runs the checks after you stop, and it makes the commit.
@@ -157,6 +176,26 @@ def check_plan(plan: dict, task: dict, folder) -> list[str]:
     return warnings
 
 
+def _write_plan(config: Config, folder, ask, say, text: str, task: dict, pictures: list[bytes]):
+    """Write a plan, review it, and write it again when the review finds a serious fault."""
+    def call(prompt, words, schema, step):
+        result, used = ask(prompt, words, pictures, schema, model=config.model, folder=folder)
+        stats.append(dict(used, step=step))
+        return result
+
+    stats: list[dict] = []
+    plan = call(PLAN_PROMPT, text, PLAN_SCHEMA, "plan")
+    say("review")
+    problems = call(REVIEW_PROMPT, _json(task=task, plan=plan, commands_of_the_program=_commands(config)),
+                    REVIEW_SCHEMA, "review")["problems"]
+    if any(item["effect"] != "minor" for item in problems):
+        text += "\n\n" + _json(first_version=plan, problems_from_a_review=problems)
+        text += ("\nRead the evidence of each problem. If the problem is true, repair the plan. If it is false, say why in "
+                 "\"risks\". Return the full plan.")
+        plan = call(PLAN_PROMPT, text, PLAN_SCHEMA, "plan again")
+    return plan, problems, stats
+
+
 def make_plan(store: Store, config: Config, number: int, ask=claude_cli.ask, say=lambda text: None) -> int | None:
     """Do the research and the plan for a draft. Approve the draft and return the number of the plan.
 
@@ -180,11 +219,12 @@ def make_plan(store: Store, config: Config, number: int, ask=claude_cli.ask, say
     if repository.is_old(config.repo, base, commit):
         warnings.append(f"The local copy of {base} is not the newest one. Run git fetch, then make the plan again.")
     say("plan")
-    plan, second = ask(PLAN_PROMPT, _json(task=_task(draft), research=research, commands_of_the_program=_commands(config)), pictures, PLAN_SCHEMA,
-                       model=config.model, folder=folder)
-    body = {"task": _task(draft), "base": base, "commit": commit, "branch": branch_name(row, plan["title"]),
-            "research": research, "research_warnings": warnings, "plan": plan, "warnings": warnings + check_plan(plan, _task(draft), folder),
-            "stats": [dict(first, step="research"), dict(second, step="plan")]}
+    task = _task(draft)
+    text = _json(task=task, research=research, commands_of_the_program=_commands(config))
+    plan, problems, stats = _write_plan(config, folder, ask, say, text, task, pictures)
+    body = {"task": task, "base": base, "commit": commit, "branch": branch_name(row, plan["title"]),
+            "research": research, "research_warnings": warnings, "plan": plan, "review": problems,
+            "warnings": warnings + check_plan(plan, task, folder), "stats": [dict(first, step="research"), *stats]}
     if pipeline.approve(store, number) is None:
         return None
     return _keep(store, number, body)
@@ -198,7 +238,8 @@ def _keep(store: Store, draft: int, body: dict) -> int:
     return number
 
 
-def revise_plan(store: Store, config: Config, number: int, note: str, ask=claude_cli.ask) -> int | None:
+def revise_plan(store: Store, config: Config, number: int, note: str, ask=claude_cli.ask,
+                say=lambda text: None) -> int | None:
     """Make a new plan from an answer or a note of the owner. The research stays."""
     row = store.plan(number)
     if row is None or row["state"] != "waiting":
@@ -207,13 +248,13 @@ def revise_plan(store: Store, config: Config, number: int, note: str, ask=claude
     text = _json(task=row["task"], research=row["research"], old_plan=row["plan"],
                  commands_of_the_program=_commands(config))
     text += f"\n\nThe owner read the old plan. Obey this answer, and return the full new plan:\n{note}"
-    plan, stats = ask(PLAN_PROMPT, text, [], PLAN_SCHEMA, model=config.model, folder=folder)
     keep = ("base", "commit", "branch", "research", "research_warnings")
     # A later version must also know this answer.
     task = dict(row["task"], notes=row["task"].get("notes", []) + [note])
-    return _keep(store, row["draft"], {**{key: row[key] for key in keep}, "task": task, "plan": plan,
+    plan, problems, stats = _write_plan(config, folder, ask, say, text, task, [])
+    return _keep(store, row["draft"], {**{key: row[key] for key in keep}, "task": task, "plan": plan, "review": problems,
                                        "warnings": row["research_warnings"] + check_plan(plan, task, folder),
-                                       "stats": row["stats"] + [dict(stats, step="plan")]})
+                                       "stats": row["stats"] + stats})
 
 
 def blocked(row: dict) -> list[str]:
@@ -335,5 +376,7 @@ def plan_markdown(row: dict) -> str:
         "## Not in scope", *bullets(plan["not_in_scope"]), "", "## Risks", *bullets(plan["risks"]), "",
         "## Questions", *bullets([f"{'(blocking) ' if item['blocking'] else ''}{item['text']}"
                                   for item in plan["questions"]]), "",
+        "## Review of the first version", *bullets([f"{item['effect'].replace('_', ' ')}: {item['problem']} "
+                                                   f"Evidence: {item['evidence']}" for item in row["review"]]), "",
         "## Warnings of the program", *bullets(row["warnings"]), "",
     ])

@@ -50,6 +50,7 @@ The owner asked for this sequence on 23 December 2026, with one condition: the b
 |---|---|---|---|
 | Research | The owner presses the button under a task | Read, Grep, Glob | How the code works now. Each cause is proven by the code, possible, or ruled out. |
 | Plan | After the research, with an empty context | Read, Grep, Glob | Requirements, steps, tests, risks and questions. The bot sends a card and a file. |
+| Review | After the plan, with an empty context | Read, Grep, Glob | Faults with a file and a line. A serious fault gives one new version of the plan. |
 | Implement | The owner approves the plan | Read, Grep, Glob, Edit, Write | One commit on a new branch in a separate folder, and a report. |
 | Push | The owner presses a third button | None | The branch on the remote repository. No pull request and no merge. |
 

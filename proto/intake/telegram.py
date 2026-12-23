@@ -230,7 +230,8 @@ class Bot:
             return
         self._progress(row["id"])("plan")
         try:
-            number = rpi.revise_plan(self.store, self.config, row["number"], note, self._ask)
+            number = rpi.revise_plan(self.store, self.config, row["number"], note, self._ask,
+                                     self._progress(row["id"]))
         except (ClaudeError, RepoError) as error:
             self._send(f"{row['id']}: {error}")
             return

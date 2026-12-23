@@ -79,11 +79,11 @@ class FakeClaude:
     """It gives prepared results and records the calls."""
 
     def __init__(self, *results):
-        self.results, self.calls = list(results), []
+        self.results, self.calls, self.review = list(results), [], []
 
     def __call__(self, system, text, pictures, schema, *, model, folder=None, write=False, timeout=0):
         self.calls.append({"text": text, "pictures": pictures, "folder": folder, "write": write})
-        result = self.results.pop(0)
+        result = {"problems": self.review} if schema is rpi.REVIEW_SCHEMA else self.results.pop(0)
         if result is KeyboardInterrupt:
             raise KeyboardInterrupt
         if callable(result):
@@ -405,13 +405,26 @@ class RpiTests(Base):
     def test_plan_reads_only_and_keeps_the_pictures(self):
         ask, steps = FakeClaude(research(), plan()), []
         number = rpi.make_plan(self.store, self.config, 1, ask, steps.append)
-        self.assertEqual(steps, ["research", "plan"])
-        self.assertEqual([(call["write"], call["pictures"]) for call in ask.calls], [(False, [PNG])] * 2)
+        self.assertEqual(steps, ["research", "plan", "review"])
+        self.assertEqual([(call["write"], call["pictures"]) for call in ask.calls], [(False, [PNG])] * 3)
         self.assertNotIn(str(self.clone), str(ask.calls[0]["folder"]))
         row = self.store.plan(number)
         self.assertEqual((row["branch"], row["base"], row["warnings"]), ("fix/t-0001-sua-dong-ho", "origin/main", []))
         self.assertEqual(self.store.draft(1)["state"], "approved")
         self.assertIn("R1: When the page opens", (self.store.folder / "plans" / "T-0001-plan-1.md").read_text("utf-8"))
+
+    def test_serious_problem_in_the_review_gives_a_new_version(self):
+        ask = FakeClaude(research(), plan(), dict(plan(), title="Second version"))
+        ask.review = [{"problem": "The button does nothing.", "effect": "wrong_result", "evidence": "src/clock.py:1"}]
+        rpi.make_plan(self.store, self.config, 1, ask)
+        self.assertIn("The button does nothing.", ask.calls[-1]["text"])
+        row = self.store.plan(1)
+        self.assertEqual((row["plan"]["title"], len(row["stats"])), ("Second version", 4))
+        self.assertIn("The button does nothing.", cards.plan_card(row))
+        ask = FakeClaude(plan())
+        ask.review = [dict(ask_problem, effect="minor") for ask_problem in row["review"]]
+        rpi.revise_plan(self.store, self.config, 1, "ok", ask)
+        self.assertEqual(len(ask.calls), 2)
 
     def test_failed_step_leaves_the_draft_open(self):
         with self.assertRaises(claude_cli.ClaudeError):
