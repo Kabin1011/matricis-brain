@@ -84,6 +84,7 @@ fn work(wishes: &Receiver<Wish>, shared: &Mutex<Shared>, wake: &dyn Fn()) {
             Ok(Wish::Download) => Some(download(shared)),
             Err(RecvTimeoutError::Timeout) => {
                 pause = CHECK_INTERVAL;
+                remove_old_setup();
                 // Without a network, the next check comes later. The owner did not ask, so say nothing.
                 update::check()
                     .ok()
@@ -122,11 +123,20 @@ fn download(shared: &Mutex<Shared>) -> News {
     let Some(release) = lock(shared).newer.clone() else {
         return News::Newest;
     };
-    let result = daemon::Target::from_env()
-        .and_then(|target| update::download(&release, &target.dir.join("update")));
-    match result {
+    match folder().and_then(|folder| update::download(&release, &folder)) {
         Ok(setup) => News::Ready(setup),
         Err(error) => News::Failed(error),
+    }
+}
+
+fn folder() -> Result<PathBuf, String> {
+    daemon::Target::from_env().map(|target| target.dir.join("update"))
+}
+
+/// The setup program of the last update still runs when it opens the app, so delete it later.
+fn remove_old_setup() {
+    if let Ok(folder) = folder() {
+        let _ = std::fs::remove_dir_all(folder);
     }
 }
 
