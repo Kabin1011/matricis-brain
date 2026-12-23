@@ -15,6 +15,7 @@ import urllib.request
 import cards
 import forms
 import pipeline
+import repeats
 import rpi
 from claude_cli import ClaudeError
 from claude_cli import ask as claude_ask
@@ -97,15 +98,37 @@ class Bot:
     def _send(self, text: str, **extra) -> int:
         return self.api.call("sendMessage", chat_id=self.owner, text=text[:cards.LIMIT], **extra)["message_id"]
 
+    def _row(self, number: int) -> dict:
+        return dict(self.store.draft(number), repeats=self.store.repeats(number))
+
     def _send_card(self, number: int) -> None:
-        row = self.store.draft(number)
+        row = self._row(number)
         self.store.set_card(number, self._send(cards.card(row), parse_mode="HTML", reply_markup=cards.buttons(row)))
 
     def _refresh_card(self, number: int) -> None:
-        row = self.store.draft(number)
+        row = self._row(number)
         if row["card"]:
             self.api.call("editMessageText", chat_id=self.owner, message_id=row["card"], text=cards.card(row),
                           parse_mode="HTML", reply_markup=cards.buttons(row))
+
+    def _show_joined(self, numbers: list[int]) -> None:
+        """Tell the owner about the joined tasks. Show the new facts on the cards of the first tasks."""
+        # A message has room for some tasks only.
+        for start in range(0, len(numbers), 5):
+            rows = [self.store.draft(number) for number in numbers[start:start + 5]]
+            firsts = {number: self.store.draft(number) for number in {row["draft"]["same"]["number"] for row in rows}}
+            text, keys = cards.joined(rows, firsts)
+            self._send(text, reply_markup=keys)
+            for number in [row["number"] for row in rows] + sorted(firsts):
+                self._try_refresh(number)
+
+    def _try_refresh(self, number: int) -> None:
+        """Change an old card. The message about the change is on the phone already, so a refusal is not a problem."""
+        try:
+            self._refresh_card(number)
+        except TelegramError as error:
+            if not error.permanent:
+                raise
 
     def _send_plan(self, number: int) -> None:
         row = self.store.plan(number)
@@ -189,6 +212,8 @@ class Bot:
                 self._send_card(row["number"])
             if not waiting:
                 self._send(cards.NO_WAITING)
+        elif text == "/trung":
+            self._find_repeats()
         elif "reply_to_message" in message and (row := self.store.by_card(message["reply_to_message"]["message_id"])):
             self._revise_draft(row, text)
         elif "reply_to_message" in message and (
@@ -223,10 +248,27 @@ class Bot:
             return
         if not numbers:
             self._send(cards.NOTHING)
+        joined = [number for number in numbers if self.store.draft(number)["state"] == "duplicate"]
         for number in numbers:
-            self._send_card(number)
+            if number not in joined:
+                self._send_card(number)
+        self._show_joined(joined)
         if warnings:
             self._send("\n".join([cards.CHECK, *[f"• {line}" for line in warnings]]))
+
+    def _find_repeats(self) -> None:
+        self._send(cards.COMPARING)
+        try:
+            with self._working("", "compare"):
+                joined, possible = repeats.compare_open(self.store, self.config.model, self._ask)
+        except ClaudeError as error:
+            self._send(f"/trung: {error}")
+            return
+        self._show_joined(joined)
+        for number in possible:
+            self._send_card(number)
+        if not joined and not possible:
+            self._send(cards.NO_REPEATS)
 
     def _revise_draft(self, row: dict, note: str) -> None:
         if row["state"] != "draft" or not note:
@@ -278,6 +320,17 @@ class Bot:
         elif action == "reject":
             answer = "" if self.store.decide(number, "rejected") else cards.CLOSED
             self._refresh_card(number)
+        elif action == "join":
+            if self.store.join(number):
+                self._show_joined([number])
+            else:
+                answer = cards.JOIN_CLOSED
+        elif action == "split":
+            first = self.store.split(number)
+            answer = cards.SPLIT if first else cards.CLOSED
+            if first:
+                self._try_refresh(first)
+                self._send_card(number)
         elif action == "drop":
             dropped = any(self.store.move_plan(number, state, "rejected") for state in ("waiting", "built"))
             answer = "" if dropped else cards.CLOSED

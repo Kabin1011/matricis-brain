@@ -114,7 +114,7 @@ function ago(seconds) {
   const minutes = Math.max(0, Math.round(Date.now() / 60000 - seconds / 60));
   return minutes < 1 ? "less than 1 min" : minutes < 90 ? minutes + " min" : minutes < 48 * 60 ? Math.round(minutes / 60) + " h" : Math.round(minutes / 1440) + " days";
 }
-const DOING = { read: "Reads new messages", revise: "Changes a task", research: "Reads the code", plan: "Writes a plan", review: "Looks for faults in a plan", build: "Changes the code", check: "Runs the checks" };
+const DOING = { read: "Reads new messages", compare: "Looks for repeated tasks", revise: "Changes a task", research: "Reads the code", plan: "Writes a plan", review: "Looks for faults in a plan", build: "Changes the code", check: "Runs the checks" };
 function botState(bot) {
   if (bot.state === "not_set_up") return ["attention", "The bot has no settings", "In the menu of the Matricis icon beside the clock, select Bot settings."];
   if (bot.state === "stopped") return ["problem", "Does not run", bot.error || "Start the bot in the menu of the Matricis icon beside the clock."];
@@ -241,6 +241,7 @@ function drawDetail(task) {
       el("div", null,
         section("Warnings", many(warnings).map(text => el("span", { class: "warn" }, text))),
         body ? lines("Task", draft.what) : null, lines("Reason", draft.why), section("Done when", draft.done_when), section("Your notes", (body && body.task && body.task.notes) || draft.notes),
+        section("The same request came again", many(task.repeats).map(item => item.id + ": " + (many(item.adds).join("; ") || "no new facts"))),
         body ? costs(body) : null,
         task.versions.length > 1 ? section("Plan versions", task.versions.map((version, index) => "Version " + (index + 1) + ": " + version.state + ", " + when(version.changed))) : null)));
   panel.querySelectorAll("details").forEach(item => { item.open = open.has(item.firstChild.textContent); });

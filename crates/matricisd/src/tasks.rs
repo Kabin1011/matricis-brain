@@ -72,7 +72,7 @@ fn drafts(conn: &Connection, number: Option<i64>) -> Result<Vec<Draft>, String> 
     let mut stmt = conn
         .prepare(
             "SELECT id, state, body, changed FROM draft \
-             WHERE state <> 'replaced' AND (?1 IS NULL OR id = ?1) ORDER BY id DESC LIMIT ?2",
+             WHERE state NOT IN ('replaced', 'duplicate') AND (?1 IS NULL OR id = ?1) ORDER BY id DESC LIMIT ?2",
         )
         .map_err(text_error)?;
     let rows = stmt
@@ -104,6 +104,24 @@ fn plans(conn: &Connection, draft: i64) -> Result<Vec<Plan>, String> {
         })
         .map_err(text_error)?;
     rows.collect::<Result<_, _>>().map_err(text_error)
+}
+
+/// Return the later requests that the bot joined to a task: the id and the new facts.
+fn repeats(conn: &Connection, draft: i64) -> Result<Vec<Value>, String> {
+    let mut stmt = conn
+        .prepare("SELECT id, body FROM draft WHERE state = 'duplicate' ORDER BY id")
+        .map_err(text_error)?;
+    let rows = stmt
+        .query_map([], |row| Ok((row.get::<_, i64>(0)?, parse(row.get(1)?))))
+        .map_err(text_error)?;
+    let mut found = Vec::new();
+    for row in rows {
+        let (number, body) = row.map_err(text_error)?;
+        if body["same"]["number"].as_i64() == Some(draft) {
+            found.push(json!({"id": format!("T-{number:04}"), "adds": body["same"]["adds"]}));
+        }
+    }
+    Ok(found)
 }
 
 fn setting(conn: &Connection, name: &str) -> Result<String, String> {
@@ -282,6 +300,7 @@ pub fn detail(folder: &Path, number: i64) -> Result<Option<Value>, String> {
         .collect();
     let mut view = summary(&draft, &plans, &bot(folder, Some(&conn))?);
     view["draft"] = draft.body;
+    view["repeats"] = json!(repeats(&conn, number)?);
     view["versions"] = json!(versions);
     view["plan"] = plans.into_iter().last().map_or(Value::Null, |p| p.body);
     Ok(Some(view))

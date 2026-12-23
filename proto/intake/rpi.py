@@ -123,9 +123,11 @@ runs the checks after you stop, and it makes the commit.
 - "steps": the true state of each step of the plan. "not_checked": what no test shows."""
 
 
-def _task(draft: dict) -> dict:
+def _task(draft: dict, repeats: list[dict]) -> dict:
     keys = ("title", "type", "what", "why", "done_when", "assumptions", "findings", "notes")
-    return {key: draft[key] for key in keys if draft.get(key)}
+    task = {key: draft[key] for key in keys if draft.get(key)}
+    again = ["\n".join(row["quotes"]) for row in repeats]
+    return dict(task, same_request_again=again) if again else task
 
 
 def _json(**values) -> str:
@@ -165,7 +167,8 @@ def check_plan(plan: dict, task: dict, folder) -> list[str]:
     warnings += [f"{ref} has no step." for ref in ids if ref not in stepped]
     warnings += [f"{ref} has no test." for ref in ids if ref not in tested]
     warnings += [f"A step uses {ref}, but this requirement does not exist." for ref in sorted(stepped - set(ids))]
-    said = _flat("\n".join([task["title"], task["what"], *task.get("notes", [])]))
+    said = _flat("\n".join([task["title"], task["what"], *task.get("notes", []),
+                            *task.get("same_request_again", [])]))
     warnings += [f"{item['id']} quotes words that are not in the task: {item['source']}"
                  for item in plan["requirements"] if not _flat(item["source"]) or _flat(item["source"]) not in said]
     named = [path for step in plan["steps"] for path in step["files"]] + [test["file"] for test in plan["tests"]]
@@ -212,14 +215,16 @@ def make_plan(store: Store, config: Config, number: int, ask=claude_cli.ask, say
     base = repository.base(config.repo, named, config.ref)
     commit, folder = repository.export(config.repo, base, store.folder / "source", config.skip)
     say("research")
-    pictures = list(store.pictures(draft.get("pictures", [])))
-    research, first = ask(RESEARCH_PROMPT, _json(task=_task(draft)), pictures, RESEARCH_SCHEMA,
+    repeats = store.repeats(number)
+    task = _task(draft, repeats)
+    pictures = list(store.pictures([item for one in (draft, *(row["draft"] for row in repeats))
+                                    for item in one.get("pictures", [])]))
+    research, first = ask(RESEARCH_PROMPT, _json(task=task), pictures, RESEARCH_SCHEMA,
                           model=config.model, folder=folder)
     warnings = check_research(research, repository.line_counter(folder))
     if repository.is_old(config.repo, base, commit):
         warnings.append(f"The local copy of {base} is not the newest one. Run git fetch, then make the plan again.")
     say("plan")
-    task = _task(draft)
     text = _json(task=task, research=research, commands_of_the_program=_commands(config))
     plan, problems, stats = _write_plan(config, folder, ask, say, text, task, pictures)
     body = {"task": task, "base": base, "commit": commit, "branch": branch_name(row, plan["title"]),

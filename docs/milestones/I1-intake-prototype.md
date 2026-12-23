@@ -124,6 +124,20 @@ Run 2 used the same screenshots, so it shows that the repairs work. It is not a 
 The bot ran against Telegram for the first time on 23 December 2026. It got five pictures from the phone,
 and it sent four cards 65 seconds after the last picture.
 
+## Repeated requests
+
+On 23 December 2026 the owner saw the same task two times. The bot had read one chat two times, with different
+pictures. The hashes of the pictures and the titles were different.
+
+- Before the code step, one model call without tools compares new requests with the open tasks. It compares the
+  meaning, because a form in Vietnamese and a draft in English share almost no words.
+- A certain repeat is joined to the first task. The code step does not run for it. The bot sends one message with the
+  reason, the new facts and a button to split it. The plan step gets the words of all joined requests.
+- A possible repeat stays a separate task. Its card names the other task and has a button to join them.
+- The command `/trung` compares all open tasks. The bot does not join two tasks again after the owner split them.
+- A task with a plan always stays, and other tasks join it. Rejected and pushed tasks are not compared.
+- When the compare fails, the new drafts stay and the bot tells the owner.
+
 ## Run
 
     python -m unittest discover -s proto/intake/tests

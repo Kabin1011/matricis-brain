@@ -7,12 +7,13 @@ from __future__ import annotations
 from html import escape
 
 LIMIT = 4096  # Telegram limit for one message, after the HTML is parsed.
-STATE = {"approved": "ĐÃ DUYỆT", "rejected": "ĐÃ BỎ", "replaced": "ĐÃ THAY BẰNG BẢN MỚI"}
+STATE = {"approved": "ĐÃ DUYỆT", "rejected": "ĐÃ BỎ", "replaced": "ĐÃ THAY BẰNG BẢN MỚI", "duplicate": "ĐÃ GỘP"}
 TYPE = {"bug": "Lỗi", "change": "Thay đổi", "investigate": "Cần điều tra", "question": "Câu hỏi"}
 
 HELP = ("Gửi hoặc chia sẻ tin nhắn, ảnh chụp chat vào đây. Tôi đọc sau khi bạn ngừng gửi một lúc, "
         "hoặc ngay khi bạn gõ /xong.\n/mau: hai mẫu để sếp điền (báo lỗi, đề xuất thay đổi).\n"
         "/cho: các task đang chờ duyệt.\n"
+        "/trung: tìm và gộp các task trùng nhau.\n"
         "Muốn sửa một task hoặc một plan: trả lời (reply) vào thẻ của nó.\n"
         "Tôi chỉ sửa code sau khi bạn bấm duyệt plan.")
 STEP = {
@@ -40,6 +41,13 @@ NO_QUESTIONS = "Không có câu hỏi nào."
 CHECK = "Cần bạn xem lại:"
 
 
+COMPARING = "Đang so các task đang mở với nhau. Thường mất dưới một phút."
+NO_REPEATS = "Không thấy task nào trùng nhau."
+JOINED = "Đã gộp vì trùng yêu cầu:"
+JOIN_CLOSED = "Một trong hai task đã được xử lý trước đó, nên không gộp được."
+SPLIT = "Đã tách ra thành task riêng."
+
+
 def _cut(text: str, size: int) -> str:
     return text if len(text) <= size else text[:size - 1].rstrip() + "…"
 
@@ -65,13 +73,17 @@ def _card(row: dict, scale: float) -> str:
         head = f"<b>[{STATE[row['state']]}]</b> {head}"
     where = [f"{place['path']}{':' + str(place['line']) if place['line'] else ''}" for place in draft.get("where", [])]
     ask = [("(chặn việc) " if item["blocking"] else "") + item["text"] for item in draft["questions"]]
+    same = draft.get("same")
+    repeats = [("Có thể trùng", [f"{task_id(same['number'])}: {same['reason']}"], 1, 300)] if same and row["state"] == "draft" else []
+    repeats.append(("Đã được nhắc lại", [": ".join([item["id"], "; ".join(item["draft"]["same"]["adds"]) or "không có gì mới"])
+                                         for item in row.get("repeats", [])], 4, 260))
     if "form" in draft:
         # The form text shows the reason, the wanted result and the exact words already.
         ask = [item["text"] for item in draft["questions"][len(draft["missing"]):]]
-        sections = [("Còn thiếu, chưa duyệt được", draft["missing"], 13, 80), ("Bạn ghi thêm", draft.get("notes", []), 4, 300)]
+        sections = repeats + [("Còn thiếu, chưa duyệt được", draft["missing"], 13, 80), ("Bạn ghi thêm", draft.get("notes", []), 4, 300)]
         size = 1800
     else:
-        sections, size = [("Vì sao", [draft["why"]], 1, 250)], 600
+        sections, size = repeats + [("Vì sao", [draft["why"]], 1, 250)], 600
     sections += [
         ("Thấy trong code", draft.get("findings", []), 3, 260),
         ("Nghi vấn, chưa kiểm chứng", draft.get("suspects", []), 3, 260), ("Ở đâu", where, 4, 120),
@@ -86,6 +98,25 @@ def _card(row: dict, scale: float) -> str:
     return "\n".join(lines)
 
 
+def task_id(number: int) -> str:
+    return f"T-{number:04d}"
+
+
+def joined(rows: list[dict], firsts: dict[int, dict]) -> tuple[str, dict]:
+    """Return one message about all joined tasks, with a button to split each of them."""
+    lines, keys = [JOINED], []
+    for row in rows:
+        same = row["draft"]["same"]
+        first = firsts[same["number"]]
+        lines += ["", f"{row['id']} vào {first['id']}: {_cut(first['draft']['title'], 90)}",
+                  f"Vì sao: {_cut(same['reason'], 200)}",
+                  f"Thông tin mới: {_cut('; '.join(same['adds']), 300)}" if same["adds"] else "Không có thông tin mới."]
+        if first["state"] == "approved" and same["adds"]:
+            lines.append(f"{first['id']} đã có plan. Trả lời (reply) vào thẻ plan nếu muốn thêm thông tin này.")
+        keys.append([_button(f"Tách {row['id']} ra", "split", row["number"])])
+    return "\n".join(lines), {"inline_keyboard": keys}
+
+
 def buttons(row: dict) -> dict:
     if row["state"] != "draft":
         return {"inline_keyboard": []}
@@ -94,6 +125,8 @@ def buttons(row: dict) -> dict:
     if not row["draft"].get("missing"):
         keys[0].insert(0, _button("Chỉ lưu task", "approve", number))
         keys.insert(0, [_button("Làm theo RPI: nghiên cứu và lập plan", "plan", number)])
+    if "same" in row["draft"]:
+        keys.insert(0, [_button(f"Gộp vào {task_id(row['draft']['same']['number'])}", "join", number)])
     return {"inline_keyboard": keys}
 
 

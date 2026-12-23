@@ -230,7 +230,7 @@ def main(argv: list[str] | None = None) -> int:
             if store.draft(args.number) is None:
                 raise SystemExit("There is no draft with this number.")
             if args.command == "show":
-                print(model.task_markdown(store.draft(args.number)))
+                print(model.task_markdown(store.draft(args.number), store.repeats(args.number)))
             elif args.command == "approve":
                 path = pipeline.approve(store, args.number)
                 if path is None:

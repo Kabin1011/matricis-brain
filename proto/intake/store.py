@@ -82,6 +82,61 @@ class Store:
             (number,)).fetchone()
         return self._draft(row) if row else None
 
+    def open_drafts(self) -> list[dict]:
+        """Return the drafts that wait, and the approved ones whose plan is not finished."""
+        rows = self.db.execute(
+            "SELECT draft.*, batch.commit_id FROM draft JOIN batch ON batch.id=draft.batch "
+            "WHERE draft.state='draft' OR (draft.state='approved' AND EXISTS("
+            "SELECT 1 FROM plan WHERE plan.draft=draft.id AND plan.state IN ('waiting','running','built'))) "
+            "ORDER BY draft.id")
+        return [self._draft(row) for row in rows]
+
+    # Repeated requests. "same" in the body names the first task. With the state "duplicate" the draft is
+    # joined to it. With the state "draft" it is only a possible repeat.
+    def repeats(self, number: int) -> list[dict]:
+        rows = self.db.execute(
+            "SELECT draft.*, batch.commit_id FROM draft JOIN batch ON batch.id=draft.batch "
+            "WHERE draft.state='duplicate' AND json_extract(draft.body,'$.same.number')=? ORDER BY draft.id", (number,))
+        return [self._draft(row) for row in rows]
+
+    def set_same(self, number: int, same: dict) -> None:
+        with self.db:
+            self.db.execute("UPDATE draft SET body=json_set(body,'$.same',json(?)) WHERE id=?",
+                            (json.dumps(same), number))
+
+    def join(self, number: int) -> bool:
+        """Join a draft to the task in its field "same". Return False when one of them is closed."""
+        row = self.draft(number)
+        first = row and row["draft"].get("same", {}).get("number")
+        if first not in [item["number"] for item in self.open_drafts()]:
+            return False
+        with self.db:
+            done = self.db.execute("UPDATE draft SET state='duplicate', changed=? WHERE id=? AND state='draft'",
+                                   (time.time(), number))
+            if done.rowcount == 1:
+                self._move_repeats(number, first)
+                self.db.execute("UPDATE draft SET body=json_remove(body,'$.same') "
+                                "WHERE id=? AND json_extract(body,'$.same.number')=?", (first, number))
+        return done.rowcount == 1
+
+    def split(self, number: int) -> int | None:
+        """Open a joined draft again. Return the number of the task that it was joined to."""
+        row = self.draft(number)
+        if row is None or row["state"] != "duplicate":
+            return None
+        body = row["draft"]
+        first = body.pop("same")["number"]
+        body["not_same"] = body.get("not_same", []) + [first]
+        with self.db:
+            self.db.execute("UPDATE draft SET state='draft', body=?, changed=? WHERE id=?",
+                            (json.dumps(body), time.time(), number))
+        return first
+
+    def _move_repeats(self, old: int, new: int) -> None:
+        self.db.execute("UPDATE draft SET body=json_set(body,'$.same.number',?) "
+                        "WHERE state IN ('draft','duplicate') AND json_extract(body,'$.same.number')=? AND id<>?",
+                        (new, old, new))
+
     def drafts(self, state: str | None = None) -> list[dict]:
         rows = self.db.execute(
             "SELECT draft.*, batch.commit_id FROM draft JOIN batch ON batch.id=draft.batch "
@@ -121,10 +176,12 @@ class Store:
                 "UPDATE draft SET state='replaced', changed=? WHERE id=? AND state='draft'", (time.time(), number))
             if done.rowcount != 1:
                 return None
-            return self.db.execute(
+            new = self.db.execute(
                 "INSERT INTO draft(batch,state,body,quotes,replaces,changed) "
                 "SELECT batch,'draft',?,coalesce(?,quotes),id,? FROM draft WHERE id=?",
                 (json.dumps(body), json.dumps(quotes) if quotes else None, time.time(), number)).lastrowid
+            self._move_repeats(number, new)
+            return new
 
     # Plans. The states are waiting, running, built, pushed, rejected and replaced.
     def add_plan(self, draft: int, body: dict) -> int:

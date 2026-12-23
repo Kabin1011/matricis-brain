@@ -24,6 +24,7 @@ import forms  # noqa: E402
 import intake  # noqa: E402
 import model  # noqa: E402
 import pipeline  # noqa: E402
+import repeats  # noqa: E402
 import repo  # noqa: E402
 import rpi  # noqa: E402
 import telegram  # noqa: E402
@@ -80,8 +81,14 @@ class FakeClaude:
 
     def __init__(self, *results):
         self.results, self.calls, self.review = list(results), [], []
+        self.same, self.compared = [], []
 
     def __call__(self, system, text, pictures, schema, *, model, folder=None, write=False, timeout=0):
+        if schema is repeats.SCHEMA:
+            self.compared.append(json.loads(text))
+            if isinstance(self.same, Exception):
+                raise self.same
+            return {"same": self.same}, {"cost_usd": 0.01}
         self.calls.append({"text": text, "pictures": pictures, "folder": folder, "write": write})
         result = {"problems": self.review} if schema is rpi.REVIEW_SCHEMA else self.results.pop(0)
         if result is KeyboardInterrupt:
@@ -527,6 +534,100 @@ class RpiTests(Base):
         self.assertEqual(self.store.plan(1)["state"], "waiting")
 
 
+def match(key, same_as, certain=True, adds=("bấm hai lần",)):
+    return {"key": key, "same_as": same_as, "certain": certain, "reason": "Cùng đồng hồ.", "adds": list(adds)}
+
+
+class RepeatTests(Base):
+    def read(self, text, *results, same=(), config=pipeline.Config()):
+        self.ask = FakeClaude(*results)
+        self.ask.same = same if isinstance(same, Exception) else list(same)
+        self.store.add_item(text, None)
+        return pipeline.run(self.store, config, self.ask)
+
+    def states(self):
+        return [row["state"] for row in self.store.drafts()]
+
+    def test_first_chat_needs_no_compare(self):
+        self.read("x", extraction())
+        self.assertEqual(self.ask.compared, [])
+
+    def test_certain_repeat_is_joined_and_the_code_step_does_not_run(self):
+        config = pipeline.Config(self.make_repo(), "main")
+        self.read("x", extraction(), grounding(0, 1))
+        numbers, _ = self.read("y", extraction(), grounding(0), same=[match("N1", "T-0001")], config=config)
+        self.assertEqual(self.states(), ["draft", "draft", "duplicate", "draft"])
+        self.assertEqual(numbers, [3, 4])
+        sent = json.loads(self.ask.calls[1]["text"])["drafts"]
+        self.assertEqual([item["title"] for item in sent], ["Report the state of the branch"])
+        self.assertIn("size", self.store.draft(4)["draft"])
+        self.assertEqual([row["id"] for row in self.store.repeats(1)], ["T-0003"])
+
+    def test_possible_repeat_stays_open(self):
+        self.read("x", extraction())
+        self.read(BUG_FORM, same=[match("N1", "T-0001", certain=False)])
+        self.assertEqual(self.states(), ["draft"] * 3)
+        row = self.store.draft(3)
+        self.assertIn("Có thể trùng", cards.card(row))
+        self.assertIn("join:3", json.dumps(cards.buttons(row)))
+
+    def test_false_answers_are_not_used(self):
+        self.read("x", extraction())
+        self.read("y", extraction(), same=[match("N1", "T-0009"), match("T-0002", "T-0001"), match("N1", "N2")])
+        self.assertEqual(self.states(), ["draft"] * 4)
+
+    def test_chain_goes_to_the_first_task(self):
+        self.read("x", extraction())
+        self.read("y", extraction(), same=[match("N2", "N1"), match("N1", "T-0001")])
+        self.assertEqual([row["id"] for row in self.store.repeats(1)], ["T-0003", "T-0004"])
+
+    def test_failed_compare_keeps_the_drafts(self):
+        self.read("x", extraction())
+        numbers, warnings = self.read(BUG_FORM, same=claude_cli.ClaudeError("limit"))
+        self.assertEqual(self.states(), ["draft"] * 3)
+        self.assertIn("/trung", warnings[-1])
+
+    def test_split_stays_split(self):
+        self.read("x", extraction())
+        self.read(BUG_FORM, same=[match("N1", "T-0001")])
+        self.assertEqual(self.store.split(3), 1)
+        self.assertIsNone(self.store.split(3))
+        self.ask.same = [match("T-0003", "T-0001")]
+        self.assertEqual(repeats.compare_open(self.store, "sonnet", self.ask), ([], []))
+        self.assertEqual(self.states(), ["draft"] * 3)
+
+    def test_new_version_keeps_its_repeats(self):
+        self.read("x", extraction())
+        self.read(BUG_FORM, same=[match("N1", "T-0001")])
+        number = self.store.replace(1, draft("New title"))
+        self.assertEqual([row["id"] for row in self.store.repeats(number)], ["T-0003"])
+
+    def test_closed_task_gets_no_repeat(self):
+        self.read("x", extraction())
+        self.read(BUG_FORM, same=[match("N1", "T-0001", certain=False)])
+        self.store.decide(1, "rejected")
+        self.assertFalse(self.store.join(3))
+        self.ask.same = []
+        repeats.compare_open(self.store, "sonnet", self.ask)
+        self.assertEqual([item["key"] for item in self.ask.compared[-1]["requests"]], ["T-0002", "T-0003"])
+
+    def test_task_with_a_plan_stays_and_an_older_draft_joins_it(self):
+        self.read("x", extraction())
+        self.read(BUG_FORM)
+        self.store.decide(3, "approved")
+        self.store.add_plan(3, {})
+        self.ask.same = [match("T-0001", "T-0003")]
+        self.assertEqual(repeats.compare_open(self.store, "sonnet", self.ask), ([1], []))
+        self.assertEqual(self.states(), ["duplicate", "draft", "approved"])
+
+    def test_plan_and_task_file_get_the_words_of_the_repeat(self):
+        self.read("x", extraction())
+        self.read(BUG_FORM, same=[match("N1", "T-0001")])
+        task = rpi._task(self.store.draft(1)["draft"], self.store.repeats(1))
+        self.assertIn("bấm hai lần", task["same_request_again"][0])
+        self.assertIn("bấm hai lần", pipeline.approve(self.store, 1).read_text(encoding="utf-8"))
+
+
 class CardTests(unittest.TestCase):
     def row(self, **extra):
         return {"number": 1, "id": "T-0001", "batch": 1, "state": "draft", "draft": draft(**extra), "quotes": ["a < b"]}
@@ -745,6 +846,58 @@ class BotTests(BotBase):
         self.press("ask:1")
         self.bot.step()
         self.assertIn("Cái đồng hồ nào vậy anh?", self.texts()[-1])
+
+
+class BotRepeatTests(BotBase):
+    def make_bot(self):
+        bot = super().make_bot()
+        bot._ask = self.ask
+        return bot
+
+    def send(self, *updates):
+        for text in updates:
+            self.push(text=text)
+        self.bot.step()
+        self.now += telegram.QUIET_SECONDS
+        self.bot.step()
+
+    def last_keys(self):
+        return json.dumps([body["reply_markup"] for name, body in self.state["sent"]
+                           if name == "sendMessage" and "reply_markup" in body][-1])
+
+    def test_repeat_gives_one_message_and_can_be_split(self):
+        self.read_two_drafts()
+        self.ask.same = [match("N1", "T-0001")]
+        self.send(BUG_FORM)
+        told = [text for text in self.texts() if "Đã gộp" in text]
+        self.assertEqual(len(told), 1)
+        self.assertIn("T-0003 vào T-0001", told[0])
+        self.assertFalse(any("T-0003 ·" in text for text in self.texts()), "no card for the repeat")
+        self.assertIn("Đã được nhắc lại", self.texts("editMessageText")[-1])
+        self.press("split:3")
+        self.bot.step()
+        self.assertEqual(self.store.draft(3)["state"], "draft")
+        self.assertIn("T-0003 ·", self.texts()[-1])
+        self.assertNotIn("Đã được nhắc lại", self.texts("editMessageText")[-1])
+
+    def test_command_joins_the_old_repeats(self):
+        self.read_two_drafts()
+        self.send(BUG_FORM)
+        self.ask.same = [match("T-0003", "T-0001"), match("T-0002", "T-0001", certain=False)]
+        self.push(text="/trung")
+        self.bot.step()
+        self.assertEqual([row["state"] for row in self.store.drafts()], ["draft", "draft", "duplicate"])
+        self.assertIn("join:2", self.last_keys())
+        self.press("join:2")
+        self.bot.step()
+        self.assertEqual(self.store.draft(2)["state"], "duplicate")
+        self.assertIn("split:2", self.last_keys())
+
+    def test_command_without_repeats(self):
+        self.read_two_drafts()
+        self.push(text="/trung")
+        self.bot.step()
+        self.assertEqual(self.texts()[-1], cards.NO_REPEATS)
 
 
 class BotPlanTests(BotBase):

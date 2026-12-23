@@ -5,6 +5,7 @@ A filled form becomes a draft without a model. Only informal chat needs the two 
 Step 1 (extract) reads the chat. It has no tools and does not see the code.
 Step 2 (ground) reads the code of one commit with read-only tools. It is optional.
 The two steps are separate, so that the code cannot change what the requester said.
+Between them, a short call compares the new drafts with the open tasks. Step 2 does not run for a repeat.
 """
 from __future__ import annotations
 
@@ -15,6 +16,7 @@ from pathlib import Path
 import claude_cli
 import forms
 import model
+import repeats
 import repo as repository
 from store import Store
 
@@ -85,7 +87,7 @@ class Config:
 
 
 def _ground(drafts: list[dict], facts: dict[str, str], folder: Path, config: Config, ask, note: str = ""):
-    public = [{"index": index, **{key: value for key, value in draft.items() if key not in ("warnings", "where")}}
+    public = [{"index": index, **{key: value for key, value in draft.items() if key not in ("warnings", "where", "same", "not_same")}}
               for index, draft in enumerate(drafts)]
     text = json.dumps({"drafts": public, "facts_from_git": list(facts.values())}, ensure_ascii=False, indent=1)
     if note:
@@ -152,19 +154,32 @@ def run(store: Store, config: Config, ask=claude_cli.ask) -> tuple[list[int], li
         messages.append({"id": f"f{number}", "sender": "requester", "text": form["text"], "picture": "", "cut": False})
         draft = forms.draft({"kind": form["kind"], "values": form["values"]}, f"f{number}")
         form_drafts.append(dict(draft, pictures=[item["id"] for item in form["pictures"]]))
+    found, stats, more = repeats.compare_new(store, drafts + form_drafts, messages, ask, config.model)
+    all_stats += stats
+    warnings += more
+    joined = {int(key[1:]) - 1 for key, item in found.items() if item["certain"]}
     commit = ""
     if config.repo and (drafts or form_drafts):
         facts = repository.branch_facts(config.repo, "\n".join(message["text"] for message in messages))
-        if drafts:
+        first = [place for place in range(len(drafts)) if place not in joined]
+        if first:
             commit, folder = repository.export(config.repo, config.ref, store.folder / "source", config.skip)
-            drafts, stats = _ground(drafts, facts, folder, config, ask)
+            grounded, stats = _ground([drafts[place] for place in first], facts, folder, config, ask)
             all_stats.append(stats)
+            for place, draft in zip(first, grounded):
+                drafts[place] = draft
         # The program adds these facts. The model can leave them out.
         for draft in drafts + form_drafts:
             source = "\n".join(model.quotes(draft, messages))
             draft["findings"] = [fact for name, fact in facts.items() if name in source] + draft.get("findings", [])
     numbers = store.add_batch([item["id"] for item in items], commit, messages, warnings, all_stats,
                               [(draft, model.quotes(draft, messages)) for draft in drafts + form_drafts])
+    for key, item in found.items():
+        number, first = numbers[int(key[1:]) - 1], item["same_as"]
+        first = numbers[int(first[1:]) - 1] if first.startswith("N") else int(first[2:])
+        store.set_same(number, repeats.same(first, item))
+        if item["certain"]:
+            store.join(number)
     return numbers, warnings
 
 
@@ -197,7 +212,8 @@ def revise(store: Store, config: Config, number: int, note: str, ask=claude_cli.
     result, _ = ask(EXTRACT_PROMPT, text, [], model.EXTRACT_SCHEMA, model=config.model)
     if not result["drafts"]:
         raise claude_cli.ClaudeError("The new version has no draft.")
-    return store.replace(number, dict(result["drafts"][0], evidence=row["draft"]["evidence"]))
+    kept = {key: row["draft"][key] for key in ("evidence", "same", "not_same") if key in row["draft"]}
+    return store.replace(number, {**result["drafts"][0], **kept})
 
 
 def approve(store: Store, number: int) -> Path | None:
@@ -209,7 +225,7 @@ def approve(store: Store, number: int) -> Path | None:
     folder = store.folder / "approved"
     folder.mkdir(exist_ok=True)
     path = folder / f"{row['id']}.md"
-    path.write_text(model.task_markdown(row), encoding="utf-8")
+    path.write_text(model.task_markdown(row, store.repeats(number)), encoding="utf-8")
     return path
 
 

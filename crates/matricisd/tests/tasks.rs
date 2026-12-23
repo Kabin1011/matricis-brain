@@ -102,6 +102,12 @@ async fn each_state_goes_to_its_column() {
         json!({"title": "empty field", "missing": ["Time"]}),
     );
     add_draft(&conn, 3, "replaced", draft("old version"));
+    add_draft(
+        &conn,
+        30,
+        "duplicate",
+        json!({"title": "again", "same": {"number": 1, "reason": "r", "adds": ["step 2"]}}),
+    );
     add_draft(&conn, 4, "rejected", draft("rejected"));
     let ask = json!([{"text": "Which zone?", "blocking": true}, {"text": "Which colour?", "blocking": false}]);
     let mut failed = plan(json!([]));
@@ -157,6 +163,11 @@ async fn each_state_goes_to_its_column() {
     assert_eq!(note(7), "The last build did not pass.");
     let cost = &body["tasks"][5]["cost_usd"];
     assert_eq!(cost, 0.75);
+    let first = app.get("/v0/ui/tasks/1").await;
+    assert_eq!(
+        first["repeats"],
+        json!([{"id": "T-0030", "adds": ["step 2"]}])
+    );
 }
 
 #[tokio::test]
