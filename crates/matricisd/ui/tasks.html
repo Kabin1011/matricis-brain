@@ -5,8 +5,12 @@
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <meta name="matricis-token" content="">
 <title>Matricis</title>
+<script>
+/*HEADERJS*/
+</script>
 <style>
 /*THEME*/
+/*HEADERCSS*/
 /* The list is on the desk (canvas). The selected task is a sheet of paper on the desk (panel).
    Brass shows only the selection, the current step, a link and the focus. */
 * { box-sizing: border-box; }
@@ -25,12 +29,11 @@ a { color: var(--accent); text-underline-offset: 3px; }
 .warn { color: var(--warn); }
 .bad { color: var(--bad); }
 
-header { display: flex; flex-wrap: wrap; align-items: baseline; gap: 0 20px; padding: 14px 0 12px; }
-.hint { margin-left: auto; }
-#updated { min-width: 13ch; text-align: right; font-variant-numeric: tabular-nums; }
-#message { margin-bottom: 12px; padding: 8px 12px; border: 1px solid var(--bad); border-radius: 6px; color: var(--bad); }
+.hint { overflow: hidden; text-overflow: ellipsis; }
+#updated { flex: none; min-width: 13ch; text-align: right; font-variant-numeric: tabular-nums; }
+#message { margin: 12px 0; padding: 8px 12px; border: 1px solid var(--bad); border-radius: 6px; color: var(--bad); }
 
-.states { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); border-block: 1px solid var(--line); font-size: 13px; }
+.states { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); min-height: 41px; border-bottom: 1px solid var(--line); font-size: 13px; }
 .state { min-width: 0; padding: 9px 20px; overflow-wrap: anywhere; }
 .state:first-child { padding-left: 0; }
 .state + .state { border-left: 1px solid var(--line); }
@@ -183,7 +186,8 @@ summary { cursor: pointer; }
   .lanes { column-gap: 56px; }
 }
 @media (min-width: 900px) {
-  main { display: flex; flex-direction: column; height: 100vh; }
+  body { display: flex; flex-direction: column; height: 100vh; }
+  main { display: flex; flex: 1; flex-direction: column; min-height: 0; }
   .work { display: grid; flex: 1; grid-template-columns: 340px minmax(0, 1fr); gap: 24px; min-height: 0; }
   #board, #detail { overflow-y: auto; }
   /* A redraw replaces the rows. Without this line, the browser then moves the list. */
@@ -195,8 +199,7 @@ summary { cursor: pointer; }
 }
 @media (max-width: 899px) {
   main { padding: 0 16px 24px; }
-  .hint { flex-basis: 100%; order: 1; margin: 0; }
-  #updated { margin-left: auto; }
+  .hint { display: none; }
   .column h2 { padding-inline: 0; }
   .task { padding-inline: 8px; }
   #board { padding: 20px 0 24px; }
@@ -211,13 +214,14 @@ summary { cursor: pointer; }
 </style>
 </head>
 <body>
-<main>
-<header>
-<h1>Matricis</h1>
-<a href="/ui/changes">Changes</a>
+<header class="app-header">
+<!--TABS-->
+<div class="side">
 <span class="hint muted">Approve, answer and push in Telegram. This page only shows the tasks.</span>
 <span id="updated" class="muted"></span>
+</div>
 </header>
+<main>
 <div id="message" role="alert" hidden></div>
 <div id="states" class="states" role="status"></div>
 <div class="work">
@@ -599,7 +603,7 @@ async function poll() {
     message.textContent = error.message; message.hidden = false;
   }
 }
-poll(); setInterval(poll, 5000);
+poll().finally(() => document.dispatchEvent(new Event("matricis-drawn"))); setInterval(poll, 5000);
 })();
 </script>
 </body>

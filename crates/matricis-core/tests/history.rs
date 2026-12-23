@@ -3,6 +3,7 @@
 use matricis_core::history::{commits, History, Status, View};
 use std::path::{Path, PathBuf};
 use std::process::Command;
+use std::sync::Arc;
 
 struct Repo(PathBuf);
 
@@ -42,7 +43,7 @@ impl Repo {
         self.git(&["rev-parse", "HEAD"])
     }
 
-    fn view(&self, sha: &str, scope: &str) -> View {
+    fn view(&self, sha: &str, scope: &str) -> Arc<View> {
         let view = History::default().view(&self.0, sha, scope).unwrap();
         view.expect("the commit exists")
     }
@@ -251,4 +252,18 @@ fn text_that_is_no_commit_id_never_goes_to_git() {
         assert!(view(text).is_none(), "{text}");
     }
     assert!(view(&sha).is_some());
+}
+
+#[test]
+fn a_second_read_of_a_view_does_not_start_git() {
+    let repo = Repo::new("cache");
+    repo.write(&[("a.py", "x = 1\n")]);
+    let sha = repo.commit("First");
+    let mut history = History::default();
+    let read = |history: &mut History, sha: &str| history.view(&repo.0, sha, "").unwrap();
+    assert!(read(&mut history, &sha).is_some());
+    std::fs::rename(repo.0.join(".git"), repo.0.join("gone")).unwrap();
+    assert!(read(&mut history, &sha).is_some());
+    // Git must find the commit of a short id each time.
+    assert!(read(&mut history, &sha[..12]).is_none());
 }

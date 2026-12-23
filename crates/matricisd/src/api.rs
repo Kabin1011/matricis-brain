@@ -530,6 +530,12 @@ const UI_AUTH_SLOT: &str = "/*AUTH*/";
 /// Color tokens that the pages share.
 static UI_THEME: &str = include_str!("../ui/theme.css");
 const UI_THEME_SLOT: &str = "/*THEME*/";
+/// The header with the tabs. All pages share it, so nothing moves when the reader changes the tab.
+const UI_HEADER: [(&str, &str); 3] = [
+    ("/*HEADERJS*/", include_str!("../ui/header.js")),
+    ("/*HEADERCSS*/", include_str!("../ui/header.css")),
+    ("<!--TABS-->", include_str!("../ui/header.html")),
+];
 const UI_TOKEN_SLOT: &str = r#"<meta name="matricis-token" content="">"#;
 
 /// Return true if the request is a top-level page load that the user started: an address typed
@@ -545,8 +551,17 @@ fn user_page_load(headers: &HeaderMap) -> bool {
 /// (D-013). The guard already accepts only a local Host header (no DNS rebinding), the page
 /// cannot be framed, and another site cannot read the response. A local program can read the
 /// token file of the user in any case.
-fn ui_page(html: &str, headers: &HeaderMap, token: &str) -> String {
-    let page = html
+fn ui_page(html: &str, path: &str, headers: &HeaderMap, token: &str) -> String {
+    let mut page = html.to_owned();
+    for (slot, text) in UI_HEADER {
+        page = page.replacen(slot, text, 1);
+    }
+    let page = page
+        .replacen(
+            &format!(r#"<a href="{path}">"#),
+            &format!(r#"<a href="{path}" aria-current="page">"#),
+            1,
+        )
         .replacen(UI_THEME_SLOT, UI_THEME, 1)
         .replacen(UI_AUTH_SLOT, UI_AUTH, 1);
     if user_page_load(headers) {
@@ -561,11 +576,16 @@ fn ui_page(html: &str, headers: &HeaderMap, token: &str) -> String {
 }
 
 async fn ui(State(state): State<AppState>, headers: HeaderMap) -> Response {
-    ui_response(ui_page(TASKS_HTML, &headers, &state.0.token))
+    ui_response(ui_page(TASKS_HTML, "/ui", &headers, &state.0.token))
 }
 
 async fn ui_changes(State(state): State<AppState>, headers: HeaderMap) -> Response {
-    ui_response(ui_page(CHANGES_HTML, &headers, &state.0.token))
+    ui_response(ui_page(
+        CHANGES_HTML,
+        "/ui/changes",
+        &headers,
+        &state.0.token,
+    ))
 }
 
 #[derive(Deserialize)]
@@ -1296,7 +1316,7 @@ fn live_sessions(conn: &Connection, now: chrono::DateTime<Utc>) -> rusqlite::Res
 #[cfg(test)]
 mod tests {
     use super::{
-        ui_page, HeaderMap, CHANGES_HTML, TASKS_HTML, UI_AUTH, UI_AUTH_SLOT, UI_THEME,
+        ui_page, HeaderMap, CHANGES_HTML, TASKS_HTML, UI_AUTH, UI_AUTH_SLOT, UI_HEADER, UI_THEME,
         UI_THEME_SLOT, UI_TOKEN_SLOT,
     };
 
@@ -1309,7 +1329,7 @@ mod tests {
         assert!(UI_AUTH.contains("run: matricis ui"));
         for html in [TASKS_HTML, CHANGES_HTML] {
             assert_eq!(html.matches(UI_AUTH_SLOT).count(), 1);
-            assert!(ui_page(html, &HeaderMap::new(), "").contains(UI_AUTH));
+            assert!(ui_page(html, "/ui", &HeaderMap::new(), "").contains(UI_AUTH));
         }
     }
 
@@ -1319,7 +1339,23 @@ mod tests {
         for html in [TASKS_HTML, CHANGES_HTML] {
             assert_eq!(html.matches(UI_THEME_SLOT).count(), 1);
             assert!(!html.contains("--bg:"));
-            assert!(ui_page(html, &HeaderMap::new(), "").contains(UI_THEME));
+            assert!(ui_page(html, "/ui", &HeaderMap::new(), "").contains(UI_THEME));
+        }
+    }
+
+    /// The header must not move when the reader changes the tab. Thus no page has its own header.
+    #[test]
+    fn dashboard_pages_share_the_header() {
+        for (html, path) in [(TASKS_HTML, "/ui"), (CHANGES_HTML, "/ui/changes")] {
+            let page = ui_page(html, path, &HeaderMap::new(), "");
+            for (slot, _) in UI_HEADER {
+                assert_eq!(html.matches(slot).count(), 1);
+                assert!(!page.contains(slot));
+            }
+            assert!(!html.contains("<h1>"));
+            assert_eq!(page.matches(r#"aria-current="page">"#).count(), 1);
+            assert!(page.contains(&format!(r#"<a href="{path}" aria-current="page">"#)));
+            assert!(html.contains("matricis-drawn"));
         }
     }
 
@@ -1334,7 +1370,7 @@ mod tests {
     fn page_has_the_token_only_for_a_user_page_load() {
         let token = "ab".repeat(32);
         for html in [TASKS_HTML, CHANGES_HTML] {
-            let page = |headers: &HeaderMap| ui_page(html, headers, &token);
+            let page = |headers: &HeaderMap| ui_page(html, "/ui", headers, &token);
             assert_eq!(html.matches(UI_TOKEN_SLOT).count(), 1);
             for site in ["none", "same-origin"] {
                 assert!(page(&headers(site, "document")).contains(&token));

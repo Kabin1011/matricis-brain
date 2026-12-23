@@ -1,0 +1,18 @@
+/* The daemon puts this text in each dashboard page. The header must be the same on each page:
+   same height, same place, same tabs. A page only fills the part with the class "side". */
+.app-header { display: flex; align-items: center; gap: 24px; height: 53px; padding: 0 24px; border-bottom: 1px solid var(--line); font-size: 14px; line-height: 20px; white-space: nowrap; view-transition-name: app-header; }
+.app-header h1 { margin: 0; font-size: 15px; font-weight: 600; line-height: 20px; }
+.app-header nav { display: flex; align-self: stretch; gap: 20px; }
+.app-header nav a { display: flex; align-items: center; margin-bottom: -1px; padding-top: 2px; border-bottom: 2px solid transparent; color: var(--muted); text-decoration: none; }
+.app-header nav a:hover { color: var(--text); }
+.app-header nav a[aria-current] { border-color: var(--accent); color: var(--text); }
+.app-header .side { display: flex; align-items: center; justify-content: flex-end; gap: 20px; flex: 1; min-width: 0; }
+@media (max-width: 899px) { .app-header { gap: 16px; padding: 0 16px; } }
+
+/* A change of the tab. The header does not move. The old page stays until the new page has its
+   content (see header.js), so no empty page shows between them. */
+@view-transition { navigation: auto; }
+::view-transition { pointer-events: none; }
+::view-transition-group(*), ::view-transition-old(*), ::view-transition-new(*) { animation-duration: 90ms; }
+::view-transition-old(app-header) { display: none; }
+::view-transition-new(app-header) { animation: none; }
