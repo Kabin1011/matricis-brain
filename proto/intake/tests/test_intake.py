@@ -582,6 +582,15 @@ class RepeatTests(Base):
                                                              "The clock is correct."))])
         self.assertEqual(self.store.draft(3)["draft"]["same"]["adds"], ["Ghi chú:  Bấm hai lần"])
 
+    def test_equal_words_remove_the_doubt_of_the_model(self):
+        chat = {"messages": [message(1, "đồng hồ ở trang chủ bị trễ một tiếng", picture="")], "drafts": [draft()]}
+        self.read("x", chat)
+        self.read("y", chat, same=[match("N1", "T-0001", certain=False)])
+        self.read("z", chat)
+        self.assertEqual(self.states(), ["draft", "duplicate", "draft"], "words alone do not join two tasks")
+        self.ask.same = [match("T-0003", "T-0001", certain=False)]
+        self.assertEqual(repeats.compare_open(self.store, "sonnet", self.ask), ([3], []))
+
     def test_chain_goes_to_the_first_task(self):
         self.read("x", extraction())
         self.read("y", extraction(), same=[match("N2", "N1"), match("N1", "T-0001")])
