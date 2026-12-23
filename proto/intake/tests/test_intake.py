@@ -588,7 +588,7 @@ class RpiTests(Base):
         rpi.make_plan(self.store, self.config, 1, FakeClaude(research(), plan()))
         page, acts = mock.MagicMock(), []
         page.__enter__.return_value = page
-        page.look.return_value, page.picture.return_value = {"text": "giờ mới"}, PNG
+        page.look.return_value, page.picture.return_value = {"text": "giờ mới", "controls": ["", "", "", "3 | button | Lưu"]}, PNG
         page.act.side_effect = lambda action: acts.append((action["do"], action["control"]))
         product = mock.MagicMock(side_effect=error)
         config = pipeline.Config(self.clone, checks=(PASSES,), browser={"start": "x", "url": "http://localhost:1", "when": [files]})
@@ -605,6 +605,7 @@ class RpiTests(Base):
         result, acts = self.use(edit(), self.seen("cannot_tell", "click", "wait", done=False), self.seen())
         self.assertEqual(acts, [("open", -1), ("click", 3), ("wait", 3)])
         self.assertTrue(result["passed"])
+        self.assertEqual(result["browser"]["actions"][0], {"do": "click", "control": 3, "text": "", "on": "3 | button | Lưu", "result": "done"})
         self.assertIn("The page shows the new time.", self.ask.reported)
         self.assertIn("actions_before", self.ask.calls[-1]["text"])
         [(path, caption)] = cards.pictures(self.store.plan(1))

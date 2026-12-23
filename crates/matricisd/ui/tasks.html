@@ -757,6 +757,7 @@ function planText(task, body) {
     section("Requirements", many(plan.requirements).map(item => item.id + ": " + item.text)),
     many(plan.steps).length ? [el("h4", null, "Steps"), list(plan.steps.map(step => el("span", null, step.title, step.change ? el("p", { class: "muted" }, step.change) : null, files(step.files))), "ol")] : null,
     section("Tests", many(plan.tests).map(test => el("span", null, test.requirement + ": " + test.check, files([test.file])))),
+    section("Actions in the browser", many((data.browser || {}).actions).map(item => [item.do, (item.on || "").replace(/^\d+ \| /, ""), item.text, item.result === "done" ? "" : item.result].filter(Boolean).join(": "))),
     section("Changed files", many(data.files).map(([state, path]) => path + " (" + (FILE_STATES[state] || state).toLowerCase() + ")")),
     section("Files outside the plan", data.outside_plan),
     section("Planned files without a change", data.not_touched),

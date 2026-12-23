@@ -393,7 +393,10 @@ def _use(store: Store, config: Config, row: dict, folder, files, ask) -> tuple[d
                 stats.append(dict(used, step="browser"))
                 if answer["done"] or not answer["actions"]:
                     break
+                labels = dict(enumerate(view.get("controls", [])))
                 for action in answer["actions"][:5]:
+                    # The numbers change with the page. The label tells the owner later which control it was.
+                    action = dict(action, on=labels.get(action["control"], ""))
                     try:
                         page.act(action)
                         done.append(dict(action, result="done"))
@@ -401,8 +404,9 @@ def _use(store: Store, config: Config, row: dict, folder, files, ask) -> tuple[d
                         done.append(dict(action, result=str(error)))
                         break
     except browser.BrowserError as error:
-        return {"error": str(error), "results": [], "problems": [], "folder": str(pictures)}, stats
-    return {"error": "", "results": answer["results"], "problems": answer["problems"], "folder": str(pictures)}, stats
+        return {"error": str(error), "results": [], "problems": [], "actions": done, "folder": str(pictures)}, stats
+    return {"error": "", "results": answer["results"], "problems": answer["problems"], "actions": done,
+            "folder": str(pictures)}, stats
 
 
 def _short(checks: list[dict]) -> list[dict]:
