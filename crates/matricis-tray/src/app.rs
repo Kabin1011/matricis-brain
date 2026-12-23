@@ -31,7 +31,10 @@ const TIMER: usize = 1;
 const APP_ICON: usize = 1;
 const WM_TRAY: u32 = WM_APP + 1;
 const WM_SHOW: u32 = WM_APP + 2;
-const STARTING: &str = "<!doctype html><meta charset=utf-8><body style='margin:0;height:100vh;display:grid;place-items:center;background:#202020;color:#d8dee9;font:15px system-ui'>Matricis starts.";
+/// The canvas and text colors of `theme.css`, in the order blue, green, red of Windows.
+static CANVAS: u32 = 0x0010_1214;
+static TEXT: u32 = 0x00e6_ecef;
+const STARTING: &str = "<!doctype html><meta charset=utf-8><body style='margin:0;height:100vh;display:grid;place-items:center;background:#141210;color:#efece6;font:15px Segoe UI,system-ui'>Matricis starts.";
 const BOT_SETTINGS: &str = include_str!("../../../proto/intake/bot.example.json");
 
 struct App {
@@ -153,6 +156,9 @@ impl App {
             }
             let dark = 1i32;
             DwmSetWindowAttribute(window, DARK_TITLE, (&raw const dark).cast(), 4);
+            // Windows 10 does not know these two values and ignores them.
+            DwmSetWindowAttribute(window, TITLE_COLOR, (&raw const CANVAS).cast(), 4);
+            DwmSetWindowAttribute(window, TITLE_TEXT_COLOR, (&raw const TEXT).cast(), 4);
             self.window.set(window);
             // Windows ignores the value of the first call when the parent process selected a value.
             ShowWindow(window, SW_SHOW);
@@ -175,7 +181,7 @@ impl App {
             .unwrap_or_default();
         let mut context = self.context.try_borrow_mut().map_err(|e| e.to_string())?;
         let builder = WebViewBuilder::new_with_web_context(&mut context)
-            .with_background_color((0x20, 0x20, 0x20, 0xff))
+            .with_background_color((0x14, 0x12, 0x10, 0xff))
             // The window shows only the page of the daemon and the text at the start.
             .with_navigation_handler(move |url| {
                 url.starts_with(&origin) || url.starts_with("data:") || url.starts_with("about:")
@@ -720,4 +726,6 @@ mod win32 {
     pub const PER_MONITOR_V2: isize = -4;
     /// DWMWA_USE_IMMERSIVE_DARK_MODE
     pub const DARK_TITLE: u32 = 20;
+    pub const TITLE_COLOR: u32 = 35;
+    pub const TITLE_TEXT_COLOR: u32 = 36;
 }

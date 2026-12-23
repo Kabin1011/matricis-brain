@@ -7,78 +7,127 @@
 <title>Matricis</title>
 <style>
 /*THEME*/
+/* The list is on the desk (canvas). The selected task is a sheet of paper on the desk (panel).
+   Brass shows only the selection, the current step, a link and the focus. */
 * { box-sizing: border-box; }
-body { margin: 0; background: var(--bg); color: var(--text); font: 14px/1.5 system-ui, sans-serif; }
-main { max-width: 1280px; margin: 0 auto; padding: 16px 20px 48px; }
-header { display: flex; flex-wrap: wrap; align-items: baseline; gap: 4px 16px; }
-h1 { font-size: 18px; margin: 0; }
-h2 { font-size: 13px; margin: 0; color: #fff; }
-h3 { font-size: 16px; margin: 0; color: #fff; }
-h4 { font-size: 13px; margin: 20px 0 6px; color: #fff; }
-a { color: var(--accent); }
-p { margin: 0 0 6px; }
-.muted { color: var(--muted); font-size: 12px; }
-#message { margin: 12px 0 0; padding: 9px 12px; border: 1px solid var(--bad); border-radius: 6px; color: #ffb5b5; }
+body { margin: 0; background: var(--bg); color: var(--text); font: 15px/1.6 "Segoe UI Variable Text", "Segoe UI", system-ui, sans-serif; scrollbar-color: var(--control) transparent; }
+main { padding: 0 24px; }
+h1, h2, h3, h4 { margin: 0; font-weight: 600; }
+h1, h2, h4 { font-size: 15px; }
+h3 { font-size: 24px; line-height: 1.35; letter-spacing: -0.01em; text-wrap: balance; }
+h4 { margin: 24px 0 4px; }
+p { margin: 0; }
+a { color: var(--accent); text-underline-offset: 3px; }
+:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; border-radius: 4px; }
 [hidden] { display: none !important; }
-.states { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 12px; margin: 16px 0 0; }
-.state { min-width: 0; padding: 10px 12px; border-radius: 8px; background: var(--panel); overflow-wrap: anywhere; }
-.state h2::before { content: ""; display: inline-block; width: 9px; height: 9px; margin-right: 7px; border-radius: 50%; background: var(--muted); }
-.state.ok h2::before { background: var(--good); }
-.state.attention h2::before { background: var(--warn); }
-.state.problem h2::before { background: var(--bad); }
-.state p { margin: 2px 0 0; }
-.board { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 12px; margin: 16px 0; align-items: start; }
-.column { min-width: 0; padding: 10px; border-radius: 8px; background: var(--panel); }
-.column h2 { display: flex; justify-content: space-between; margin-bottom: 8px; }
-.column h2 span { color: var(--muted); font-weight: 400; }
-.task { display: block; width: 100%; margin-top: 8px; padding: 9px 10px; border: 1px solid var(--line); border-radius: 6px; background: var(--raised); color: var(--text); font: inherit; text-align: left; cursor: pointer; overflow-wrap: anywhere; }
-.task:hover { border-color: var(--muted); }
-.task:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
-.task[aria-pressed="true"] { border-color: var(--accent); }
-.task strong { display: block; color: #fff; font-weight: 600; }
-.more { margin-top: 8px; padding: 0; border: 0; background: none; color: var(--accent); font: inherit; font-size: 12px; cursor: pointer; }
-#detail { padding: 16px; border-radius: 8px; background: var(--panel); overflow-wrap: anywhere; }
-.facts { display: flex; flex-wrap: wrap; gap: 2px 20px; margin-top: 4px; }
-.facts b { color: var(--text); font-weight: 500; }
-.steps { display: grid; grid-template-columns: repeat(5, minmax(0, 1fr)); margin: 18px 0 4px; padding: 0; list-style: none; text-align: center; font-size: 12px; color: var(--muted); }
-.steps li { position: relative; padding-top: 22px; }
-.steps li::before { content: ""; position: absolute; top: 2px; left: 50%; width: 14px; height: 14px; margin-left: -7px; border: 2px solid var(--line); border-radius: 50%; background: var(--panel); z-index: 1; }
-.steps li + li::after { content: ""; position: absolute; top: 8px; right: 50%; width: 100%; height: 2px; background: var(--line); }
-.steps .done { color: var(--text); }
-.steps .done::before { border-color: var(--good); background: var(--good); }
-.steps .now { color: #fff; font-weight: 600; }
-.steps .now::before { border-color: var(--accent); background: var(--accent); }
-.steps .failed { color: #fff; font-weight: 600; }
-.steps .failed::before { border-color: var(--bad); background: var(--bad); }
-.box { margin-top: 16px; padding: 10px 12px; border: 1px solid var(--warn); border-radius: 6px; }
-.box h4 { margin-top: 0; }
-#detail .columns ul, #detail .columns ol, .box ul { margin: 0; padding-left: 20px; }
-.columns li + li, .box li + li { margin-top: 4px; }
-p.files { margin-top: 12px; }
-.text { white-space: pre-wrap; }
-.files { color: var(--muted); font: 12px/1.6 ui-monospace, Consolas, monospace; }
+.muted { color: var(--muted); font-size: 13px; }
 .good { color: var(--good); }
-.bad { color: var(--bad); }
 .warn { color: var(--warn); }
-.columns { display: grid; grid-template-columns: minmax(0, 3fr) minmax(0, 2fr); gap: 0 32px; }
-pre { max-height: 320px; margin: 6px 0 0; padding: 10px; overflow: auto; border-radius: 6px; background: var(--bg); font: 12px/1.5 ui-monospace, Consolas, monospace; white-space: pre-wrap; }
+.bad { color: var(--bad); }
+
+header { display: flex; flex-wrap: wrap; align-items: baseline; gap: 0 20px; padding: 14px 0 12px; }
+.hint { margin-left: auto; }
+#updated { min-width: 13ch; text-align: right; font-variant-numeric: tabular-nums; }
+#message { margin-bottom: 12px; padding: 8px 12px; border: 1px solid var(--bad); border-radius: 6px; color: var(--bad); }
+
+.states { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); border-block: 1px solid var(--line); font-size: 13px; }
+.state { min-width: 0; padding: 9px 20px; overflow-wrap: anywhere; }
+.state:first-child { padding-left: 0; }
+.state + .state { border-left: 1px solid var(--line); }
+.state h2 { display: inline; margin-right: 8px; font-size: 13px; font-weight: 400; color: var(--muted); }
+.state p:not(.muted), .state.ok p { display: inline; margin-right: 8px; }
+/* The shape changes with the state, not only the color. */
+.state h2::before { content: ""; display: inline-block; width: 8px; height: 8px; margin-right: 8px; border: 1px solid var(--muted); border-radius: 50%; }
+.state.attention h2::before { border-color: var(--warn); border-radius: 0; background: var(--warn); transform: rotate(45deg); }
+.state.problem h2::before { border-color: var(--bad); background: var(--bad); }
+.state.attention p:not(.muted) { color: var(--warn); font-weight: 600; }
+.state.problem p:not(.muted) { color: var(--bad); font-weight: 600; }
+
+.column + .column { margin-top: 24px; }
+.column h2 { display: flex; justify-content: space-between; padding: 0 12px 6px; border-bottom: 1px solid var(--line); }
+.column h2 span { color: var(--muted); font-weight: 400; font-variant-numeric: tabular-nums; }
+.column.empty h2 { color: var(--muted); font-weight: 400; }
+.task { display: grid; grid-template-columns: 52px minmax(0, 1fr); gap: 0 8px; width: 100%; padding: 10px 12px; border: 0; border-bottom: 1px solid var(--line); background: none; color: var(--text); font: inherit; line-height: 1.5; text-align: left; cursor: pointer; overflow-wrap: anywhere; }
+.task:hover { background: var(--panel); }
+.task:focus-visible { outline-offset: -2px; }
+.task[aria-pressed="true"] { border-color: transparent; border-radius: 6px; background: var(--raised); box-shadow: inset 0 0 0 1px var(--accent); }
+.task strong { font-weight: 400; }
+.task[aria-pressed="true"] strong, .waiting .task strong { font-weight: 600; }
+.task .id { padding-top: 1px; color: var(--muted); font-size: 13px; font-variant-numeric: tabular-nums; }
+.task[aria-pressed="true"] .id { color: var(--accent); }
+.task .muted { grid-column: 2; }
+.more { margin: 8px 12px 0; padding: 0; border: 0; background: none; color: var(--accent); font: inherit; font-size: 13px; text-decoration: underline; text-underline-offset: 3px; cursor: pointer; }
+
+#detail { container-type: inline-size; padding: 24px 32px 40px; border: 1px solid var(--line); border-radius: 8px; background: var(--panel); overflow-wrap: anywhere; }
+h3 .id { margin-right: 4px; color: var(--muted); font-weight: 400; }
+h3 + p { margin-top: 4px; }
+.facts { display: flex; flex-wrap: wrap; gap: 2px 20px; margin-top: 8px; }
+.facts b { color: var(--text); font-weight: 400; }
+.box { margin-top: 20px; padding: 14px 18px 16px; border: 1px solid var(--warn); border-radius: 6px; background: var(--raised); }
+.box h4 { margin-top: 0; }
+.steps { display: grid; grid-template-columns: repeat(5, minmax(min-content, 1fr)); gap: 6px; overflow-wrap: normal; margin: 24px 0 0; padding: 0; list-style: none; color: var(--muted); font-size: 13px; }
+.steps li { padding-top: 6px; border-top: 3px solid var(--line); }
+.steps .done { border-color: var(--muted); color: var(--text); }
+.steps .now { border-color: var(--accent); color: var(--accent); font-weight: 600; }
+.steps .failed { border-color: var(--bad); color: var(--bad); font-weight: 600; }
+.columns { display: grid; gap: 24px 40px; margin-top: 28px; }
+.columns > div { min-width: 0; max-width: 70ch; }
+.columns > div > h4:first-child { margin-top: 0; }
+#detail ul, .columns ol { margin: 0; padding-left: 20px; }
+#detail li::marker { color: var(--muted); }
+.columns li + li, .box li + li { margin-top: 4px; }
+.text { white-space: pre-wrap; }
+.files, code, pre { font: 13px/1.6 "Cascadia Code", Consolas, ui-monospace, monospace; }
+.files { color: var(--muted); }
+p.files { margin-top: 12px; }
+pre { max-height: 320px; margin: 6px 0; padding: 12px; overflow: auto; border-radius: 6px; background: var(--bg); white-space: pre-wrap; }
 summary { cursor: pointer; }
-table { border-collapse: collapse; font-size: 13px; }
-td, th { padding: 4px 16px 4px 0; border-bottom: 1px solid var(--line); text-align: left; font-weight: 400; }
+table { margin-bottom: 6px; border-collapse: collapse; font-size: 13px; }
+td, th { padding: 4px 20px 4px 0; border-bottom: 1px solid var(--line); text-align: left; font-weight: 400; }
 th { color: var(--muted); }
 td.number, th.number { text-align: right; font-variant-numeric: tabular-nums; }
-@media (max-width: 900px) { .board { grid-template-columns: repeat(2, minmax(0, 1fr)); } .columns { grid-template-columns: minmax(0, 1fr); } }
-@media (max-width: 760px) { .states { grid-template-columns: minmax(0, 1fr); } }
-@media (max-width: 520px) { .board { grid-template-columns: minmax(0, 1fr); } main { padding: 12px; } }
+@container (min-width: 720px) {
+  .columns { grid-template-columns: minmax(0, 8fr) minmax(0, 5fr); }
+  .columns > div + div { font-size: 14px; }
+}
+@media (min-width: 900px) {
+  main { display: flex; flex-direction: column; height: 100vh; }
+  .work { display: grid; flex: 1; grid-template-columns: 340px minmax(0, 1fr); gap: 24px; min-height: 0; }
+  #board, #detail { overflow-y: auto; }
+  #board { margin-left: -12px; padding: 20px 8px 24px 0; }
+  #detail { margin: 16px 0; }
+}
+@media (max-width: 899px) {
+  main { padding: 0 16px 24px; }
+  .hint { flex-basis: 100%; order: 1; margin: 0; }
+  #updated { margin-left: auto; }
+  .column h2 { padding-inline: 0; }
+  .task { padding-inline: 8px; }
+  #board { padding: 20px 0 24px; }
+  #detail { padding: 20px 16px 28px; }
+}
+@media (max-width: 760px) {
+  .states { grid-template-columns: minmax(0, 1fr); }
+  .state { padding-inline: 0; }
+  .state + .state { border-top: 1px solid var(--line); border-left: 0; }
+}
+@media (prefers-reduced-motion: no-preference) { .task { transition: background-color 120ms; } }
 </style>
 </head>
 <body>
 <main>
-<header><h1>Matricis</h1><a href="/ui/diagnostics">Diagnostics</a><span class="muted">Approve, answer and push in Telegram. This page only shows the tasks.</span><span id="updated" class="muted"></span></header>
+<header>
+<h1>Matricis</h1>
+<a href="/ui/diagnostics">Diagnostics</a>
+<span class="hint muted">Approve, answer and push in Telegram. This page only shows the tasks.</span>
+<span id="updated" class="muted"></span>
+</header>
 <div id="message" role="alert" hidden></div>
 <div id="states" class="states" role="status"></div>
-<div id="board" class="board"></div>
-<section id="detail" aria-label="Selected task" hidden></section>
+<div class="work">
+<div id="board"></div>
+<section id="detail" aria-label="Selected task" tabindex="0" hidden></section>
+</div>
 </main>
 <script>
 (() => { "use strict";
@@ -91,6 +140,7 @@ const CLOSED_LIMIT = 6;
 const board = document.getElementById("board"), panel = document.getElementById("detail"), message = document.getElementById("message");
 const states = document.getElementById("states");
 let lastStates = "";
+let changedByOwner = false;
 let selected = Number(new URLSearchParams(location.search).get("task")) || null, showAll = false, lastList = "", lastDetail = "";
 
 // All text goes to the page as a text node. The task text comes from other people.
@@ -150,19 +200,22 @@ function drawStates(bot, state) {
 }
 function drawBoard(data) {
   if (!data.available) { board.replaceChildren(el("p", { class: "muted" }, "The intake bot has no data on this computer yet.")); return; }
+  const focused = board.contains(document.activeElement) ? document.activeElement.dataset.task : null;
   board.replaceChildren(...COLUMNS.map(([key, title]) => {
     const tasks = data.tasks.filter(task => task.column === key);
     const shown = key === "closed" && !showAll ? tasks.slice(0, CLOSED_LIMIT) : tasks;
-    return el("section", { class: "column" },
+    return el("section", { class: "column " + (tasks.length ? key : "empty") },
       el("h2", null, title, el("span", null, String(tasks.length))),
-      tasks.length ? null : el("p", { class: "muted" }, "No task."),
       shown.map(task => el("button", { class: "task", type: "button", "data-task": task.number, "aria-pressed": String(task.number === selected), onclick: () => choose(task.number) },
-        el("strong", null, task.id + " " + task.title), el("span", { class: "muted" }, task.note))),
+        el("span", { class: "id" }, task.id), el("strong", null, task.title), el("span", { class: "muted" }, task.note))),
       shown.length < tasks.length ? el("button", { class: "more", type: "button", onclick: () => { showAll = true; drawBoard(data); } }, "Show all " + tasks.length) : null);
   }));
+  // The new buttons replace the old ones, so give the focus back.
+  const again = focused && board.querySelector('[data-task="' + focused + '"]');
+  if (again) again.focus({ preventScroll: true });
 }
 function choose(number) {
-  selected = number;
+  selected = number; changedByOwner = true;
   history.replaceState(null, "", "?task=" + number);
   board.querySelectorAll(".task").forEach(item => item.setAttribute("aria-pressed", String(Number(item.dataset.task) === number)));
   poll();
@@ -232,10 +285,10 @@ function drawDetail(task) {
   if (body) facts.push(["Size", (body.plan || {}).size || "?"], ["Branch", body.branch || "?"], ["From", (body.base || "?") + " at " + String(body.commit || "").slice(0, 8)], ["Cost", money(task.cost_usd)]);
   const warnings = body ? body.warnings : draft.warnings;
   panel.replaceChildren(
-    el("h3", null, task.id + " " + ((body && body.plan && body.plan.title) || task.title)),
+    el("h3", null, el("span", { class: "id" }, task.id), " " + ((body && body.plan && body.plan.title) || task.title)),
     el("p", null, task.note),
     el("div", { class: "facts muted" }, facts.map(([name, value]) => el("span", null, name + ": ", el("b", null, value)))),
-    timeline(task), ...[needs(task)].filter(Boolean),
+    ...[needs(task)].filter(Boolean), timeline(task),
     el("div", { class: "columns" },
       el("div", null, body ? [result(body.result), planParts(body)].flat(3) : null, body ? null : lines("Task", draft.what), body ? null : section("Found in the code", draft.findings)),
       el("div", null,
@@ -246,6 +299,12 @@ function drawDetail(task) {
         task.versions.length > 1 ? section("Plan versions", task.versions.map((version, index) => "Version " + (index + 1) + ": " + version.state + ", " + when(version.changed))) : null)));
   panel.querySelectorAll("details").forEach(item => { item.open = open.has(item.firstChild.textContent); });
   panel.hidden = false;
+  if (changedByOwner) {
+    changedByOwner = false;
+    panel.scrollTop = 0;
+    // In a narrow window, the task is below the list.
+    if (!matchMedia("(min-width: 900px)").matches) panel.scrollIntoView();
+  }
 }
 let turn = 0;
 async function poll() {
