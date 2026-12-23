@@ -2,7 +2,9 @@
 # All files go to a temporary folder. The PATH of the user gets one entry, and the end removes it.
 param(
     [Parameter(Mandatory)] [string] $Setup,
-    [Parameter(Mandatory)] [string] $Version
+    [Parameter(Mandatory)] [string] $Version,
+    # Write a picture of the window to this file.
+    [string] $Picture
 )
 $ErrorActionPreference = 'Stop'
 
@@ -59,6 +61,14 @@ try {
     Assert ($link.TargetPath -eq (Join-Path $bin 'matricis-tray.exe') -and $link.Arguments -eq '--background') 'the app starts at logon'
     Assert (Test-Path (Join-Path $root 'Start Menu\Programs\Matricis.lnk')) 'the Start Menu has the app'
     Wait-For 'the window is open' { (Get-App).MainWindowTitle -eq 'Matricis' }
+    if ($Picture) {
+        Start-Sleep 5
+        Add-Type -AssemblyName System.Windows.Forms, System.Drawing
+        $screen = [Windows.Forms.Screen]::PrimaryScreen.Bounds
+        $bitmap = [Drawing.Bitmap]::new($screen.Width, $screen.Height)
+        [Drawing.Graphics]::FromImage($bitmap).CopyFromScreen($screen.Location, [Drawing.Point]::Empty, $screen.Size)
+        $bitmap.Save($Picture, [Drawing.Imaging.ImageFormat]::Png)
+    }
 
     Write-Host '== the app starts the daemon again'
     Get-Process matricisd | Where-Object Path -eq (Join-Path $bin 'matricisd.exe') | Stop-Process -Force

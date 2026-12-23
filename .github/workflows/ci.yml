@@ -60,11 +60,17 @@ jobs:
       - run: cargo build --release --locked -p matricis-setup
         env:
           MATRICIS_PROGRAMS: ${{ github.workspace }}/target/release
-      - run: tools/smoke-test.ps1 -Setup target/release/MatricisSetup.exe -Version $env:MATRICIS_VERSION
+      - run: tools/smoke-test.ps1 -Setup target/release/MatricisSetup.exe -Version $env:MATRICIS_VERSION -Picture $PWD/window.png
       - uses: actions/upload-artifact@v7
         with:
           name: MatricisSetup
           path: target/release/MatricisSetup.exe
+          retention-days: 7
+
+      - uses: actions/upload-artifact@v7
+        with:
+          name: window
+          path: window.png
           retention-days: 7
 
   release:
