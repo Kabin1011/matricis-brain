@@ -6,7 +6,7 @@ use crate::paths;
 use crate::shellwrite::{self, SnapshotStore};
 use axum::body::Bytes;
 use axum::extract::{DefaultBodyLimit, Request, State};
-use axum::http::{header, HeaderValue, Method, StatusCode};
+use axum::http::{header, HeaderMap, HeaderValue, Method, StatusCode};
 use axum::middleware::{self, Next};
 use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post};
@@ -16,8 +16,9 @@ use matricis_core::{router, store, PROTOCOL_VERSION};
 use rusqlite::Connection;
 use serde::Deserialize;
 use serde_json::{json, Value};
+use std::collections::HashMap;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::Duration;
 use std::time::Instant;
@@ -29,6 +30,43 @@ pub const MAX_BODY_BYTES: usize = 4 * 1024 * 1024;
 pub const DEFAULT_K: i64 = 5;
 /// Maximum length of a route query in characters.
 pub const MAX_QUERY_CHARS: usize = 4000;
+/// Number of route results that UserPromptSubmit injection adds.
+pub const ROUTE_INJECT_K: usize = 3;
+/// Maximum characters of the description of one injected route result.
+const ROUTE_INJECT_TEXT_CHARS: usize = 120;
+/// A hook handler that runs longer than this time counts as stuck.
+pub const HOOK_STUCK_AFTER: Duration = Duration::from_secs(10);
+/// Maximum number of hook handlers that run at the same time. Above it, a hook gets the reply
+/// "none" at once and no work is done. This stops a stuck handler from using all blocking threads.
+pub const MAX_HOOKS_IN_FLIGHT: usize = 64;
+
+/// One hook handler that runs now. Metadata only: no prompt, path or tool input.
+struct InFlight {
+    started: Instant,
+    event: String,
+    stage: &'static str,
+}
+
+/// Records a running hook handler. Drop removes the record.
+pub struct HookTrack {
+    state: AppState,
+    id: u64,
+}
+
+impl HookTrack {
+    /// Set the step that the handler does now: engine, shell, db or inject.
+    fn stage(&self, stage: &'static str) {
+        if let Some(entry) = lock(&self.state.0.hooks_in_flight).get_mut(&self.id) {
+            entry.stage = stage;
+        }
+    }
+}
+
+impl Drop for HookTrack {
+    fn drop(&mut self) {
+        lock(&self.state.0.hooks_in_flight).remove(&self.id);
+    }
+}
 
 struct Shared {
     token: String,
@@ -44,7 +82,12 @@ struct Shared {
     snapshots: Mutex<SnapshotStore>,
     /// Time limit for one git call of the shell-write detection, in milliseconds.
     git_timeout_ms: AtomicU64,
+    /// Default for route injection when the hook request does not say it.
+    route_inject: AtomicBool,
     port: AtomicU64,
+    /// Hook handlers that run now, by id. Only short locks use it, never together with another lock.
+    hooks_in_flight: Mutex<HashMap<u64, InFlight>>,
+    next_hook_id: AtomicU64,
     /// Signal for a graceful daemon stop.
     shutdown: Notify,
 }
@@ -75,9 +118,56 @@ impl AppState {
             db_path,
             snapshots: Mutex::new(SnapshotStore::new()),
             git_timeout_ms: AtomicU64::new(shellwrite::GIT_TIMEOUT.as_millis() as u64),
+            route_inject: AtomicBool::new(false),
             port: AtomicU64::new(crate::config::DEFAULT_PORT as u64),
+            hooks_in_flight: Mutex::new(HashMap::new()),
+            next_hook_id: AtomicU64::new(1),
             shutdown: Notify::new(),
         }))
+    }
+
+    /// Record the start of a hook handler.
+    pub fn track_hook(&self, event: &str) -> HookTrack {
+        let id = self.0.next_hook_id.fetch_add(1, Ordering::Relaxed);
+        let entry = InFlight {
+            started: Instant::now(),
+            event: event.chars().take(40).collect(),
+            stage: "queued",
+        };
+        lock(&self.0.hooks_in_flight).insert(id, entry);
+        HookTrack {
+            state: self.clone(),
+            id,
+        }
+    }
+
+    /// Number of hook handlers that run now.
+    pub fn hooks_in_flight(&self) -> usize {
+        lock(&self.0.hooks_in_flight).len()
+    }
+
+    /// Hook handlers that run longer than `HOOK_STUCK_AFTER`, oldest first (at most 10).
+    pub fn stuck_hooks(&self) -> Vec<Value> {
+        self.hooks_older_than(HOOK_STUCK_AFTER)
+    }
+
+    /// Hook handlers that run longer than `limit`, oldest first (at most 10).
+    pub fn hooks_older_than(&self, limit: Duration) -> Vec<Value> {
+        let now = Instant::now();
+        let mut stuck: Vec<(u64, Value)> = lock(&self.0.hooks_in_flight)
+            .values()
+            .filter_map(|entry| {
+                let age = now.saturating_duration_since(entry.started);
+                (age >= limit).then(|| {
+                    (
+                        age.as_secs(),
+                        json!({"event": entry.event, "stage": entry.stage, "age_s": age.as_secs()}),
+                    )
+                })
+            })
+            .collect();
+        stuck.sort_by_key(|item| std::cmp::Reverse(item.0));
+        stuck.into_iter().take(10).map(|(_, value)| value).collect()
     }
 
     /// Wait for a graceful stop request.
@@ -94,6 +184,66 @@ impl AppState {
         self.0
             .git_timeout_ms
             .store(timeout.as_millis() as u64, Ordering::Relaxed);
+    }
+
+    /// Set the default for route injection in UserPromptSubmit (config `route_inject`).
+    pub fn set_route_inject(&self, on: bool) {
+        self.0.route_inject.store(on, Ordering::Relaxed);
+    }
+
+    /// Add the top route results for the prompt to a UserPromptSubmit reply.
+    /// The prompt is read only for the route. It is never stored. Each failure skips the injection.
+    fn inject_route(&self, tool: &str, payload: &Value, reply: &mut hooks::HookReply) {
+        if payload.get("hook_event_name").and_then(Value::as_str) != Some("UserPromptSubmit")
+            || reply.action == "deny"
+        {
+            return;
+        }
+        let Some(prompt) = payload.get("prompt").and_then(Value::as_str) else {
+            return;
+        };
+        let query: String = prompt.chars().take(MAX_QUERY_CHARS).collect();
+        if query.trim().is_empty() {
+            return;
+        }
+        let Some(cwd) = payload.get("cwd").and_then(Value::as_str) else {
+            return;
+        };
+        let Some(roots) = paths::find_roots(&paths::clean(cwd)) else {
+            return;
+        };
+        let repo_id = router::repo_id_for(Path::new(&roots.main));
+        let started = Instant::now();
+        let items = {
+            let conn = lock(&self.0.read_db);
+            router::route(&conn, &query, ROUTE_INJECT_K, Some(&repo_id))
+        };
+        let Ok(items) = items else {
+            return;
+        };
+        let text = route_inject_text(&items);
+        let session = payload
+            .get("session_id")
+            .and_then(Value::as_str)
+            .map(|id| format!("{tool}:{id}"));
+        let detail = json!({
+            "results": items.iter().filter(|item| item.score > 0.0).count(),
+            "dur_us": started.elapsed().as_micros() as u64,
+        });
+        let _ = hooks::write_db(
+            &mut lock(&self.0.db),
+            &[hooks::DbWrite::Event {
+                at: Utc::now().to_rfc3339(),
+                session_id: session,
+                kind: "ROUTE_INJECT",
+                rel_path: None,
+                tool_name: None,
+                detail: Some(detail),
+            }],
+        );
+        if let Some(text) = text {
+            hooks::append_context(reply, &text);
+        }
     }
 
     /// Set the listening port used by the browser route guard.
@@ -119,13 +269,16 @@ impl AppState {
         tool: &str,
         payload: &Value,
         started: Instant,
+        track: &HookTrack,
     ) -> Result<hooks::HookReply, HookError> {
+        track.stage("engine");
         let mut plan = {
             let mut engine = lock(&self.0.engine);
             hooks::handle(&mut engine, tool, payload, Utc::now())?
         };
         // The git calls run outside of the engine lock. Other hooks do not wait for them.
         if let Some(step) = plan.shell.take() {
+            track.stage("shell");
             self.shell_step(step, &mut plan);
         }
         let duration = started.elapsed().as_micros() as u64;
@@ -138,6 +291,7 @@ impl AppState {
                 *detail = Some(value);
             }
         }
+        track.stage("db");
         if let Err(error) = hooks::write_db(&mut lock(&self.0.db), &plan.db) {
             // The coordinator in memory is the truth. A log error must not change the reply.
             eprintln!("matricisd: database write failed: {error}");
@@ -307,9 +461,16 @@ fn bearer_ok(request: &Request, token: &str) -> bool {
 }
 
 async fn health(State(state): State<AppState>) -> Json<Value> {
-    Json(
-        json!({"protocol_version": PROTOCOL_VERSION, "status": "ok", "token_fingerprint": crate::config::token_fingerprint(&state.0.token), "config_dir": state.0.config_dir}),
-    )
+    let stuck = state.stuck_hooks();
+    let status = if stuck.is_empty() { "ok" } else { "stuck" };
+    Json(json!({
+        "protocol_version": PROTOCOL_VERSION,
+        "status": status,
+        "token_fingerprint": crate::config::token_fingerprint(&state.0.token),
+        "config_dir": state.0.config_dir,
+        "hooks_in_flight": state.hooks_in_flight(),
+        "hooks_stuck": stuck,
+    }))
 }
 
 async fn shutdown(State(state): State<AppState>) -> Json<Value> {
@@ -318,9 +479,35 @@ async fn shutdown(State(state): State<AppState>) -> Json<Value> {
 }
 
 static UI_HTML: &str = include_str!("../ui/index.html");
+const UI_TOKEN_SLOT: &str = r#"<meta name="matricis-token" content="">"#;
 
-async fn ui() -> Response {
-    let mut response = Response::new(UI_HTML.into());
+/// Return true if the request is a top-level page load that the user started: an address typed
+/// in the browser, a bookmark, or a link on the dashboard itself. A page of another site gives
+/// `Sec-Fetch-Site: cross-site` and does not get the token.
+fn user_page_load(headers: &HeaderMap) -> bool {
+    let value = |name: &str| headers.get(name).and_then(|v| v.to_str().ok());
+    matches!(value("sec-fetch-site"), Some("none") | Some("same-origin"))
+        && value("sec-fetch-dest") == Some("document")
+}
+
+/// Build the dashboard page. For a page load that the user started, put the token in the page
+/// (D-013). The guard already accepts only a local Host header (no DNS rebinding), the page
+/// cannot be framed, and another site cannot read the response. A local program can read the
+/// token file of the user in any case.
+fn ui_page(headers: &HeaderMap, token: &str) -> String {
+    if user_page_load(headers) {
+        UI_HTML.replacen(
+            UI_TOKEN_SLOT,
+            &format!(r#"<meta name="matricis-token" content="{token}">"#),
+            1,
+        )
+    } else {
+        UI_HTML.to_owned()
+    }
+}
+
+async fn ui(State(state): State<AppState>, headers: HeaderMap) -> Response {
+    let mut response = Response::new(ui_page(&headers, &state.0.token).into());
     response.headers_mut().insert(
         header::CONTENT_TYPE,
         HeaderValue::from_static("text/html; charset=utf-8"),
@@ -339,7 +526,9 @@ async fn ui() -> Response {
 async fn ui_graph(State(state): State<AppState>) -> Response {
     let result = tokio::task::spawn_blocking(move || {
         let now = Utc::now();
-        let engine = lock(&state.0.engine);
+        // Lock order: never hold the engine lock and the read_db lock at the same time.
+        // ui_metrics once held read_db and waited for the engine, while this handler held the
+        // engine and waited for read_db. That deadlock stopped every hook (incident 5 Dec 2026).
         let mut nodes = Vec::new();
         let mut edges = Vec::new();
         let mut seen = std::collections::HashSet::new();
@@ -403,6 +592,7 @@ async fn ui_graph(State(state): State<AppState>) -> Response {
         }
         drop(edge_stmt);
         drop(conn);
+        let engine = lock(&state.0.engine);
         for (session, info) in &engine.sessions {
             let session_state = info.state_at(now);
             if session_state == "EXPIRED" { continue; }
@@ -485,11 +675,12 @@ async fn ui_graph(State(state): State<AppState>) -> Response {
 
 async fn ui_metrics(State(state): State<AppState>) -> Response {
     let result = tokio::task::spawn_blocking(move || {
+        // Take the engine snapshot before the read_db lock. See the lock order in ui_graph.
+        let snapshot = lock(&state.0.engine).snapshot(Utc::now());
         let conn = lock(&state.0.read_db);
         let hourly = latency_groups(&conn, "%Y-%m-%dT%H").map_err(|e| e.to_string())?;
         let daily = latency_groups(&conn, "%Y-%m-%d").map_err(|e| e.to_string())?;
         let counts = event_counts(&conn).map_err(|e| e.to_string())?;
-        let snapshot = lock(&state.0.engine).snapshot(Utc::now());
         let sessions = live_sessions_count(&conn).map_err(|e| e.to_string())?;
         let claims = snapshot["claims"].as_array().map_or(0, Vec::len);
         let eval = read_router_eval(&state.0.db_path);
@@ -598,6 +789,38 @@ fn read_router_eval(path: &Path) -> Value {
 struct HookRequest {
     tool: String,
     payload: Value,
+    /// Route injection for this request. `None` uses the config default.
+    #[serde(default)]
+    route_inject: Option<bool>,
+}
+
+/// Text of an injected route. `None` if no result has a positive score.
+pub fn route_inject_text(items: &[router::RouteItem]) -> Option<String> {
+    let parts: Vec<String> = items
+        .iter()
+        .filter(|item| item.score > 0.0)
+        .map(|item| {
+            let about = item
+                .behaviour
+                .as_deref()
+                .filter(|text| !text.trim().is_empty())
+                .unwrap_or(&item.summary);
+            let about: String = about.chars().take(ROUTE_INJECT_TEXT_CHARS).collect();
+            format!(
+                "{} (score {:.2}): {}",
+                item.rel_path,
+                item.score,
+                about.trim()
+            )
+        })
+        .collect();
+    if parts.is_empty() {
+        return None;
+    }
+    Some(format!(
+        "Matricis route for this prompt (folders, best first): {}. Suggested start for the search. Verify before you edit.",
+        parts.join("; ")
+    ))
 }
 
 async fn hook(State(state): State<AppState>, body: Bytes) -> Response {
@@ -612,8 +835,27 @@ async fn hook(State(state): State<AppState>, body: Bytes) -> Response {
     if !request.payload.is_object() {
         return invalid("/payload", "The payload must be a JSON object.");
     }
+    let inject = request
+        .route_inject
+        .unwrap_or_else(|| state.0.route_inject.load(Ordering::Relaxed));
+    if state.hooks_in_flight() >= MAX_HOOKS_IN_FLIGHT {
+        // Fail open. Do not start more blocking work while earlier handlers do not end.
+        return Json(hooks::HookReply::none()).into_response();
+    }
+    let event = request
+        .payload
+        .get("hook_event_name")
+        .and_then(Value::as_str)
+        .unwrap_or("")
+        .to_owned();
+    let track = state.track_hook(&event);
     let result = tokio::task::spawn_blocking(move || {
-        state.hook_blocking(&request.tool, &request.payload, started)
+        let mut reply = state.hook_blocking(&request.tool, &request.payload, started, &track)?;
+        if inject {
+            track.stage("inject");
+            state.inject_route(&request.tool, &request.payload, &mut reply);
+        }
+        Ok::<_, HookError>(reply)
     })
     .await;
     match result {
@@ -632,6 +874,8 @@ async fn hook(State(state): State<AppState>, body: Bytes) -> Response {
 struct RouteRequest {
     query: String,
     repo_id: Option<String>,
+    /// Folder of the caller. Used to find the repo when `repo_id` is absent.
+    cwd: Option<String>,
     k: Option<i64>,
 }
 
@@ -655,13 +899,20 @@ async fn route(State(state): State<AppState>, body: Bytes) -> Response {
     }
     let log_state = state.clone();
     let result = tokio::task::spawn_blocking(move || {
+        // A git worktree maps to the repo id of its main repo.
+        let repo_id = request
+            .repo_id
+            .clone()
+            .filter(|id| !id.is_empty())
+            .or_else(|| {
+                request
+                    .cwd
+                    .as_deref()
+                    .and_then(|cwd| paths::find_roots(&paths::clean(cwd)))
+                    .map(|roots| router::repo_id_for(Path::new(&roots.main)))
+            });
         let conn = lock(&state.0.read_db);
-        router::route(
-            &conn,
-            &request.query,
-            k as usize,
-            request.repo_id.as_deref(),
-        )
+        router::route(&conn, &request.query, k as usize, repo_id.as_deref())
     })
     .await;
     match result {
@@ -824,4 +1075,38 @@ fn live_sessions(conn: &Connection, now: chrono::DateTime<Utc>) -> rusqlite::Res
             .filter(|s| s["state"] != "EXPIRED")
             .collect(),
     ))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{ui_page, HeaderMap, UI_HTML, UI_TOKEN_SLOT};
+
+    /// The dashboard must open from a bookmark or a new tab. Thus the page keeps the token in
+    /// localStorage (D-012) and tells the user how to open it when the token is missing.
+    #[test]
+    fn dashboard_page_keeps_the_token_between_tabs() {
+        assert!(UI_HTML.contains("localStorage.setItem(TOKEN_KEY"));
+        assert!(!UI_HTML.contains("sessionStorage.setItem"));
+        assert!(UI_HTML.contains("run: matricis ui"));
+    }
+
+    fn headers(site: &str, dest: &str) -> HeaderMap {
+        let mut headers = HeaderMap::new();
+        headers.insert("sec-fetch-site", site.parse().unwrap());
+        headers.insert("sec-fetch-dest", dest.parse().unwrap());
+        headers
+    }
+
+    #[test]
+    fn page_has_the_token_only_for_a_user_page_load() {
+        let token = "ab".repeat(32);
+        assert_eq!(UI_HTML.matches(UI_TOKEN_SLOT).count(), 1);
+        for site in ["none", "same-origin"] {
+            assert!(ui_page(&headers(site, "document"), &token).contains(&token));
+        }
+        assert!(!ui_page(&headers("cross-site", "document"), &token).contains(&token));
+        assert!(!ui_page(&headers("same-site", "document"), &token).contains(&token));
+        assert!(!ui_page(&headers("none", "iframe"), &token).contains(&token));
+        assert!(!ui_page(&HeaderMap::new(), &token).contains(&token));
+    }
 }

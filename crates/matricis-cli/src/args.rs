@@ -34,6 +34,7 @@ pub enum Command {
     Uninstall {
         dry_run: bool,
     },
+    Mcp,
 }
 
 /// Text for `matricis --help`.
@@ -52,6 +53,7 @@ Usage:
   matricis daemon start|stop|status        Control the daemon (matricisd).
   matricis install [--dry-run]             Copy the programs, add the hooks and the autostart entry.
   matricis uninstall [--dry-run]           Remove the hooks and the autostart entry.
+  matricis mcp                             Run the MCP server on stdio (tool matricis_route).
   matricis --help | --version
 
 Exit codes: 0 = done, 1 = failed or daemon off, 2 = wrong arguments.
@@ -176,6 +178,8 @@ pub fn parse(args: &[String]) -> Result<Command, String> {
         "-h" | "--help" | "help" => Ok(Command::Help),
         "-V" | "--version" | "version" => Ok(Command::Version),
         "status" if rest.is_empty() => Ok(Command::Status),
+        "mcp" if rest.is_empty() => Ok(Command::Mcp),
+        "mcp" => Err("The mcp command takes no arguments.".into()),
         "status" => Err("The status command takes no arguments.".into()),
         "route" => parse_route(rest),
         "index" => {

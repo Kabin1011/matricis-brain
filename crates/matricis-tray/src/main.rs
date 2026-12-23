@@ -217,8 +217,16 @@ mod windows_tray {
         let bin = install::Paths::from_env().ok().map(|paths| paths.bin_dir);
         daemon::find_daemon_exe(own.as_deref(), bin.as_deref())
     }
+    /// Time of the last watchdog restart.
+    static LAST_RESTART: std::sync::Mutex<Option<std::time::Instant>> = std::sync::Mutex::new(None);
+
     fn refresh(hwnd: HWnd) {
         let Some(target) = target() else { return };
+        // Watchdog: a hook handler that does not end blocks the daemon. Restart it.
+        if let Ok(health) = target.health() {
+            let mut last = LAST_RESTART.lock().unwrap_or_else(|e| e.into_inner());
+            daemon::restart_if_stuck(&target, &health, daemon_exe(), &mut last);
+        }
         let running = target.healthy();
         let health = target.health().ok();
         let mismatch = health

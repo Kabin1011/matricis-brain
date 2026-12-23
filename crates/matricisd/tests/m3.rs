@@ -530,3 +530,58 @@ fn snapshot_fails_open() {
     make_repo(&repo.path);
     assert!(take_snapshot(&repo.path, Duration::ZERO).is_none());
 }
+
+/// The dashboard polls graph and metrics at the same time. The two handlers must not deadlock
+/// on the engine and read_db locks. A deadlock also stops every hook.
+/// The test uses its own runtime: after a time-out, `shutdown_background` does not wait for
+/// the blocked threads, so the test fails and does not hang.
+#[test]
+fn dashboard_graph_and_metrics_in_parallel_do_not_deadlock() {
+    let runtime = tokio::runtime::Builder::new_multi_thread()
+        .worker_threads(4)
+        .enable_all()
+        .build()
+        .unwrap();
+    let finished = runtime.block_on(async {
+        let h = Harness::new();
+        let repo = TempDir::new("m3-ui-lock-repo");
+        make_repo(&repo.path);
+        let cwd = repo.text();
+        h.edit("A", &cwd, "src/a.rs").await;
+
+        let mut tasks = Vec::new();
+        for round in 0..200 {
+            let path = if round % 2 == 0 {
+                "/v0/ui/graph"
+            } else {
+                "/v0/ui/metrics"
+            };
+            let request = Request::builder()
+                .uri(path)
+                .header("host", "127.0.0.1:47700")
+                .header("authorization", format!("Bearer {}", h.token))
+                .body(Body::empty())
+                .unwrap();
+            let app = h.app.clone();
+            tasks.push(tokio::spawn(async move {
+                app.oneshot(request).await.unwrap().status()
+            }));
+        }
+        let all = async {
+            for task in tasks {
+                assert_eq!(task.await.unwrap(), StatusCode::OK);
+            }
+        };
+        let finished = tokio::time::timeout(Duration::from_secs(30), all)
+            .await
+            .is_ok();
+        if !finished {
+            // Keep the temporary folders. The blocked threads still use them.
+            std::mem::forget(repo);
+            std::mem::forget(h);
+        }
+        finished
+    });
+    runtime.shutdown_background();
+    assert!(finished, "graph and metrics deadlocked");
+}

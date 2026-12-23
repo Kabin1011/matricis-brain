@@ -44,6 +44,7 @@ pub fn init_state(home: &Path) -> Result<api::AppState, String> {
         .map_err(|e| format!("cannot open the read connection: {e}"))?;
     let state = api::AppState::new(token, home.to_path_buf(), db_path, conn, read_conn);
     state.set_git_timeout(config::read_git_timeout(home));
+    state.set_route_inject(config::read_route_inject(home));
     Ok(state)
 }
 
