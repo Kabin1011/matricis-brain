@@ -1,7 +1,7 @@
-//! Parts of the app that are not programs: the bot, the Start Menu entry and the data folder.
+//! Parts of the app that are not programs: the bot and the shortcuts.
 
 use std::fs;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 
 macro_rules! bot_files {
     ($($name:literal),+ $(,)?) => {
@@ -42,13 +42,14 @@ pub fn write_bot(dir: &Path) -> Result<(), String> {
     Ok(())
 }
 
-/// Make the Start Menu entry. The paths go through environment variables, so no character in a
+/// Make a shortcut to the app. The paths go through environment variables, so no character in a
 /// path can change the script.
 #[cfg(windows)]
-pub fn write_shortcut(link: &Path, program: &Path) -> Result<(), String> {
+pub fn write_shortcut(link: &Path, program: &Path, arguments: &str) -> Result<(), String> {
     const SCRIPT: &str = "$ErrorActionPreference = 'Stop'; \
         $s = (New-Object -ComObject WScript.Shell).CreateShortcut($env:MATRICIS_LINK); \
         $s.TargetPath = $env:MATRICIS_PROGRAM; \
+        $s.Arguments = $env:MATRICIS_ARGUMENTS; \
         $s.WorkingDirectory = Split-Path $env:MATRICIS_PROGRAM; \
         $s.Description = 'Tasks, Telegram bot and session events'; $s.Save()";
     if let Some(folder) = link.parent() {
@@ -59,6 +60,7 @@ pub fn write_shortcut(link: &Path, program: &Path) -> Result<(), String> {
         .args(["-NoProfile", "-NonInteractive", "-Command", SCRIPT])
         .env("MATRICIS_LINK", link)
         .env("MATRICIS_PROGRAM", program)
+        .env("MATRICIS_ARGUMENTS", arguments)
         .output()
         .map_err(|e| format!("Cannot run PowerShell: {e}"))?;
     if output.status.success() {
@@ -72,7 +74,7 @@ pub fn write_shortcut(link: &Path, program: &Path) -> Result<(), String> {
 }
 
 #[cfg(not(windows))]
-pub fn write_shortcut(_link: &Path, _program: &Path) -> Result<(), String> {
+pub fn write_shortcut(_link: &Path, _program: &Path, _arguments: &str) -> Result<(), String> {
     Ok(())
 }
 
@@ -95,51 +97,10 @@ fn is_private_copy(path: &str) -> bool {
     path.contains("\\packages\\") && path.contains("\\localcache\\")
 }
 
-/// Folder of the data before version 0.0.2, and the folder now. `None` when a variable is missing,
-/// or when `MATRICIS_HOME` selects the folder.
-pub fn data_folders(get: &dyn Fn(&str) -> Option<String>) -> Option<(PathBuf, PathBuf)> {
-    if get("MATRICIS_HOME").is_some_and(|home| !home.is_empty()) {
-        return None;
-    }
-    let old = PathBuf::from(get("APPDATA").filter(|value| !value.is_empty())?).join("matricis");
-    let new = matricisd::config::config_dir(None, get("USERPROFILE").as_deref())?;
-    Some((old, new))
-}
-
-/// True if the data is still in the old folder.
-pub fn must_move(old: &Path, new: &Path) -> bool {
-    old.join("matricis.db").is_file() && !new.join("matricis.db").exists()
-}
-
-/// Move the data to the new folder. Return false when there is nothing to move.
-/// The daemon must be off. A rename in one volume moves all files or none.
-pub fn move_data(old: &Path, new: &Path) -> Result<bool, String> {
-    if !must_move(old, new) {
-        return Ok(false);
-    }
-    let error = |e: std::io::Error| {
-        format!(
-            "Cannot move the data from {} to {}: {e}",
-            old.display(),
-            new.display()
-        )
-    };
-    if new.exists() {
-        // A program that started early left a folder without a database. Keep its files.
-        let stamp = chrono::Local::now().format("%Y%m%d-%H%M%S");
-        let aside = new.with_file_name(format!("app-without-data-{stamp}"));
-        fs::rename(new, aside).map_err(error)?;
-    }
-    if let Some(parent) = new.parent() {
-        fs::create_dir_all(parent).map_err(error)?;
-    }
-    fs::rename(old, new).map_err(error)?;
-    Ok(true)
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::path::PathBuf;
 
     fn temp(name: &str) -> PathBuf {
         let dir =
@@ -147,29 +108,6 @@ mod tests {
         let _ = fs::remove_dir_all(&dir);
         fs::create_dir_all(&dir).unwrap();
         dir
-    }
-
-    #[test]
-    fn data_moves_one_time_and_never_replaces_data() {
-        let root = temp("move");
-        let (old, new) = (root.join("old"), root.join("profile").join("app"));
-        assert!(!move_data(&old, &new).unwrap(), "nothing to move");
-        fs::create_dir_all(&old).unwrap();
-        fs::write(old.join("matricis.db"), "data").unwrap();
-        fs::write(old.join("token"), "t").unwrap();
-        fs::create_dir_all(&new).unwrap();
-        fs::write(new.join("token"), "early").unwrap();
-        assert!(move_data(&old, &new).unwrap());
-        assert_eq!(fs::read_to_string(new.join("token")).unwrap(), "t");
-        assert!(!old.exists());
-        let aside = fs::read_dir(root.join("profile")).unwrap().count();
-        assert_eq!(aside, 2, "the early folder stays under a different name");
-
-        fs::create_dir_all(&old).unwrap();
-        fs::write(old.join("matricis.db"), "other").unwrap();
-        assert!(!move_data(&old, &new).unwrap());
-        assert_eq!(fs::read_to_string(new.join("matricis.db")).unwrap(), "data");
-        fs::remove_dir_all(&root).unwrap();
     }
 
     #[test]
@@ -184,22 +122,6 @@ mod tests {
         assert_eq!(fs::read_dir(&folder).unwrap().count(), 0, "no file stays");
         assert!(has_private_appdata(&folder.join("missing")).is_err());
         fs::remove_dir_all(&folder).unwrap();
-    }
-
-    #[test]
-    fn data_folders_follow_the_environment() {
-        let get = |home: &'static str| {
-            move |name: &str| match name {
-                "MATRICIS_HOME" => Some(home.to_owned()),
-                "APPDATA" => Some("a".to_owned()),
-                "USERPROFILE" => Some("u".to_owned()),
-                _ => None,
-            }
-        };
-        let (old, new) = data_folders(&get("")).unwrap();
-        assert_eq!(old, Path::new("a").join("matricis"));
-        assert_eq!(new, Path::new("u").join(".matricis").join("app"));
-        assert!(data_folders(&get("x")).is_none());
     }
 
     #[test]

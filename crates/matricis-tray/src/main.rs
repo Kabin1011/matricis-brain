@@ -10,8 +10,15 @@ mod supervisor;
 #[cfg(windows)]
 mod app;
 
+#[cfg_attr(not(windows), allow(dead_code))]
+mod updates;
+
+#[cfg(windows)]
+mod win32;
+
 #[cfg(windows)]
 fn main() {
+    supervisor::log_panics();
     let background = std::env::args().skip(1).any(|arg| arg == "--background");
     app::run(background);
 }

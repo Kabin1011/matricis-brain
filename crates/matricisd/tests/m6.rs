@@ -10,10 +10,11 @@ use serde_json::{json, Value};
 use tower::ServiceExt;
 
 struct Harness {
-    _home: TempDir,
     state: matricisd::api::AppState,
     app: Router,
     token: String,
+    /// The last field: Windows deletes the folder only after the state closes the database.
+    _home: TempDir,
 }
 
 impl Harness {
@@ -107,7 +108,7 @@ fn parent_folder_indexes_main_repo_once_and_skips_linked_worktree() {
 }
 
 #[tokio::test]
-async fn metrics_report_index_counts_and_route_latency_without_query_text() {
+async fn page_state_counts_hook_errors_and_the_event_has_no_query_text() {
     let h = Harness::new();
     std::fs::write(
         h._home.path.join("hook-errors.log"),
@@ -120,21 +121,17 @@ async fn metrics_report_index_counts_and_route_latency_without_query_text() {
     let repo = TempDir::new("m6-metrics-repo");
     make_repo(&repo.path);
     h.index(&repo).await;
-    let before = h.get("/v0/ui/metrics").await;
-    assert_eq!(before["hook_errors_24h"], 1);
-    assert_eq!(before["hook_late_24h"], 1);
-    let row = &before["repos"][0];
-    assert!(row["units"].is_number());
-    assert!(row["files"].is_number());
-    assert!(row["untracked_files"].is_number());
+    let page_state = h.get("/v0/ui/state").await;
+    assert_eq!(
+        page_state["hook_errors_24h"], 1,
+        "a late answer is no error"
+    );
 
     let query = "gamma_helper_private_query";
     let (status, _) = h
         .send("POST", "/v0/route", Some(json!({"query": query})))
         .await;
     assert_eq!(status, StatusCode::OK);
-    let metrics = h.get("/v0/ui/metrics").await;
-    assert!(metrics["route_latency"]["count"].as_u64().unwrap() >= 1);
     let event_detail = h.state.with_db(|conn| {
         conn.query_row(
             "SELECT detail FROM event WHERE kind = 'ROUTE' ORDER BY event_id DESC LIMIT 1",
@@ -144,26 +141,4 @@ async fn metrics_report_index_counts_and_route_latency_without_query_text() {
         .unwrap()
     });
     assert!(!event_detail.contains(query));
-}
-
-#[tokio::test]
-async fn graph_contains_indexed_repositories_and_units_without_sessions() {
-    let h = Harness::new();
-    let first = TempDir::new("m6-graph-a");
-    let second = TempDir::new("m6-graph-b");
-    make_repo(&first.path);
-    make_repo(&second.path);
-    h.index(&first).await;
-    h.index(&second).await;
-    let graph = h.get("/v0/ui/graph").await;
-    let nodes = graph["nodes"].as_array().unwrap();
-    assert!(nodes.iter().any(|node| node["type"] == "repo"));
-    assert!(nodes.iter().any(|node| node["type"] == "unit"));
-    assert!(graph["edges"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .any(|edge| edge["kind"] == "unit_repo"));
-    assert_eq!(graph["index"]["cut"], false);
-    assert!(nodes.iter().all(|node| node["type"] != "session"));
 }

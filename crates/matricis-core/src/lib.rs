@@ -14,6 +14,13 @@ pub mod history;
 pub mod router;
 pub mod store;
 
+/// Version of this build. The release workflow sets `MATRICIS_VERSION`. A build on a computer of a
+/// developer ends with `-dev`.
+pub const VERSION: &str = match option_env!("MATRICIS_VERSION") {
+    Some(version) => version,
+    None => concat!(env!("CARGO_PKG_VERSION"), "-dev"),
+};
+
 /// Version of the protocol (spec, section 6).
 pub const PROTOCOL_VERSION: u32 = 0;
 

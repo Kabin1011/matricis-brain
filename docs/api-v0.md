@@ -20,7 +20,7 @@ The daemon `matricisd` is one process for each user (D-005). It listens on `127.
 
 | Method and path | Body | Response |
 |---|---|---|
-| `GET /v0/health` | none | `{"protocol_version":0,"status":"ok","hooks_in_flight":0,"hooks_stuck":[]}`. `status` is `stuck` when a hook handler runs longer than 10 s. Each `hooks_stuck` item has `event`, `stage` and `age_s` only. |
+| `GET /v0/health` | none | `{"protocol_version":0,"status":"ok","version":"0.1.0","hooks_in_flight":0,"hooks_stuck":[]}`. `status` is `stuck` when a hook handler runs longer than 10 s. Each `hooks_stuck` item has `event`, `stage` and `age_s` only. |
 | `POST /v0/hook` | `{"tool":"claude_code"|"codex","payload":<raw hook JSON>,"route_inject"?:bool}` | `HookReply` |
 | `POST /v0/route` | `{"query":string,"repo_id"?:string,"cwd"?:string,"k"?:1..10}` | RouteResult (spec/schemas/route_result.v0). Without `repo_id`, `cwd` gives the repo (a worktree maps to its main repo). |
 | `POST /v0/index` | `{"repo_root":string}` | index results with `indexed` and `skipped` path rows; a single repo also has `repo_id` and `units` |
@@ -34,8 +34,6 @@ The daemon `matricisd` is one process for each user (D-005). It listens on `127.
 | `GET /v0/ui/state` | none | `recording` (`missing`, `last_event`, `last_session`), `hook_errors_24h` (events that did not reach the daemon), `sessions`, `overlaps`; `missing` is true when a Claude Code session file is more than 15 minutes newer than the last hook event |
 | `GET /v0/ui/tasks` | none | `available`, `bot` (`state`: `running`, `stopped` or `not_set_up`; `error`; `work`; `telegram`: false if the owner did not connect it; `repos`: names of the repositories that the owner can select; `repo_info`: all repositories with path, state and build commands (D-026); `inbox`: number of messages for which the bot does not know the repository; `held`: work that waits for quota: `id`, `task`, `step`, `until` (Unix seconds); `replies`: the results of the last 20 orders of the app: `id`, `result`, `detail`, `number`) and the newest 200 tasks: `number`, `id`, `title`, `type`, `repo`, `held` (or null), `column` (`waiting`, `working`, `ready`, `closed`), `note`, `changed` (Unix seconds), `cost_usd`, `step` (only for the task that the bot works on) |
 | `GET /v0/ui/tasks/{number}` | none | one task: the fields above, `repeats` (later requests that the bot joined to it: `id`, `adds`), `draft`, `plan` (the newest plan and the last build result, or null) and `versions`; 404 if the task does not exist |
-| `GET /v0/ui/graph` | none | graph nodes and edges for live sessions and claims |
-| `GET /v0/ui/metrics` | none | hook latency, route p50/p95, event counts, totals, database size, repository index rows, router evaluation rows, `hook_errors_24h` (lost events) and `hook_late_24h` (events with a late answer) |
 | `POST /v0/shutdown` | none | `{"protocol_version":0,"stopping":true}`; starts graceful stop |
 
 The dashboard routes require a local `Host` header. The value must be `127.0.0.1:<port>` or

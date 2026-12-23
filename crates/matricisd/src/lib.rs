@@ -7,13 +7,15 @@
 //! - `hooks`: mapping of hook events to coordination events, and the event log.
 //! - `shellwrite`: detection of shell writes with a git snapshot.
 //! - `tasks`: read-only view of the tasks of the intake bot.
-//! - `api`: HTTP router, guard middleware and endpoints.
+//! - `api`: HTTP router, guard middleware and the endpoints for the hooks and the command line.
+//! - `pages`: the pages of the window and their data.
 
 pub mod activity;
 pub mod api;
 pub mod changes;
 pub mod config;
 pub mod hooks;
+mod pages;
 pub mod paths;
 pub mod shellwrite;
 pub mod tasks;
@@ -115,7 +117,7 @@ pub async fn run() -> i32 {
     state.set_port(port);
     eprintln!(
         "matricisd {} (protocol v{}) listens on 127.0.0.1:{port}. Folder: {}",
-        env!("CARGO_PKG_VERSION"),
+        matricis_core::VERSION,
         matricis_core::PROTOCOL_VERSION,
         PathBuf::from(&home).display()
     );

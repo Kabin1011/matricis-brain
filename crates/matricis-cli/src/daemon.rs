@@ -148,6 +148,8 @@ pub fn start(target: &Target, daemon_exe: Option<PathBuf>) -> i32 {
         return 1;
     }
     let log_path = target.dir.join(LOG_FILE);
+    // The old log can have the reason of a crash.
+    let _ = fs::rename(&log_path, log_path.with_extension("old.log"));
     let log = fs::File::create(&log_path).ok();
     let mut command = Command::new(&exe);
     command.stdin(Stdio::null()).stdout(Stdio::null());

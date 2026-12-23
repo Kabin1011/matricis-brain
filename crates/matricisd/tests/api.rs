@@ -10,10 +10,11 @@ use serde_json::{json, Value};
 use tower::ServiceExt;
 
 struct Harness {
-    _home: TempDir,
     state: matricisd::api::AppState,
     app: Router,
     token: String,
+    /// The last field: Windows deletes the folder only after the state closes the database.
+    _home: TempDir,
 }
 
 impl Harness {
