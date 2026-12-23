@@ -464,6 +464,14 @@ class RpiTests(Base):
             rpi.make_plan(self.store, self.config, 1, FakeClaude(research(), claude_cli.ClaudeError("limit")))
         self.assertEqual((self.store.draft(1)["state"], self.store.plan(1)), ("draft", None))
 
+    def test_requirement_can_quote_the_expected_result(self):
+        task = {"title": "Clock", "what": "It is late.", "done_when": ["The clock is correct."]}
+        body = plan()
+        for words, count in (("The clock is correct", 0), ("Something else", 1)):
+            body["requirements"][0]["source"] = words
+            with self.subTest(words):
+                self.assertEqual(len(rpi.check_plan(body, task, self.root)), count)
+
     def test_plan_warnings(self):
         bad = plan()
         bad["steps"][0].update(requirements=["R9"], files=["src"])

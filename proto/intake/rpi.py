@@ -114,6 +114,8 @@ The input has the task and the research. The research can be wrong: read the imp
 - "questions": points that the task, the research and the code do not answer. "blocking" is true when a different
   answer gives a different plan. Do not choose silently. When a document or a test says that the present behaviour
   is intended, and the task asks to change it, ask a blocking question.
+  The words of the owner are in "notes" only. When they leave a choice open and it changes only a detail, choose, and
+  write in "risks" that this is your choice. Never write that the owner decided something that "notes" does not say.
 - "size": S is less than half a day, M is one or two days, L is more. An L task must be split, so say how."""
 REVIEW_PROMPT = """You review a plan for one task in a source code repository. The current folder is a copy of one commit.
 You can only read. Another agent wrote the plan. Try to prove that it fails. Do not write a new plan.
@@ -126,6 +128,7 @@ the plan is done, and follow these cases through the code:
 Also examine these points:
 - Does the plan remove the cause, or does it only hide it?
 - Does each test fail when the fault is still there? Can the commands of the program run it?
+- Does the plan say that the owner or the requester decided something? The task must have these words.
 - Is a generated file, a migration, a type file or a document missing, although a rule or a test needs it?
 Report only problems that you can show with a file and a line in "evidence". "wrong_result": the product does something
 wrong after the plan. "missing_part": the plan cannot pass its checks or leaves a requirement open. "minor": all other
@@ -216,7 +219,7 @@ def check_plan(plan: dict, task: dict, folder) -> list[str]:
     warnings += [f"{ref} has no step." for ref in ids if ref not in stepped]
     warnings += [f"{ref} has no test." for ref in ids if ref not in tested]
     warnings += [f"A step uses {ref}, but this requirement does not exist." for ref in sorted(stepped - set(ids))]
-    said = _flat("\n".join([task["title"], task["what"], *task.get("notes", []),
+    said = _flat("\n".join([task["title"], task["what"], *task.get("done_when", []), *task.get("notes", []),
                             *task.get("same_request_again", [])]))
     warnings += [f"{item['id']} quotes words that are not in the task: {item['source']}"
                  for item in plan["requirements"] if not _flat(item["source"]) or _flat(item["source"]) not in said]
