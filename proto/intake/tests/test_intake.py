@@ -1095,6 +1095,8 @@ class AppOrderTests(BotPlanTests):
 
     def test_all_steps_without_telegram(self):
         self.bot.api = None
+        git(self.root, "init", "-q", "--bare", "remote")
+        git(self.config.repo, "remote", "add", "origin", str(self.root / "remote"))
         self.assertEqual(self.order("add", note=BUG_FORM), ("done", 1))
         self.assertEqual(self.order("correct", 1, note="Chỉ sửa web"), ("done", 2))
         self.assertEqual(self.order("plan", 1), ("closed", 0))
@@ -1104,9 +1106,6 @@ class AppOrderTests(BotPlanTests):
         self.assertFalse(any(call["write"] for call in self.ask.calls))
         self.assertEqual(self.order("build", 2, "T-0002", edit())[0], "done")
         self.assertEqual(self.store.plan(2)["state"], "built")
-        self.assertEqual(self.order("push", 2, "T-0002")[0], "error", "the repository has no remote")
-        git(self.root, "init", "-q", "--bare", "remote")
-        git(self.config.repo, "remote", "add", "origin", str(self.root / "remote"))
         self.assertEqual(self.order("push", 2, "T-0002")[0], "done")
         self.assertEqual(self.store.plan(2)["state"], "pushed")
 

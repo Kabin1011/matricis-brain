@@ -2,11 +2,14 @@
 //!
 //! The bot is a Python program (`proto/intake`). The installer copies it beside the programs.
 //! The app starts it without a window. The output goes to `bot.log` in the data folder of the bot.
+//!
+//! The orders of the owner go from the window through this process to the standard input of the bot.
+//! There is no HTTP route and no file for them, because each program of the user can use these.
 
 use matricis_cli::{daemon, dashboard_url, install};
-use serde_json::Value;
+use serde_json::{json, Value};
 use std::fs;
-use std::io;
+use std::io::{self, Write};
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, ExitStatus, Stdio};
 use std::sync::mpsc::{Receiver, RecvTimeoutError};
@@ -24,6 +27,8 @@ const NOT_READY_DELAY: Duration = Duration::from_secs(20);
 const STABLE: Duration = Duration::from_secs(120);
 const DAEMON_PAUSE: Duration = Duration::from_secs(15);
 const LOG_LIMIT: u64 = 1024 * 1024;
+/// Longest text of the owner in one order, in characters.
+const LONGEST_NOTE: usize = 20_000;
 
 /// What the icon and the window show.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -53,8 +58,58 @@ pub enum Order {
     PauseBot(bool),
     /// Start the bot again now, for example after a change of its settings.
     RestartBot,
+    /// Give one line to the bot. The line comes from `page_order`.
+    Bot(String),
     /// Stop the bot and the daemon, and end the supervisor.
     Quit,
+}
+
+/// An order of the owner from the page.
+#[derive(Debug, PartialEq, Eq)]
+pub struct PageOrder {
+    pub id: String,
+    /// One line of JSON for the bot.
+    pub line: String,
+    /// The app asks this question in a window of its own before it sends the line.
+    pub question: Option<String>,
+}
+
+/// Read a message of the page. Return `None` if it is not an order that the app knows.
+pub fn page_order(text: &str) -> Option<PageOrder> {
+    let order: Value = serde_json::from_str(text).ok()?;
+    let id = order["id"].as_str()?;
+    let action = order["do"].as_str()?;
+    let number = order["number"].as_i64().unwrap_or(0);
+    let task = order["task"].as_str().unwrap_or("");
+    let note = order["note"].as_str().unwrap_or("");
+    let known_task = task
+        .strip_prefix("T-")
+        .is_some_and(|digits| !digits.is_empty() && digits.bytes().all(|b| b.is_ascii_digit()));
+    let question = match action {
+        "build" => Some(format!(
+            "Do you approve plan {number} of {task}?\n\nClaude then changes the code in a separate folder on a new branch, and runs the checks. It does not push."
+        )),
+        "push" => Some(format!(
+            "Do you want to push the branch of {task} to the remote repository?\n\nThis makes no pull request and no merge."
+        )),
+        "plan" | "approve" | "reject" | "join" | "split" | "correct" | "drop" | "answer" => None,
+        "add" => None,
+        _ => return None,
+    };
+    if id.is_empty()
+        || id.len() > 40
+        || !id.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-')
+        || note.chars().count() > LONGEST_NOTE
+        || (action != "add" && !known_task)
+    {
+        return None;
+    }
+    let line = json!({"id": id, "do": action, "number": number, "task": task, "note": note});
+    Some(PageOrder {
+        id: id.to_owned(),
+        line: line.to_string(),
+        question,
+    })
 }
 
 /// Find the first problem in the replies of the daemon.
@@ -129,6 +184,18 @@ impl Bot {
         }
     }
 
+    /// Give one order to the bot. If the bot does not run, the order is lost, and the page shows no result.
+    pub fn give(&mut self, line: &str) {
+        let input = self
+            .child
+            .as_mut()
+            .and_then(|(child, _)| child.stdin.as_mut());
+        let sent = input.is_some_and(|input| writeln!(input, "{line}").is_ok());
+        if !sent {
+            self.log("The bot does not run, so it did not get an order of the app.");
+        }
+    }
+
     fn plan_restart(&mut self, now: Instant, status: ExitStatus) {
         if status.code() == Some(NOT_READY) {
             self.next_start = now + NOT_READY_DELAY;
@@ -155,7 +222,7 @@ impl Bot {
                 .arg(&self.data)
                 .arg("service")
                 .current_dir(&self.data)
-                .stdin(Stdio::null())
+                .stdin(Stdio::piped())
                 .stdout(self.log_file()?)
                 .stderr(self.log_file()?);
             process::hide_window(&mut command);
@@ -184,7 +251,6 @@ impl Bot {
     }
 
     fn log(&self, text: &str) {
-        use io::Write;
         if let Ok(mut file) = self.log_file() {
             let _ = writeln!(file, "{text}");
         }
@@ -293,6 +359,11 @@ pub fn run(orders: &Receiver<Order>, shared: &Mutex<State>) {
             Ok(Order::RestartBot) => {
                 if let Some(bot) = &mut bot {
                     bot.stop();
+                }
+            }
+            Ok(Order::Bot(line)) => {
+                if let Some(bot) = &mut bot {
+                    bot.give(&line);
                 }
             }
             Ok(Order::Quit) | Err(RecvTimeoutError::Disconnected) => break,
@@ -476,6 +547,56 @@ mod tests {
         assert!(bot.child.is_none());
         assert!(start.elapsed() < Duration::from_secs(30));
         fs::remove_dir_all(&bot.data).unwrap();
+    }
+
+    #[test]
+    fn the_bot_gets_the_orders_in_its_input() {
+        let mut bot = bot("order", "print('got', input())");
+        fs::write(bot.data.join("bot.json"), "{}").unwrap();
+        bot.give("too early");
+        bot.tick(Instant::now());
+        let order = page_order(
+            &json!({"id": "a-1", "do": "correct", "number": 2, "task": "T-0002", "note": "gi\u{1edd}\nline 2"})
+                .to_string(),
+        )
+        .unwrap();
+        assert_eq!(order.question, None);
+        bot.give(&order.line);
+        let log = wait(&mut bot);
+        let line = log
+            .lines()
+            .find_map(|line| line.strip_prefix("got "))
+            .unwrap();
+        let seen: Value = serde_json::from_str(line).unwrap();
+        assert_eq!(seen["note"], "gi\u{1edd}\nline 2");
+        assert!(
+            log.contains("did not get an order") && !log.contains("too early"),
+            "{log}"
+        );
+        fs::remove_dir_all(&bot.data).unwrap();
+    }
+
+    #[test]
+    fn a_build_and_a_push_need_a_second_answer() {
+        let order = |action: &str, task: &str, id: &str| {
+            page_order(&json!({"id": id, "do": action, "number": 3, "task": task}).to_string())
+        };
+        for action in ["build", "push"] {
+            let question = order(action, "T-0002", "a").unwrap().question.unwrap();
+            assert!(question.contains("T-0002"), "{question}");
+        }
+        assert_eq!(order("plan", "T-0002", "a").unwrap().question, None);
+        for (action, task, id) in [
+            ("forever", "T-0002", "a"),
+            ("build", "T-0002 and all others", "a"),
+            ("build", "", "a"),
+            ("plan", "T-0002", "a');x('"),
+        ] {
+            assert_eq!(order(action, task, id), None, "{action} {task} {id}");
+        }
+        assert_eq!(page_order("x"), None);
+        let long = json!({"id": "a", "do": "add", "note": "x".repeat(LONGEST_NOTE + 1)});
+        assert_eq!(page_order(&long.to_string()), None);
     }
 
     #[test]

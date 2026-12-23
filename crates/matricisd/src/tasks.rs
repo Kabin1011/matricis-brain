@@ -133,7 +133,8 @@ fn setting(conn: &Connection, name: &str) -> Result<String, String> {
     .map_err(text_error)
 }
 
-/// Return the state of the bot: `running`, `stopped` or `not_set_up`, the last error, and the current work.
+/// Return the state of the bot: `running`, `stopped` or `not_set_up`, the last error, the current work, if the
+/// owner connected Telegram, and the results of the last orders from the app.
 fn bot(folder: &Path, conn: Option<&Connection>) -> Result<Value, String> {
     let read = |name| conn.map_or(Ok(String::new()), |conn| setting(conn, name));
     let alive: f64 = read("alive")?.parse().unwrap_or(0.0);
@@ -153,7 +154,13 @@ fn bot(folder: &Path, conn: Option<&Connection>) -> Result<Value, String> {
     } else {
         Value::Null
     };
-    Ok(json!({"state": state, "error": read("error")?, "work": work}))
+    Ok(json!({
+        "state": state,
+        "error": read("error")?,
+        "work": work,
+        "telegram": read("telegram")? != "off",
+        "replies": parse(read("replies")?),
+    }))
 }
 
 /// Say what the bot does now with a task.
@@ -196,7 +203,7 @@ fn place(draft: &Draft, plan: Option<&Plan>) -> (&'static str, String) {
     let Some(plan) = plan else {
         return match draft.state.as_str() {
             "draft" => match items(&draft.body["missing"]).len() {
-                0 => ("waiting", "No plan yet. Start it in Telegram.".into()),
+                0 => ("waiting", "No plan yet.".into()),
                 empty => (
                     "waiting",
                     count(empty, "field is empty", "fields are empty"),
@@ -214,7 +221,7 @@ fn place(draft: &Draft, plan: Option<&Plan>) -> (&'static str, String) {
         ),
         "built" => (
             "ready",
-            "All checks pass. Push the branch in Telegram.".into(),
+            "All checks pass. The branch is ready to push.".into(),
         ),
         "pushed" => ("closed", "Branch pushed. No pull request.".into()),
         "rejected" => ("closed", "Plan rejected".into()),

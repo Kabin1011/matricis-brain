@@ -9,6 +9,7 @@ use raw_window_handle::{
     HandleError, HasWindowHandle, RawWindowHandle, Win32WindowHandle, WindowHandle,
 };
 use std::cell::{Cell, RefCell};
+use std::collections::VecDeque;
 use std::mem::{size_of, zeroed};
 use std::num::NonZeroIsize;
 use std::path::{Path, PathBuf};
@@ -31,6 +32,7 @@ const TIMER: usize = 1;
 const APP_ICON: usize = 1;
 const WM_TRAY: u32 = WM_APP + 1;
 const WM_SHOW: u32 = WM_APP + 2;
+const WM_ORDER: u32 = WM_APP + 3;
 /// The canvas and text colors of `theme.css`, in the order blue, green, red of Windows.
 static CANVAS: u32 = 0x0010_1214;
 static TEXT: u32 = 0x00e6_ecef;
@@ -50,6 +52,8 @@ struct App {
     context: RefCell<WebContext>,
     /// Address that the window shows. Empty while the daemon starts.
     shown: RefCell<String>,
+    /// Messages of the page that wait for `WM_ORDER`.
+    page_messages: RefCell<VecDeque<String>>,
     /// Message that Explorer sends after a restart. The icon is then gone.
     taskbar_created: u32,
 }
@@ -179,9 +183,23 @@ impl App {
         let origin = daemon::Target::from_env()
             .map(|target| format!("http://127.0.0.1:{}/", target.port))
             .unwrap_or_default();
+        let page = origin.clone();
         let mut context = self.context.try_borrow_mut().map_err(|e| e.to_string())?;
         let builder = WebViewBuilder::new_with_web_context(&mut context)
             .with_background_color((0x14, 0x12, 0x10, 0xff))
+            // Only the page of the daemon can give an order. A dialog in this call would stop the
+            // view, so do the work later.
+            .with_ipc_handler(move |request| {
+                if request.uri().to_string().starts_with(&page) {
+                    with_app(|app| {
+                        app.page_messages
+                            .borrow_mut()
+                            .push_back(request.into_body());
+                        // SAFETY: the window of the icon lives as long as the app.
+                        unsafe { PostMessageW(app.tray, WM_ORDER, 0, 0) };
+                    });
+                }
+            })
             // The window shows only the page of the daemon and the text at the start.
             .with_navigation_handler(move |url| {
                 url.starts_with(&origin) || url.starts_with("data:") || url.starts_with("about:")
@@ -199,6 +217,35 @@ impl App {
         *self.shown.borrow_mut() = url.unwrap_or_default();
         *self.view.borrow_mut() = Some(view);
         Ok(())
+    }
+
+    /// Give an order of the page to the bot. A build and a push need an answer in a Windows dialog,
+    /// because a script in the page cannot press its buttons.
+    fn page_order(&self) {
+        let Some(text) = self.page_messages.borrow_mut().pop_front() else {
+            return;
+        };
+        let Some(order) = supervisor::page_order(&text) else {
+            return;
+        };
+        let state = self.state();
+        let refused = if state.bot_paused {
+            self.tell(
+                "The bot is paused. Start it in the menu of the Matricis icon beside the clock.",
+            );
+            true
+        } else {
+            order.question.is_some_and(|question| {
+                let kind = MB_YESNO | MB_DEFBUTTON2;
+                message_over(self.window.get(), &question, kind) != IDYES
+            })
+        };
+        if !refused {
+            self.order(Order::Bot(order.line));
+        } else if let Some(view) = self.view.borrow().as_ref() {
+            // `page_order` permits only letters, digits and hyphens in the id.
+            let _ = view.evaluate_script(&format!("orderStopped('{}')", order.id));
+        }
     }
 
     fn open_browser(&self) {
@@ -366,11 +413,16 @@ fn notepad(file: &Path) -> Result<(), String> {
 }
 
 fn message(text: &str, kind: u32) -> i32 {
+    message_over(null_mut(), text, kind)
+}
+
+/// Show a dialog. The user cannot use the window `owner` until the dialog closes.
+fn message_over(owner: HWnd, text: &str, kind: u32) -> i32 {
     let (text, title) = (wide(text), wide("Matricis"));
     // SAFETY: both texts end with zero and live during the call.
     unsafe {
         MessageBoxW(
-            null_mut(),
+            owner,
             text.as_ptr(),
             title.as_ptr(),
             kind | MB_SETFOREGROUND,
@@ -417,6 +469,7 @@ unsafe extern "system" fn tray_proc(hwnd: HWnd, message: u32, w: usize, l: isize
         WM_TIMER => with_app(App::refresh),
         WM_COMMAND => with_app(|app| app.command(w & 0xffff)),
         WM_SHOW => with_app(App::show),
+        WM_ORDER => with_app(App::page_order),
         WM_TRAY if l as u32 == WM_LBUTTONUP => with_app(App::show),
         WM_TRAY if l as u32 == WM_RBUTTONUP => with_app(App::menu),
         WM_DESTROY => {
@@ -540,6 +593,7 @@ pub fn run(background: bool) {
             view: RefCell::new(None),
             context: RefCell::new(WebContext::new(cache)),
             shown: RefCell::new(String::new()),
+            page_messages: RefCell::new(VecDeque::new()),
             taskbar_created: RegisterWindowMessageW(wide("TaskbarCreated").as_ptr()),
         }));
         APP.with(|slot| *slot.borrow_mut() = Some(app));
@@ -714,6 +768,7 @@ mod win32 {
     pub const MF_SEPARATOR: u32 = 0x800;
     pub const TPM_RIGHTBUTTON: u32 = 2;
     pub const MB_YESNO: u32 = 4;
+    pub const MB_DEFBUTTON2: u32 = 0x100;
     pub const MB_SETFOREGROUND: u32 = 0x1_0000;
     pub const IDYES: i32 = 6;
     pub const SW_SHOW: i32 = 5;

@@ -455,7 +455,6 @@ class Bot:
         first = self.store.split(number)
         if not first:
             return "closed"
-        self._made = number
         self._refresh_card(first)
         self._send_card(number)
         return ""

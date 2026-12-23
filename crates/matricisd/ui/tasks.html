@@ -101,6 +101,26 @@ h3 + p { margin-top: 4px; }
 .ask .card.stops { grid-column: 1 / -1; padding: 14px; font-size: 17px; }
 .ask .card.stops .icon { width: 20px; height: 20px; margin: 2px 0 0 -2px; }
 .check { display: block; padding: 0; }
+
+/* Actions of the owner. The filled button is the next step of the task. */
+.actions { margin-top: 20px; }
+.row { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
+.button { padding: 6px 14px; border: 1px solid var(--control); border-radius: 6px; background: var(--raised); color: var(--text); font: inherit; font-size: 14px; cursor: pointer; }
+.button:hover:enabled { border-color: var(--text); }
+.button.next { border-color: var(--accent); background: var(--accent); color: var(--bg); font-weight: 600; }
+.button:disabled { opacity: 0.5; cursor: default; }
+.actions .reject { margin-left: auto; }
+.actions .result, .note + .row { margin-top: 10px; }
+textarea { display: block; width: 100%; padding: 8px 12px; border: 1px solid var(--control); border-radius: 6px; background: var(--bg); color: var(--text); font: inherit; resize: vertical; }
+textarea::placeholder { color: var(--muted); opacity: 1; }
+.note { display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: end; gap: 8px; margin-top: 10px; }
+.again { display: flex; align-items: baseline; gap: 12px; }
+.again .button { flex: none; padding: 2px 10px; font-size: 13px; }
+dialog { width: min(640px, calc(100vw - 32px)); padding: 24px; border: 1px solid var(--control); border-radius: 8px; background: var(--panel); color: var(--text); }
+dialog::backdrop { background: color-mix(in srgb, var(--bg) 75%, transparent); }
+dialog textarea { margin: 12px 0; }
+dialog .row { justify-content: flex-end; margin-top: 12px; }
+#add { width: calc(100% - 12px); margin: 0 0 20px 12px; }
 .check > summary, .check > div { display: flex; align-items: center; gap: 10px; padding: 10px 12px; }
 .check > summary { list-style: none; }
 .check > summary::after { content: "Show output"; margin-left: auto; color: var(--accent); font-size: 13px; text-decoration: underline; text-underline-offset: 3px; white-space: nowrap; }
@@ -203,6 +223,7 @@ summary { cursor: pointer; }
   .column h2 { padding-inline: 0; }
   .task { padding-inline: 8px; }
   #board { padding: 20px 0 24px; }
+  #add { width: 100%; margin-left: 0; }
   #detail { padding: 20px 16px 28px; }
 }
 @media (max-width: 760px) {
@@ -217,7 +238,7 @@ summary { cursor: pointer; }
 <header class="app-header">
 <!--TABS-->
 <div class="side">
-<span class="hint muted">Approve, answer and push in Telegram. This page only shows the tasks.</span>
+<span class="hint muted"></span>
 <span id="updated" class="muted"></span>
 </div>
 </header>
@@ -225,9 +246,17 @@ summary { cursor: pointer; }
 <div id="message" role="alert" hidden></div>
 <div id="states" class="states" role="status"></div>
 <div class="work">
-<div id="board"></div>
+<div id="board"><button id="add" class="button" type="button" hidden>New request</button><div id="columns"></div></div>
 <section id="detail" aria-label="Selected task" tabindex="0" hidden></section>
 </div>
+<dialog id="request" aria-labelledby="request-title">
+<form method="dialog">
+<h2 id="request-title">New request</h2>
+<p class="muted">Paste the chat text or a filled form. Claude reads it and makes the tasks. Send pictures in Telegram.</p>
+<textarea id="request-text" rows="10" maxlength="20000" aria-label="Text of the request"></textarea>
+<div class="row"><button class="button" value="">Cancel</button><button class="button next" value="add">Read the request</button></div>
+</form>
+</dialog>
 </main>
 <script>
 (() => { "use strict";
@@ -241,9 +270,12 @@ const STEP_STATES = { done: ["good", "check", "Done"], partly: ["warn", "part", 
 const EXTRA_FILES = 8;
 const STEP_NAMES = { research: "Research", plan: "Plan", review: "Review", "plan again": "Second plan", build: "Implement" };
 const CLOSED_LIMIT = 6;
-const board = document.getElementById("board"), panel = document.getElementById("detail"), message = document.getElementById("message");
+const board = document.getElementById("columns"), panel = document.getElementById("detail"), message = document.getElementById("message");
 const states = document.getElementById("states");
-let lastStates = "";
+// Only the window of the app has this connection. A page in a browser shows the tasks and has no button.
+const app = window.ipc && typeof window.ipc.postMessage === "function" ? window.ipc : null;
+const addButton = document.getElementById("add"), dialog = document.getElementById("request"), requestText = document.getElementById("request-text");
+let lastStates = "", botRuns = false, botBusy = false;
 let changedByOwner = false, traced = null;
 let selected = Number(new URLSearchParams(location.search).get("task")) || null, showAll = false, lastList = "", lastDetail = "";
 
@@ -295,9 +327,10 @@ const DOING = { read: "Reads new messages", compare: "Looks for repeated tasks",
 function botState(bot) {
   if (bot.state === "not_set_up") return ["attention", "The bot has no settings", "In the menu of the Matricis icon beside the clock, select Bot settings."];
   if (bot.state === "stopped") return ["problem", "Does not run", bot.error || "Start the bot in the menu of the Matricis icon beside the clock."];
-  if (bot.error) return ["problem", "Has no connection", bot.error + " The bot tries again."];
-  if (bot.work) return ["ok", (DOING[bot.work.step] || "Works") + (bot.work.id ? " for " + bot.work.id : ""), "For " + ago(bot.work.since) + ". New messages wait until this step ends."];
-  return ["ok", "Waits for messages", ""];
+  if (bot.error) return ["problem", "Has no connection", bot.error + " The bot tries again. The buttons in this window work."];
+  if (bot.work) return ["ok", (DOING[bot.work.step] || "Works") + (bot.work.id ? " for " + bot.work.id : ""), "For " + ago(bot.work.since) + ". New orders wait until this step ends."];
+  if (!bot.telegram) return ["attention", "Works without Telegram", "To connect it, use the menu of the Matricis icon beside the clock."];
+  return ["ok", "Waits for you", ""];
 }
 function recordingState(state) {
   const { missing, last_event: event, last_session: session } = state.recording;
@@ -348,6 +381,116 @@ function choose(number) {
   history.replaceState(null, "", "?task=" + number);
   board.querySelectorAll(".task").forEach(item => item.setAttribute("aria-pressed", String(Number(item.dataset.task) === number)));
   poll();
+}
+// Orders of the owner. The app gives them to the bot. The bot puts the result in the list `replies`.
+const RESULTS = {
+  closed: "The bot did nothing, because this task or plan changed before.", missing: "A field is empty. Write \"name of the field: text\" in the box.",
+  answer_first: "Answer the question that stops the plan first.", join_closed: "One of the two tasks is closed, so the bot did not join them.",
+  nothing: "The bot found no task in this text.", error: "The bot could not do this: ",
+};
+const LOST_MS = 30000;
+const orders = new Map();   // Key of a task: the last order and its result.
+let composer = null;        // The text box stays the same element, so a redraw does not remove the text.
+const orderKey = task => task ? task.id : "";
+function give(task, action, number, note = "", name = orderKey(task)) {
+  const id = crypto.randomUUID();
+  orders.set(orderKey(task), { id, action, at: Date.now(), text: "Sent to the bot.", waits: true });
+  app.postMessage(JSON.stringify({ id, do: action, number, task: name, note }));
+  redraw();
+  setTimeout(poll, 700);
+}
+// The app calls this function when the owner answers "No", or when the bot is paused.
+window.orderStopped = id => { for (const [key, order] of orders) if (order.id === id) orders.delete(key); redraw(); };
+// Read the results of the bot. Select the new task or the new version.
+function readReplies(data) {
+  const replies = new Map(many(data.bot.replies).map(reply => [reply.id, reply]));
+  let changed = false;
+  for (const [key, order] of orders) {
+    const reply = replies.get(order.id);
+    if (!order.waits) continue;
+    if (!reply) {
+      // The bot can stop before it does the order. Then the owner must decide again.
+      if (!botBusy && Date.now() - order.at > LOST_MS) { changed = true; Object.assign(order, { waits: false, text: "The bot did not answer. Look at the task, then try again." }); }
+      continue;
+    }
+    changed = true;
+    if (reply.result === "done") orders.delete(key);
+    else Object.assign(order, { waits: false, text: reply.result === "error" ? RESULTS.error + reply.detail : RESULTS[reply.result] || reply.result });
+    if (reply.result === "done" && order.note) order.note.value = "";
+    if (reply.result === "done" && reply.number && (key === "" || key === "T-" + String(selected).padStart(4, "0"))) { selected = reply.number; changedByOwner = true; history.replaceState(null, "", "?task=" + selected); }
+  }
+  return changed;
+}
+function orderText(order) {
+  if (!order) return null;
+  return el("p", { class: "result " + (order.waits ? "muted" : "warn"), role: "status" }, order.waits && botBusy ? "The bot does this after its current step." : order.text);
+}
+// The same choices as the buttons under the cards in Telegram.
+function choices(task) {
+  if (task.step) return null;
+  const draft = task.draft || {}, version = many(task.versions).at(-1), plan = task.plan && task.plan.plan;
+  if (task.column === "ready") return { number: version.number, next: ["push", "Push the branch"], reject: ["drop", "Reject the result"] };
+  if (task.column !== "waiting") return null;
+  if (version) return {
+    number: version.number, next: many(plan && plan.questions).some(item => item.blocking) ? null : ["build", task.built ? "Approve and build again" : "Approve and build"],
+    reject: ["drop", "Reject the plan"], note: ["answer", "Answer a question, or say what to change in the plan", "Send, and write the plan again"],
+  };
+  const empty = many(draft.missing).length > 0;
+  return {
+    number: task.number, next: empty ? null : ["plan", "Research and plan"], reject: ["reject", "Reject"],
+    more: [draft.same ? ["join", "Join to T-" + String(draft.same.number).padStart(4, "0")] : null, empty ? null : ["approve", "Save as a task file only"]].filter(Boolean),
+    note: ["correct", empty ? draft.missing[0] + ": ..." : "Say what to change in this task", "Send"],
+  };
+}
+function actions(task) {
+  const list = choices(task), order = orders.get(orderKey(task));
+  if (!app) return list ? el("p", { class: "actions muted" }, "To approve, answer or push, open the Matricis app or use Telegram.") : null;
+  if (!list) return order && !order.waits ? orderText(order) : null;
+  const waits = !botRuns || Boolean(order && order.waits);
+  const button = ([action, text], style, note) => {
+    const item = el("button", { class: "button " + style, type: "button", onclick: () => {
+      if (note && !note.value.trim()) { note.focus(); return; }
+      give(task, action, list.number, note ? note.value.trim() : "");
+      if (note) orders.get(orderKey(task)).note = note;
+    } }, text);
+    item.disabled = waits;
+    return item;
+  };
+  let note = null;
+  if (list.note) {
+    const key = list.note[0] + list.number;
+    if (!composer || composer.key !== key) composer = { key, box: el("textarea", { rows: "2", maxlength: "20000" }) };
+    composer.box.placeholder = list.note[1];
+    composer.box.setAttribute("aria-label", list.note[1]);
+    note = el("div", { class: "note" }, composer.box, button([list.note[0], list.note[2]], list.next ? "" : "next", composer.box));
+  }
+  const row = el("div", { class: "row" }, list.next ? button(list.next, "next") : null, many(list.more).map(item => button(item, "")), button(list.reject, "reject"));
+  // When a question stops the task, the answer is the next step.
+  return el("div", { class: "actions" }, list.next ? [row, note] : [note, row], orderText(order), botRuns ? null : el("p", { class: "result warn" }, "The bot does not run, so it cannot take an order now."));
+}
+function repeated(task) {
+  return many(task.repeats).map(item => {
+    const text = item.id + ": " + (many(item.adds).join("; ") || "no new facts");
+    if (!app || task.column === "closed") return text;
+    const split = el("button", { class: "button", type: "button", onclick: () => give(task, "split", Number(item.id.slice(2)), "", item.id) }, "Split");
+    split.disabled = !botRuns;
+    return el("span", { class: "again" }, el("span", null, text), split);
+  });
+}
+if (app) {
+  addButton.hidden = false;
+  addButton.addEventListener("click", () => { dialog.returnValue = ""; dialog.showModal(); requestText.focus(); });
+  dialog.addEventListener("close", () => {
+    const text = requestText.value.trim();
+    if (dialog.returnValue === "add" && text) { give(null, "add", 0, text); orders.get("").note = requestText; }
+  });
+}
+function drawAdd() {
+  const order = orders.get("");
+  addButton.disabled = !botRuns || Boolean(order && order.waits);
+  addButton.textContent = order && order.waits ? "Reads the request" : "New request";
+  addButton.parentElement.querySelectorAll(":scope > .result").forEach(item => item.remove());
+  if (order && !order.waits) addButton.after(orderText(order));
 }
 // The stage of a task: the number of complete stages, and if the current stage failed or stopped.
 function stage(task) {
@@ -543,26 +686,27 @@ function needs(task) {
   const questions = task.plan ? many(task.plan.plan && task.plan.plan.questions) : many(task.draft && task.draft.questions).slice(missing.length);
   if (task.column !== "waiting" || !(missing.length || questions.length)) return null;
   const stops = questions.filter(item => item.blocking), others = questions.filter(item => !item.blocking);
-  return el("div", { class: "ask" }, el("h4", null, "Needs an answer. Reply to the card in Telegram."),
+  return el("div", { class: "ask" }, el("h4", null, "Needs an answer"),
     stops.length ? el("div", { class: "cards" }, stops.map(item => card("stop", "stops", item.text, "Stops the work"))) : null,
     others.length || missing.length ? el("div", { class: "cards" }, others.map(item => card("question", "", item.text)), missing.map(label => card("box", "maybe", label, "Empty field"))) : null);
 }
 function drawDetail(task) {
   const draft = task.draft || {}, body = task.plan, plan = (body && body.plan) || {};
   const open = new Set([...panel.querySelectorAll("details[open] > summary")].map(item => item.textContent));
-  const focused = panel.contains(document.activeElement) ? [...panel.querySelectorAll("button, summary")].indexOf(document.activeElement) : -1;
+  const active = document.activeElement, typing = composer && active === composer.box;
+  const focused = panel.contains(active) ? [...panel.querySelectorAll("button, summary")].indexOf(active) : -1;
   const facts = [[TYPE_ICONS[task.type] || "box", TYPES[task.type] || "Unknown"], ["clock", "Changed " + when(task.changed)]];
   if (body) facts.push(["branch", (body.branch || "?") + " from " + (body.base || "?") + " at " + String(body.commit || "").slice(0, 8)], ["file", "Size " + (plan.size || "?")]);
   const warnings = many(body ? body.warnings : draft.warnings);
   const causes = many(body && body.research && body.research.causes).map(cause => { const [mark, style, name] = CAUSES[cause.state] || ["question", "maybe", cause.state]; return card(mark, style, cause.cause, name); });
   if (!body) causes.push(...many(draft.suspects).map(text => card("question", "maybe", text, "Possible. Check it before a repair.")));
   const reason = [lines("Reason", draft.why), marked("Done when", "box", draft.done_when), section("Your notes", (body && body.task && body.task.notes) || draft.notes),
-    section("The same request came again", many(task.repeats).map(item => item.id + ": " + (many(item.adds).join("; ") || "no new facts")))];
+    section("The same request came again", repeated(task))];
   panel.replaceChildren(...[
     el("h3", null, el("span", { class: "id" }, task.id), " " + (plan.title || task.title)),
     el("p", null, task.note),
     el("div", { class: "facts muted" }, facts.map(([mark, text]) => el("span", null, icon(mark), text))),
-    needs(task), stages(task, "full"),
+    needs(task), actions(task), stages(task, "full"),
     ...result(body && body.result),
     body ? planMap(body) : placeMap(task),
     cards("Warnings", warnings.map(text => card("alert", "warning", text))),
@@ -573,6 +717,7 @@ function drawDetail(task) {
     body ? planText(task, body) : null,
   ].flat().filter(Boolean));
   panel.querySelectorAll("details").forEach(item => { item.open = open.has(item.firstChild.textContent); });
+  if (typing && panel.contains(active)) active.focus({ preventScroll: true });
   if (focused >= 0 && !changedByOwner) { const again = panel.querySelectorAll("button, summary")[focused]; if (again) again.focus({ preventScroll: true }); }
   panel.hidden = false;
   if (changedByOwner) {
@@ -582,11 +727,17 @@ function drawDetail(task) {
     if (!matchMedia("(min-width: 900px)").matches) panel.scrollIntoView();
   }
 }
-let turn = 0;
+let turn = 0, shownTask = null;
+function redraw() { drawAdd(); if (shownTask) drawDetail(shownTask); }
 async function poll() {
   const mine = ++turn;
   try {
     const [data, state] = await Promise.all([get("/v0/ui/tasks"), get("/v0/ui/state")]);
+    if (mine !== turn) return;
+    const ran = botRuns;
+    botRuns = data.bot.state === "running";
+    botBusy = Boolean(data.bot.work);
+    if (readReplies(data) || ran !== botRuns || [...orders.values()].some(order => order.waits)) lastDetail = "";
     if (selected && !data.tasks.some(task => task.number === selected)) selected = null;
     if (!selected && data.tasks.length) selected = (COLUMNS.map(([key]) => data.tasks.find(task => task.column === key)).find(Boolean) || {}).number || null;
     const task = selected ? await get("/v0/ui/tasks/" + selected) : null;
@@ -595,7 +746,8 @@ async function poll() {
     // Draw only after a change, so that the focus and the scroll position stay.
     const newList = JSON.stringify([data.tasks, selected]), newDetail = JSON.stringify(task);
     if (newList !== lastList) { drawBoard(data); lastList = newList; }
-    if (newDetail !== lastDetail) { if (task) drawDetail(task); else panel.hidden = true; lastDetail = newDetail; }
+    if (newDetail !== lastDetail) { shownTask = task; if (task) drawDetail(task); else panel.hidden = true; lastDetail = newDetail; }
+    drawAdd();
     message.hidden = true;
     document.getElementById("updated").textContent = "Updated " + new Date().toLocaleTimeString();
   } catch (error) {

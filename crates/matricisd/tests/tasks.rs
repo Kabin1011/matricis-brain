@@ -290,6 +290,19 @@ async fn the_state_of_the_bot_is_visible() {
     assert_eq!(running["bot"]["state"], "running");
     assert_eq!(running["tasks"][0]["column"], "working");
     assert_eq!(app.get("/v0/ui/tasks/1").await["step"], "research");
+    assert_eq!(
+        running["bot"]["telegram"], true,
+        "an older bot has no value"
+    );
+
+    set("telegram", "off".to_owned());
+    set(
+        "replies",
+        json!([{"id": "a", "result": "done"}]).to_string(),
+    );
+    let bot = &app.get("/v0/ui/tasks").await["bot"];
+    assert_eq!(bot["telegram"], false);
+    assert_eq!(bot["replies"][0]["result"], "done");
 }
 
 #[tokio::test]
