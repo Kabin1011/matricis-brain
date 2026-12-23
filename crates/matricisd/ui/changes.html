@@ -12,79 +12,76 @@
 <style>
 /*THEME*/
 /*HEADERCSS*/
-* { box-sizing: border-box; }
-[hidden] { display: none !important; }
-body { margin: 0; height: 100vh; display: grid; grid-template-rows: auto auto minmax(0, 1fr); background: var(--bg); color: var(--text); font: 14px/1.5 "Segoe UI Variable Text", "Segoe UI", system-ui, sans-serif; scrollbar-color: var(--control) transparent; }
-a { color: var(--accent); text-underline-offset: 3px; }
-h1 { font-size: 15px; font-weight: 600; margin: 0; }
-h2 { font-size: 15px; line-height: 1.35; margin: 0; overflow-wrap: anywhere; }
-h3 { font-size: 13px; margin: 18px 0 6px; }
-p { margin: 6px 0 0; overflow-wrap: anywhere; }
-code, .mono { font-family: ui-monospace, "Cascadia Mono", Consolas, monospace; font-size: 12px; overflow-wrap: anywhere; }
-.muted { color: var(--muted); font-size: 12px; }
-button, select, input { font: inherit; color: var(--text); background: var(--raised); border: 1px solid var(--control); border-radius: 6px; padding: 5px 10px; }
-button { cursor: pointer; }
-button:hover, select:hover { border-color: var(--muted); }
-:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
-.side label { display: flex; align-items: center; gap: 8px; min-width: 0; }
-.side select { width: 180px; min-width: 0; }
-#message { padding: 8px 16px; border-bottom: 1px solid var(--bad); color: var(--bad); }
-main { grid-row: 3; min-height: 0; display: grid; grid-template-columns: clamp(250px, 23vw, 320px) minmax(0, 1fr) clamp(250px, 23vw, 320px); }
+/* The diagram fills the window. The sidebar, the controls and the inspector are glass above it.
+   The element #room is the part of the diagram that nothing covers. */
+h2 { font-size: 17px; line-height: 24px; overflow-wrap: anywhere; }
+h3 { margin: 24px 0 8px; }
+p { overflow-wrap: anywhere; }
+p + p { margin-top: 8px; }
+code { overflow-wrap: anywhere; }
+#message { position: fixed; z-index: 3; top: 16px; left: 50%; max-width: 60ch; padding: 10px 16px; transform: translateX(-50%); border-radius: 12px; }
 
 /* Commits */
-.history { min-height: 0; display: flex; flex-direction: column; border-right: 1px solid var(--line); }
-.find { padding: 10px; border-bottom: 1px solid var(--line); }
-.find input { width: 100%; }
-#commits { flex: 1; min-height: 0; overflow: auto; position: relative; }
-.commit { display: flex; width: 100%; height: 62px; padding: 0 10px 0 0; border: 0; border-radius: 0; background: none; text-align: left; }
-.commit:hover { background: var(--panel); }
-.commit[aria-current="true"] { background: var(--raised); box-shadow: inset 2px 0 var(--accent); }
+.side label { display: grid; gap: 4px; }
+.side .muted { padding-left: 8px; }
+.find { flex: none; padding: 0 12px 8px; }
+#commits { flex: 1; min-height: 0; padding: 0 8px 8px; overflow: auto; position: relative; }
+.commit { display: flex; width: 100%; height: 62px; padding: 0 10px 0 0; border: 0; border-radius: 8px; background: none; color: var(--text); font: inherit; text-align: left; cursor: pointer; }
+.commit:hover { background: var(--fill); }
+.commit[aria-current="true"] { background: var(--raised); }
 .commit:focus-visible { outline-offset: -2px; }
 .commit svg { flex: none; }
 .commit span { display: block; min-width: 0; flex: 1; align-self: center; }
 .commit b, .commit i { display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-style: normal; }
-.commit b { font-weight: 500; font-size: 13px; }
-.commit i { color: var(--muted); font-size: 12px; }
-.commit .ref { color: var(--accent); }
-#more { width: calc(100% - 20px); margin: 10px; }
+.commit b { font-weight: 600; }
+.commit i { color: var(--muted); font-size: 12px; line-height: 16px; }
+#more { width: calc(100% - 16px); margin: 8px; }
 
 /* Diagram */
-.stage { min-width: 0; min-height: 0; display: flex; flex-direction: column; }
-.bar { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 14px; padding: 10px 14px; border-bottom: 1px solid var(--line); }
-#crumbs { display: flex; flex-wrap: wrap; align-items: center; gap: 2px 6px; }
-#crumbs button { padding: 0; border: 0; background: none; color: var(--accent); }
-.tools { margin-left: auto; display: flex; gap: 6px; }
-.tools button { min-width: 32px; }
-#canvas { flex: 1; min-height: 0; width: 100%; display: block; cursor: grab; touch-action: none; }
+.stage { position: relative; display: flex; flex-direction: column; justify-content: space-between; min-width: 0; min-height: 0; padding: 8px var(--side); }
+#canvas { position: absolute; inset: 0; width: 100%; height: 100%; display: block; cursor: grab; touch-action: none; }
 #canvas.panning { cursor: grabbing; }
 #canvas text { pointer-events: none; }
-.key { display: flex; flex-wrap: wrap; gap: 4px 18px; padding: 8px 14px; border-top: 1px solid var(--line); color: var(--muted); font-size: 12px; }
+#room { flex: 1; }
+#room, .bar, .key { position: relative; pointer-events: none; }
+.bar { display: flex; flex-wrap: wrap; align-items: start; justify-content: space-between; gap: 8px; padding: 0 8px; }
+.bar > * { pointer-events: auto; border-radius: 12px; }
+.where { display: flex; flex-wrap: wrap; align-items: baseline; gap: 2px 12px; min-width: 0; padding: 10px 14px; }
+#crumbs { display: flex; flex-wrap: wrap; align-items: center; gap: 2px 6px; }
+#crumbs button { padding: 0; border: 0; background: none; color: var(--accent); font: inherit; cursor: pointer; }
+.tools { display: flex; gap: 2px; padding: 4px; }
+.tools .button { min-width: 32px; background: none; }
+.tools .button:hover { background: var(--raised); }
+.key { display: flex; flex-wrap: wrap; align-self: center; gap: 4px 16px; margin: 0 8px; padding: 8px 14px; border-radius: 12px; }
 .key span { display: inline-flex; align-items: center; gap: 6px; }
-.badge { flex: none; display: inline-grid; place-items: center; width: 15px; height: 15px; border-radius: 3px; color: var(--bg); font: 700 12px/1 system-ui, sans-serif; }
+.badge { flex: none; display: inline-grid; place-items: center; width: 16px; height: 16px; border-radius: 4px; color: #1e1e1e; font: 700 12px/1 system-ui, sans-serif; }
 .badge.created { background: var(--created); }
 .badge.changed { background: var(--changed); }
-.badge.deleted { background: var(--deleted); color: var(--text); }
+.badge.deleted { background: var(--deleted); color: #ffffff; }
 .badge.unchanged { border: 1px solid var(--control); }
 
+/* A box without a change is quiet. The tint and the mark show a change. */
 .box { cursor: pointer; }
 .box:focus { outline: none; }
-.box rect { fill: var(--panel); stroke: var(--control); stroke-width: 1; }
-.box .name { fill: var(--text); font: 500 13px ui-monospace, "Cascadia Mono", Consolas, monospace; }
+.box rect { fill: var(--panel); stroke: var(--line); stroke-width: 1; }
+.box .name { fill: var(--text); font: 600 14px "Segoe UI Variable Text", "Segoe UI", system-ui, sans-serif; }
 .box .line { fill: var(--muted); font: 12px "Segoe UI Variable Text", "Segoe UI", system-ui, sans-serif; }
-.box.created .frame { fill: color-mix(in srgb, var(--created) 20%, var(--bg)); stroke: var(--created); stroke-width: 2; }
-.box.changed .frame { fill: color-mix(in srgb, var(--changed) 20%, var(--bg)); stroke: var(--changed); stroke-width: 2; }
-.box.deleted .frame { fill: color-mix(in srgb, var(--deleted) 16%, var(--bg)); stroke: var(--deleted); stroke-width: 2; stroke-dasharray: 6 4; }
+.box.created rect { fill: color-mix(in srgb, var(--created) 24%, var(--bg)); }
+.box.changed rect { fill: color-mix(in srgb, var(--changed) 24%, var(--bg)); }
+.box.deleted rect { fill: color-mix(in srgb, var(--deleted) 20%, var(--bg)); }
+.box.deleted .frame { stroke: var(--deleted); stroke-width: 1.5; stroke-dasharray: 6 4; }
 .box.created .line, .box.changed .line, .box.deleted .line { fill: var(--text); }
-.box:hover .frame { stroke: var(--text); }
-.box .ring { fill: none; stroke: none; }
-.box:focus-visible .ring, .box[aria-pressed="true"] .ring { stroke: var(--accent); stroke-width: 2; }
-.box.near .ring { stroke: var(--accent); stroke-width: 1.5; stroke-dasharray: 3 3; }
+.box:hover .frame { stroke: var(--control); }
+.box .ring, .box.created .ring, .box.changed .ring, .box.deleted .ring { fill: none; stroke: none; }
+.box[aria-pressed="true"] .ring { stroke: var(--text); stroke-width: 2; }
+.box.near .ring { stroke: var(--text); stroke-width: 1.5; stroke-dasharray: 3 3; }
+.box:focus-visible .ring { stroke: var(--accent); stroke-width: 2; stroke-dasharray: none; }
 .box .mark { stroke: none; }
 .box.created .mark { fill: var(--created); }
 .box.changed .mark { fill: var(--changed); }
 .box.deleted .mark { fill: var(--deleted); }
-.box .sign { fill: var(--bg); font: 700 13px system-ui, sans-serif; text-anchor: middle; }
-.box.deleted .sign { fill: var(--text); }
+.box .sign { fill: #1e1e1e; font: 700 13px system-ui, sans-serif; text-anchor: middle; }
+.box.deleted .sign { fill: #ffffff; }
 .link { fill: none; stroke: var(--control); stroke-width: 1.2; }
 .link.created { stroke: var(--created); stroke-width: 2; }
 .link.deleted { stroke: var(--deleted); stroke-width: 2; stroke-dasharray: 6 4; }
@@ -92,66 +89,72 @@ main { grid-row: 3; min-height: 0; display: grid; grid-template-columns: clamp(2
 .focus .link { opacity: 0.25; }
 .focus .link.chained.near { display: inline; }
 .focus .link.near { opacity: 1; }
-.focus .link.unchanged.near { stroke: var(--accent); stroke-width: 1.8; }
+.focus .link.unchanged.near { stroke: var(--text); stroke-width: 1.8; }
 .shelf { fill: var(--muted); font: 12px "Segoe UI Variable Text", "Segoe UI", system-ui, sans-serif; }
 /* At a small scale, a box shows only its name, in large letters. */
 .short, .small .full { display: none; }
 .small .short { display: inline; }
-.box .short .name, .box .short .line { font: 500 20px ui-monospace, "Cascadia Mono", Consolas, monospace; }
+.box .short .name, .box .short .line { font: 600 20px "Segoe UI Variable Text", "Segoe UI", system-ui, sans-serif; }
 .small .shelf { font-size: 20px; }
 
-/* Details */
-#details { min-height: 0; overflow: auto; padding: 14px 16px 32px; border-left: 1px solid var(--line); background: var(--panel); }
+/* Inspector */
+#details { min-width: 0; min-height: 0; overflow: auto; padding: 20px 20px 32px; }
 #details .text { white-space: pre-wrap; }
+#details h2 + p { margin-top: 4px; }
 .rows { margin: 0; padding: 0; list-style: none; }
 .rows li + li { margin-top: 2px; }
-.row { display: flex; gap: 8px; align-items: baseline; width: 100%; padding: 5px 0; border: 0; background: none; text-align: left; }
+.row { display: flex; gap: 10px; align-items: baseline; width: 100%; padding: 6px 0; border: 0; background: none; color: var(--text); font: inherit; text-align: left; }
 .row .badge { align-self: center; }
-.row code { flex: 1; min-width: 0; }
-button.row:hover code { color: var(--accent); }
+.row .path { flex: 1; min-width: 0; overflow-wrap: anywhere; }
+button.row { width: calc(100% + 16px); margin-inline: -8px; padding-inline: 8px; border-radius: 8px; cursor: pointer; }
+button.row:hover { background: var(--fill); }
 .count { white-space: nowrap; font-variant-numeric: tabular-nums; color: var(--muted); font-size: 12px; }
-.names { margin: 0 0 8px 23px; color: var(--muted); font-size: 12px; }
-.actions { display: flex; gap: 8px; margin-top: 12px; }
-.status { display: flex; align-items: center; gap: 8px; margin-top: 6px; }
+.names { margin: 0 0 8px 26px; color: var(--muted); font-size: 12px; line-height: 16px; }
+.rows + p { margin-top: 8px; }
+.actions { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 12px; }
+.status { display: flex; align-items: center; gap: 8px; margin: 8px 0; }
 
+@media (min-width: 1061px) {
+  .stage { grid-area: 1 / 1 / 2 / -1; }
+  #details { grid-area: 1 / 2; z-index: 1; justify-self: end; width: calc(var(--side) - 16px); margin: 8px; border-radius: 14px; }
+}
 @media (max-width: 1060px) {
-  body { height: auto; }
-  main { grid-template-columns: 260px minmax(0, 1fr); }
-  .history, .stage { height: 72vh; }
-  #details { grid-column: 1 / -1; border-left: 0; border-top: 1px solid var(--line); }
+  body { --side: 300px; display: grid; grid-template-columns: var(--side) minmax(0, 1fr); grid-template-rows: auto; height: auto; overflow: visible; }
+  .sidebar { grid-area: 1 / 1; height: calc(72vh - 16px); margin: 8px; }
+  .stage { grid-area: 1 / 1 / 2 / -1; height: 72vh; padding-right: 0; }
+  #details { grid-column: 1 / -1; box-shadow: 0 -1px var(--line); }
 }
 @media (max-width: 700px) {
-  main { grid-template-columns: minmax(0, 1fr); }
-  .history { height: 236px; border-right: 0; border-bottom: 1px solid var(--line); }
-  .stage { height: 70vh; }
+  body { display: block; }
+  .sidebar { height: 420px; margin: 0; }
+  .stage { height: 70vh; padding-left: 0; }
 }
 </style>
 </head>
 <body>
+<div class="sidebar glass">
 <header class="app-header">
 <!--TABS-->
-<div class="side"><label>Repository <select id="repo"></select></label></div>
+<div class="side"><label><span class="muted">Repository</span><select id="repo"></select></label></div>
 </header>
-<div id="message" role="alert" hidden></div>
-<main>
-<section class="history" aria-label="Commits">
 <div class="find"><input id="find" type="search" placeholder="Find words or a commit id" aria-label="Find a commit by its words or its id"></div>
-<div id="commits"></div>
-</section>
-<section class="stage" aria-label="Component diagram">
-<div class="bar"><nav id="crumbs" aria-label="Open folder"></nav><span id="summary" class="muted" role="status"></span><span class="tools"><button id="smaller" type="button" aria-label="Zoom out">&minus;</button><button id="larger" type="button" aria-label="Zoom in">+</button><button id="fit" type="button">Fit</button></span></div>
+<div id="commits" role="group" aria-label="Commits"></div>
+</div>
+<main class="stage" aria-label="Component diagram">
 <svg id="canvas" role="group" aria-label="Components at the selected commit"></svg>
-<div class="key"><span><i class="badge changed">~</i>changed</span><span><i class="badge created">+</i>created</span><span><i class="badge deleted">&minus;</i>deleted</span><span><i class="badge unchanged"></i>not changed</span><span>Arrow: imports (not of tests). Select a component to mark its imports.</span><span>Double-click a folder to open it.</span></div>
-</section>
-<aside id="details" aria-label="Details"></aside>
+<div class="bar"><div class="where glass"><nav id="crumbs" aria-label="Open folder"></nav><span id="summary" class="muted" role="status"></span></div><div class="tools glass"><button id="smaller" class="button" type="button" aria-label="Zoom out">&minus;</button><button id="larger" class="button" type="button" aria-label="Zoom in">+</button><button id="fit" class="button" type="button">Fit</button></div></div>
+<div id="room"></div>
+<div class="key glass muted"><span><i class="badge changed">~</i>Changed</span><span><i class="badge created">+</i>Created</span><span><i class="badge deleted">&minus;</i>Deleted</span><span>An arrow goes to an import.</span><span>Double-click a folder to open it.</span></div>
 </main>
+<aside id="details" class="glass" aria-label="Details"></aside>
+<div id="message" class="glass bad" role="alert" hidden></div>
 <script>
 (() => { "use strict";
 /*AUTH*/
 const REFRESH_MS = 15000;
 const BOX = { width: 212, height: 70, gap: 24, row: 58 };
 /** The fonts of the box text. They must be the same as in the style of .box, because the page measures the text. */
-const NAME_FONT = '500 13px ui-monospace, "Cascadia Mono", Consolas, monospace', TEXT_FONT = '12px "Segoe UI Variable Text", "Segoe UI", system-ui, sans-serif', SHORT_FONT = '500 20px ui-monospace, "Cascadia Mono", Consolas, monospace';
+const NAME_FONT = '600 14px "Segoe UI Variable Text", "Segoe UI", system-ui, sans-serif', TEXT_FONT = '12px "Segoe UI Variable Text", "Segoe UI", system-ui, sans-serif', SHORT_FONT = '600 20px "Segoe UI Variable Text", "Segoe UI", system-ui, sans-serif';
 /** Below SMALL, the boxes show only their names. LEAST is the smallest scale that the page selects alone: names then have 10 px. */
 const SMALL = 0.9, LEAST = 0.5;
 const ROW = 62, LANE = 13;
@@ -234,7 +237,7 @@ function laneMark(row, width) {
   row.targets.forEach(lane => paths.push(`M${x(row.lane)} ${middle}C${x(row.lane)} ${middle * 1.5} ${x(lane)} ${middle * 1.5} ${x(lane)} ${ROW}`));
   return svg("svg", { width, height: ROW, "aria-hidden": "true" },
     svg("path", { d: paths.join("") || "M0 0", fill: "none", stroke: "var(--control)", "stroke-width": 1.5 }),
-    svg("circle", { cx: x(row.lane), cy: middle, r: 4.5, fill: row.sha === state.sha ? "var(--accent)" : "var(--bg)", stroke: row.sha === state.sha ? "var(--accent)" : "var(--muted)", "stroke-width": 1.5 }));
+    svg("circle", { cx: x(row.lane), cy: middle, r: 4.5, fill: row.sha === state.sha ? "var(--text)" : "var(--panel)", stroke: row.sha === state.sha ? "var(--text)" : "var(--muted)", "stroke-width": 1.5 }));
 }
 function visibleCommits() {
   const words = byId("find").value.trim().toLowerCase();
@@ -245,12 +248,12 @@ function drawCommits() {
   const commits = visibleCommits(), filtered = commits.length !== state.commits.length;
   const rows = lanes(commits), focused = list.contains(document.activeElement);
   const width = filtered ? 14 : 28 + LANE * Math.min(6, Math.max(0, ...rows.map(row => Math.max(row.lane, row.after.length - 1, row.before.length - 1))));
-  list.replaceChildren(...commits.map((commit, index) => el("button", { class: "commit", type: "button", "data-sha": commit.sha, "aria-current": commit.sha === state.sha, title: commit.subject, onclick: () => choose(commit.sha) },
+  list.replaceChildren(...commits.map((commit, index) => el("button", { class: "commit", type: "button", "data-sha": commit.sha, "aria-current": commit.sha === state.sha, title: commit.subject + "\n" + commit.sha.slice(0, 7), onclick: () => choose(commit.sha) },
     filtered ? svg("svg", { width, height: ROW }) : laneMark(rows[index], width),
     el("span", null, el("b", null, commit.subject || "(no message)"), el("i", null, agentText(commit) + ", " + when(commit.at)),
-      el("i", null, el("code", null, commit.sha.slice(0, 7)), " " + plural(commit.file_count, "file") + " ", commit.refs.length ? el("span", { class: "ref", style: "display:inline" }, commit.refs.join(", ")) : "")))));
-  if (!commits.length) list.append(el("p", { class: "muted", style: "padding:0 14px" }, state.commits.length ? "No commit in this list has these words. Enter a full commit id to open it." : "No commits."));
-  if (state.more && !filtered) list.append(el("button", { id: "more", type: "button", onclick: loadMore }, "Show older commits"));
+      el("i", null, [plural(commit.file_count, "file"), ...commit.refs].join(", "))))));
+  if (!commits.length) list.append(el("p", { class: "muted", style: "padding:0 12px" }, state.commits.length ? "No commit in this list has these words. Enter a full commit id to open it." : "No commits."));
+  if (state.more && !filtered) list.append(el("button", { id: "more", class: "button", type: "button", onclick: loadMore }, "Show older commits"));
   const current = list.querySelector('[aria-current="true"]');
   if (current && focused) current.focus();
 }
@@ -297,7 +300,7 @@ function layout(view, newest) {
   for (let pass = 0; pass < nodes.length; pass++) { let moved = false; forward.forEach(({ from, to }) => { if (rank.get(to) <= rank.get(from)) { rank.set(to, rank.get(from) + 1); moved = true; } }); if (!moved) break; }
   // A component with one importer level stands directly above its first import.
   [...order].reverse().forEach(id => { const next = forward.filter(link => link.from === id).map(link => rank.get(link.to)); if (next.length && !forward.some(link => link.to === id)) rank.set(id, Math.min(...next) - 1); });
-  const aspect = Math.max(0.6, canvas.clientWidth / Math.max(1, canvas.clientHeight));
+  const { w, h } = room(), aspect = Math.max(0.6, w / Math.max(1, h));
   const perRow = Math.max(2, Math.min(8, Math.round(Math.sqrt(all.components.length * aspect * (BOX.height + BOX.row) / (BOX.width + BOX.gap)))));
   const rows = [];
   for (let level = 0; level <= Math.max(-1, ...rank.values()); level++) {
@@ -403,6 +406,11 @@ function boxText(item) {
   if (item.status === "changed" && gone.length) return [first, "Removed: " + gone.join(", ")];
   return [first, item.about];
 }
+/** The part of the canvas that no panel covers, from the top left corner of the canvas. */
+function room() {
+  const area = byId("room").getBoundingClientRect(), base = canvas.getBoundingClientRect();
+  return { x: area.left - base.left, y: area.top - base.top, w: area.width, h: area.height };
+}
 let drawn = null;
 function drawDiagram() {
   const view = state.view, plan = layout(view, views.get(viewKey(state.commits[0]?.sha, view.scope)));
@@ -424,13 +432,13 @@ function drawDiagram() {
       onclick: () => select(item.id), ondblclick: () => { if (item.folder) open(item.id); },
       onkeydown: event => { if (event.key === "Enter" || event.key === " ") { event.preventDefault(); if (state.selected === item.id && item.folder) open(item.id); else select(item.id); } } },
       svg("title", null, item.id + (item.about ? "\n" + item.about : "")),
-      item.folder ? svg("rect", { x: 5, y: -5, width: BOX.width - 10, height: 20, rx: 5 }) : "",
-      svg("rect", { class: "frame", width: BOX.width, height: BOX.height, rx: 6 }), svg("rect", { class: "ring", x: -4, y: -4, width: BOX.width + 8, height: BOX.height + 8, rx: 9 }),
+      item.folder ? svg("rect", { x: 5, y: -5, width: BOX.width - 10, height: 20, rx: 8 }) : "",
+      svg("rect", { class: "frame", width: BOX.width, height: BOX.height, rx: 10 }), svg("rect", { class: "ring", x: -4, y: -4, width: BOX.width + 8, height: BOX.height + 8, rx: 13 }),
       svg("g", { class: "full" }, svg("text", { class: "name", x: 12, y: 22 }, cut(inScope(item.id), inner - (marked ? 20 : 0), NAME_FONT, true)),
         svg("text", { class: "line", x: 12, y: 41 }, cut(first, inner, TEXT_FONT)), svg("text", { class: "line", x: 12, y: 58 }, cut(second, inner, TEXT_FONT))),
       svg("g", { class: "short" }, parent ? svg("text", { class: "line", x: 12, y: 27 }, cut(parent, inner - (marked ? 20 : 0), SHORT_FONT, true)) : "",
         svg("text", { class: "name", x: 12, y: parent ? 54 : 48 }, cut(name, inner, SHORT_FONT, true))),
-      marked ? [svg("rect", { class: "mark", x: BOX.width - 26, y: 9, width: 16, height: 16, rx: 3 }), svg("text", { class: "sign", x: BOX.width - 18, y: 21.5 }, SIGNS[item.status])] : ""));
+      marked ? [svg("rect", { class: "mark", x: BOX.width - 26, y: 9, width: 16, height: 16, rx: 4 }), svg("text", { class: "sign", x: BOX.width - 18, y: 21.5 }, SIGNS[item.status])] : ""));
   });
   canvas.replaceChildren(svg("defs", null, arrow("arrow-unchanged", "var(--control)"), arrow("arrow-created", "var(--created)"), arrow("arrow-deleted", "var(--deleted)")), world);
   const size = JSON.stringify([state.repo, view.scope, plan.bounds]);
@@ -455,7 +463,7 @@ function densest(places, width, height) {
 /** Put the diagram in the middle. If the names get too small, show the changed components, except when the reader asks for all. */
 function fit(all = false) {
   if (!state.bounds) return;
-  const margin = 28, w = canvas.clientWidth, h = canvas.clientHeight;
+  const margin = 28, { x: left, y: top, w, h } = room();
   const scaleOf = area => Math.min(1.15, (w - 2 * margin) / area.width, (h - 2 * margin) / area.height);
   let area = state.bounds, scale = scaleOf(area);
   if (!all && scale < LEAST) {
@@ -470,11 +478,12 @@ function fit(all = false) {
   scale = Math.max(0.15, scale);
   // An area that is larger than the window starts at its top left corner.
   const start = (from, size, room) => size * scale > room - 2 * margin + 1 ? margin - from * scale : (room - size * scale) / 2 - from * scale;
-  state.zoom = { scale, x: start(area.x, area.width, w), y: start(area.y, area.height, h) };
+  state.zoom = { scale, x: left + start(area.x, area.width, w), y: top + start(area.y, area.height, h) };
   move();
 }
-function zoom(factor, x = canvas.clientWidth / 2, y = canvas.clientHeight / 2) {
+function zoom(factor, x, y) {
   if (!state.zoom) return;
+  if (x === undefined) { const free = room(); x = free.x + free.w / 2; y = free.y + free.h / 2; }
   const scale = Math.max(0.15, Math.min(2.5, state.zoom.scale * factor)), change = scale / state.zoom.scale;
   state.moved = true;
   state.zoom = { scale, x: x - (x - state.zoom.x) * change, y: y - (y - state.zoom.y) * change }; move();
@@ -490,7 +499,7 @@ function mark() {
 }
 
 // ---- Details ----
-const pick = (item, count = "") => el("li", null, el("button", { class: "row", type: "button", onclick: () => select(item.id) }, badge(item.status), el("code", null, inScope(item.id)), el("span", { class: "count" }, count)));
+const pick = (item, count = "") => el("li", null, el("button", { class: "row", type: "button", onclick: () => select(item.id) }, badge(item.status), el("span", { class: "path" }, inScope(item.id)), el("span", { class: "count" }, count)));
 function commitDetails() {
   const { commit, components } = state.view, marked = components.filter(item => item.status !== "unchanged");
   const order = ["created", "changed", "deleted"];
@@ -512,13 +521,13 @@ function componentDetails(item) {
   const usedBy = state.view.links.filter(link => link.to === item.id && link.status !== "deleted").map(link => link.from);
   const related = (title, names) => names.length ? [el("h3", null, title), el("ul", { class: "rows" }, names.map(id => pick(state.view.components.find(other => other.id === id))))] : "";
   const words = { created: "Created in this commit", changed: "Changed in this commit", deleted: "Deleted in this commit", unchanged: "Not changed in this commit" };
-  return [el("h2", { class: "mono", style: "font-size:14px" }, item.id === "." ? "Main folder files" : item.id),
+  return [el("h2", null, item.id === "." ? "Main folder files" : item.id),
     el("div", { class: "status" }, badge(item.status), words[item.status]),
     item.moved_from ? el("p", null, "Moved from ", el("code", null, item.moved_from), ".") : "",
     item.about ? el("p", null, item.about) : "", item.folder ? el("p", { class: "muted" }, plural(item.files, "file")) : "",
-    el("div", { class: "actions" }, item.folder && !item.id.endsWith("/*") ? el("button", { type: "button", onclick: () => open(item.id) }, "Open the folder") : "", el("button", { type: "button", onclick: () => select(null) }, "Show the commit")),
+    el("div", { class: "actions" }, item.folder && !item.id.endsWith("/*") ? el("button", { class: "button", type: "button", onclick: () => open(item.id) }, "Open the folder") : "", el("button", { class: "button", type: "button", onclick: () => select(null) }, "Show the commit")),
     item.changes.length ? [el("h3", null, "What changed"), el("ul", { class: "rows" }, item.changes.map(change => el("li", null,
-      el("div", { class: "row" }, badge(change.status), el("code", null, item.folder && item.id !== "." && change.path.startsWith(item.id + "/") ? change.path.slice(item.id.length + 1) : change.path), el("span", { class: "count" }, change.added === null ? "binary" : "+" + change.added + " \u2212" + change.removed)),
+      el("div", { class: "row" }, badge(change.status), el("span", { class: "path" }, item.folder && item.id !== "." && change.path.startsWith(item.id + "/") ? change.path.slice(item.id.length + 1) : change.path), el("span", { class: "count" }, change.added === null ? "binary" : "+" + change.added + " \u2212" + change.removed)),
       change.moved_from && !item.moved_from ? el("p", { class: "names" }, "Moved from " + change.moved_from) : "",
       change.new_names.length ? el("p", { class: "names" }, "New: " + change.new_names.join(", ")) : "",
       change.gone_names.length && change.status !== "deleted" ? el("p", { class: "names" }, "Removed: " + change.gone_names.join(", ")) : ""))),
@@ -542,7 +551,7 @@ function drawBar() {
 // ---- Actions ----
 /** Move the diagram if a part of the box is outside the window. */
 function reveal(id) {
-  const frame = canvas.querySelector(`.box[data-id="${CSS.escape(id)}"] .frame`)?.getBoundingClientRect(), area = canvas.getBoundingClientRect();
+  const frame = canvas.querySelector(`.box[data-id="${CSS.escape(id)}"] .frame`)?.getBoundingClientRect(), area = byId("room").getBoundingClientRect();
   if (!frame || (frame.left >= area.left && frame.right <= area.right && frame.top >= area.top && frame.bottom <= area.bottom)) return;
   state.moved = true;
   state.zoom = { ...state.zoom, x: state.zoom.x + (area.left + area.right - frame.left - frame.right) / 2, y: state.zoom.y + (area.top + area.bottom - frame.top - frame.bottom) / 2 };

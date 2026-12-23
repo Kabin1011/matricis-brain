@@ -33,10 +33,11 @@ const APP_ICON: usize = 1;
 const WM_TRAY: u32 = WM_APP + 1;
 const WM_SHOW: u32 = WM_APP + 2;
 const WM_ORDER: u32 = WM_APP + 3;
-/// The canvas and text colors of `theme.css`, in the order blue, green, red of Windows.
-static CANVAS: u32 = 0x0010_1214;
-static TEXT: u32 = 0x00e6_ecef;
-const STARTING: &str = "<!doctype html><meta charset=utf-8><body style='margin:0;height:100vh;display:grid;place-items:center;background:#141210;color:#efece6;font:15px Segoe UI,system-ui'>Matricis starts.";
+/// The colors `--bg` and `--text` of `theme.css` for the dark and the light mode, in the order blue,
+/// green, red of Windows.
+static DARK: [u32; 2] = [0x001e_1e1e, 0x00ff_ffff];
+static LIGHT: [u32; 2] = [0x00ff_ffff, 0x001d_1d1d];
+const STARTING: &str = "<!doctype html><meta charset=utf-8><meta name=color-scheme content='dark light'><body style='margin:0;height:100vh;display:grid;place-items:center;background:light-dark(#fff,#1e1e1e);color:light-dark(#1d1d1d,#fff);font:14px Segoe UI,system-ui'>Matricis starts.";
 const BOT_SETTINGS: &str = include_str!("../../../proto/intake/bot.example.json");
 
 struct App {
@@ -158,11 +159,7 @@ impl App {
                 self.open_browser();
                 return;
             }
-            let dark = 1i32;
-            DwmSetWindowAttribute(window, DARK_TITLE, (&raw const dark).cast(), 4);
-            // Windows 10 does not know these two values and ignores them.
-            DwmSetWindowAttribute(window, TITLE_COLOR, (&raw const CANVAS).cast(), 4);
-            DwmSetWindowAttribute(window, TITLE_TEXT_COLOR, (&raw const TEXT).cast(), 4);
+            color_title(window);
             self.window.set(window);
             // Windows ignores the value of the first call when the parent process selected a value.
             ShowWindow(window, SW_SHOW);
@@ -186,7 +183,10 @@ impl App {
         let page = origin.clone();
         let mut context = self.context.try_borrow_mut().map_err(|e| e.to_string())?;
         let builder = WebViewBuilder::new_with_web_context(&mut context)
-            .with_background_color((0x14, 0x12, 0x10, 0xff))
+            .with_background_color({
+                let gray = colors()[0] as u8;
+                (gray, gray, gray, 0xff)
+            })
             // Only the page of the daemon can give an order. A dialog in this call would stop the
             // view, so do the work later.
             .with_ipc_handler(move |request| {
@@ -225,6 +225,11 @@ impl App {
         let Some(text) = self.page_messages.borrow_mut().pop_front() else {
             return;
         };
+        // The page can only open the menu. The owner selects the command.
+        if text == "menu" {
+            self.menu();
+            return;
+        }
         let Some(order) = supervisor::page_order(&text) else {
             return;
         };
@@ -498,6 +503,43 @@ unsafe extern "system" fn tray_proc(hwnd: HWnd, message: u32, w: usize, l: isize
     0
 }
 
+/// Return the canvas and text colors for the mode of Windows. Without a setting, the mode is light.
+fn colors() -> &'static [u32; 2] {
+    let key = wide("Software\\Microsoft\\Windows\\CurrentVersion\\Themes\\Personalize");
+    let name = wide("AppsUseLightTheme");
+    let (mut light, mut size) = (1u32, 4u32);
+    // SAFETY: the texts and the two numbers live during the call. `size` is the size of `light`.
+    unsafe {
+        RegGetValueW(
+            HKEY_CURRENT_USER,
+            key.as_ptr(),
+            name.as_ptr(),
+            RRF_RT_REG_DWORD,
+            null_mut(),
+            (&raw mut light).cast(),
+            &mut size,
+        );
+    }
+    if light == 0 {
+        &DARK
+    } else {
+        &LIGHT
+    }
+}
+
+/// Give the title bar the color of the page.
+fn color_title(window: HWnd) {
+    let colors = colors();
+    let dark = i32::from(std::ptr::eq(colors, &DARK));
+    // SAFETY: the values live during the calls, and each value has 4 bytes.
+    unsafe {
+        DwmSetWindowAttribute(window, DARK_TITLE, (&raw const dark).cast(), 4);
+        // Windows 10 does not know these two values and ignores them.
+        DwmSetWindowAttribute(window, TITLE_COLOR, (&raw const colors[0]).cast(), 4);
+        DwmSetWindowAttribute(window, TITLE_TEXT_COLOR, (&raw const colors[1]).cast(), 4);
+    }
+}
+
 unsafe extern "system" fn window_proc(hwnd: HWnd, message: u32, w: usize, l: isize) -> isize {
     if message == WM_DESTROY {
         with_app(|app| {
@@ -507,6 +549,10 @@ unsafe extern "system" fn window_proc(hwnd: HWnd, message: u32, w: usize, l: isi
             drop(view);
         });
         return 0;
+    }
+    // The page follows a change of the light or dark mode without help. The title bar does not.
+    if message == WM_SETTINGCHANGE {
+        color_title(hwnd);
     }
     DefWindowProcW(hwnd, message, w, l)
 }
@@ -522,7 +568,7 @@ fn register(name: &[u16], proc: WndProc, icon: HIcon) {
             instance: GetModuleHandleW(null()),
             icon,
             cursor: LoadCursorW(null_mut(), IDC_ARROW as *const u16),
-            brush: CreateSolidBrush(0x0020_2020),
+            brush: CreateSolidBrush(colors()[0]),
             menu: null(),
             name: name.as_ptr(),
         };
@@ -751,12 +797,25 @@ mod win32 {
         pub fn CreateSolidBrush(colour: u32) -> *mut c_void;
         pub fn DeleteObject(object: *mut c_void) -> i32;
     }
+    #[link(name = "advapi32")]
+    extern "system" {
+        pub fn RegGetValueW(
+            key: *mut c_void,
+            path: *const u16,
+            name: *const u16,
+            flags: u32,
+            kind: *mut u32,
+            value: *mut c_void,
+            size: *mut u32,
+        ) -> i32;
+    }
     #[link(name = "dwmapi")]
     extern "system" {
         pub fn DwmSetWindowAttribute(hwnd: HWnd, id: u32, value: *const c_void, size: u32) -> i32;
     }
 
     pub const WM_DESTROY: u32 = 0x0002;
+    pub const WM_SETTINGCHANGE: u32 = 0x001a;
     pub const WM_COMMAND: u32 = 0x0111;
     pub const WM_TIMER: u32 = 0x0113;
     pub const WM_LBUTTONUP: u32 = 0x0202;
@@ -783,6 +842,8 @@ mod win32 {
     pub const ASFW_ANY: u32 = u32::MAX;
     pub const ERROR_ALREADY_EXISTS: u32 = 183;
     pub const PER_MONITOR_V2: isize = -4;
+    pub const HKEY_CURRENT_USER: *mut c_void = 0x8000_0001u32 as i32 as isize as *mut c_void;
+    pub const RRF_RT_REG_DWORD: u32 = 0x10;
     /// DWMWA_USE_IMMERSIVE_DARK_MODE
     pub const DARK_TITLE: u32 = 20;
     pub const TITLE_COLOR: u32 = 35;
