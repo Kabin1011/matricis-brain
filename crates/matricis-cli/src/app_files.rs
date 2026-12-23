@@ -73,22 +73,21 @@ pub fn write_shortcut(_link: &Path, _program: &Path) -> Result<(), String> {
 
 /// True if Windows gives this process a private copy of AppData. This applies to all programs that
 /// a Store app starts, for example a terminal inside the Claude desktop app. An install from there
-/// would write files that no other program can see.
-#[cfg(windows)]
-pub fn has_private_appdata() -> bool {
-    #[link(name = "kernel32")]
-    extern "system" {
-        fn GetCurrentPackageFullName(length: *mut u32, name: *mut u16) -> i32;
-    }
-    const NO_PACKAGE: i32 = 15700;
-    let mut length = 0;
-    // SAFETY: with length zero, the function writes only the length.
-    unsafe { GetCurrentPackageFullName(&mut length, std::ptr::null_mut()) != NO_PACKAGE }
+/// would write files that no other program can see, and would move the wrong copy of the data.
+///
+/// The process has no package name in this case, so `GetCurrentPackageFullName` does not help.
+/// The real path of a new file shows the private copy.
+pub fn has_private_appdata(appdata: &Path) -> Result<bool, String> {
+    let probe = appdata.join(format!("matricis-probe-{}.tmp", std::process::id()));
+    let real = fs::write(&probe, "").and_then(|()| fs::canonicalize(&probe));
+    let _ = fs::remove_file(&probe);
+    real.map(|path| is_private_copy(&path.to_string_lossy()))
+        .map_err(|e| format!("Cannot examine {}: {e}", appdata.display()))
 }
 
-#[cfg(not(windows))]
-pub fn has_private_appdata() -> bool {
-    false
+fn is_private_copy(path: &str) -> bool {
+    let path = path.to_ascii_lowercase();
+    path.contains("\\packages\\") && path.contains("\\localcache\\")
 }
 
 /// Folder of the data before version 0.0.2, and the folder now. `None` when a variable is missing,
@@ -102,10 +101,15 @@ pub fn data_folders(get: &dyn Fn(&str) -> Option<String>) -> Option<(PathBuf, Pa
     Some((old, new))
 }
 
+/// True if the data is still in the old folder.
+pub fn must_move(old: &Path, new: &Path) -> bool {
+    old.join("matricis.db").is_file() && !new.join("matricis.db").exists()
+}
+
 /// Move the data to the new folder. Return false when there is nothing to move.
 /// The daemon must be off. A rename in one volume moves all files or none.
 pub fn move_data(old: &Path, new: &Path) -> Result<bool, String> {
-    if !old.join("matricis.db").is_file() || new.join("matricis.db").exists() {
+    if !must_move(old, new) {
         return Ok(false);
     }
     let error = |e: std::io::Error| {
@@ -161,6 +165,20 @@ mod tests {
         assert!(!move_data(&old, &new).unwrap());
         assert_eq!(fs::read_to_string(new.join("matricis.db")).unwrap(), "data");
         fs::remove_dir_all(&root).unwrap();
+    }
+
+    #[test]
+    fn a_private_copy_is_found_from_the_real_path() {
+        assert!(is_private_copy(
+            r"\\?\C:\Users\u\AppData\Local\Packages\Claude_x\LocalCache\Roaming\p.tmp"
+        ));
+        assert!(!is_private_copy(r"\\?\C:\Users\u\AppData\Roaming\p.tmp"));
+        assert!(!is_private_copy(r"\\?\D:\packages\Roaming\p.tmp"));
+        let folder = temp("probe");
+        assert!(!has_private_appdata(&folder).unwrap());
+        assert_eq!(fs::read_dir(&folder).unwrap().count(), 0, "no file stays");
+        assert!(has_private_appdata(&folder.join("missing")).is_err());
+        fs::remove_dir_all(&folder).unwrap();
     }
 
     #[test]

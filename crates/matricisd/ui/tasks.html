@@ -182,7 +182,7 @@ function result(data) {
   return [
     el("h4", null, "Result of the last build"),
     el("p", { class: data.passed ? "good" : "bad" }, data.passed ? "All checks pass." : changed.length ? "The build did not pass." : "The build changed no file."),
-    report.summary ? el("p", null, report.summary) : null,
+    report.summary ? el("p", null, "Report of the model: " + report.summary) : null,
     many(data.checks).length ? list(data.checks.map(check => {
       const line = [el("span", { class: check.passed ? "good" : "bad" }, check.passed ? "Pass: " : "Fail: "), el("code", null, check.command)];
       return check.passed || !check.output ? line : [el("details", null, el("summary", null, ...line), el("pre", null, check.output))];

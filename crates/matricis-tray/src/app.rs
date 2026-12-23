@@ -126,17 +126,22 @@ impl App {
                 SetForegroundWindow(window);
                 return;
             }
+            // Put the window in the middle of the screen part that the taskbar does not use.
+            let mut area = Rect::default();
+            SystemParametersInfoW(SPI_GETWORKAREA, 0, (&raw mut area).cast(), 0);
             let scale = |size: i32| size * GetDpiForSystem() as i32 / 96;
+            let width = scale(1280).min((area.right - area.left).max(640));
+            let height = scale(880).min((area.bottom - area.top).max(480));
             let title = wide("Matricis");
             let window = CreateWindowExW(
                 0,
                 self.window_class.as_ptr(),
                 title.as_ptr(),
                 WS_OVERLAPPEDWINDOW,
-                CW_USEDEFAULT,
-                CW_USEDEFAULT,
-                scale(1280),
-                scale(880),
+                (area.left + area.right - width) / 2,
+                (area.top + area.bottom - height) / 2,
+                width,
+                height,
                 null_mut(),
                 null_mut(),
                 GetModuleHandleW(null()),
@@ -559,6 +564,14 @@ mod win32 {
         pub y: i32,
     }
     #[repr(C)]
+    #[derive(Default)]
+    pub struct Rect {
+        pub left: i32,
+        pub top: i32,
+        pub right: i32,
+        pub bottom: i32,
+    }
+    #[repr(C)]
     pub struct Msg {
         hwnd: HWnd,
         message: u32,
@@ -655,6 +668,7 @@ mod win32 {
         pub fn LoadIconW(instance: *mut c_void, name: *const u16) -> HIcon;
         pub fn LoadCursorW(instance: *mut c_void, name: *const u16) -> *mut c_void;
         pub fn GetDpiForSystem() -> u32;
+        pub fn SystemParametersInfoW(action: u32, w: u32, value: *mut c_void, flags: u32) -> i32;
         pub fn SetProcessDpiAwarenessContext(context: isize) -> i32;
     }
     #[link(name = "shell32")]
@@ -699,7 +713,7 @@ mod win32 {
     pub const SW_SHOW: i32 = 5;
     pub const SW_RESTORE: i32 = 9;
     pub const WS_OVERLAPPEDWINDOW: u32 = 0x00cf_0000;
-    pub const CW_USEDEFAULT: i32 = i32::MIN;
+    pub const SPI_GETWORKAREA: u32 = 0x30;
     pub const IDC_ARROW: usize = 32512;
     pub const ASFW_ANY: u32 = u32::MAX;
     pub const ERROR_ALREADY_EXISTS: u32 = 183;

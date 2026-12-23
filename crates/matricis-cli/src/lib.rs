@@ -91,7 +91,8 @@ fn run_install(dry_run: bool) -> Result<(), String> {
         return install::install(&paths, &source, true);
     }
     let folders = app_files::data_folders(&|name| std::env::var(name).ok());
-    if folders.is_some() && app_files::has_private_appdata() {
+    let appdata = folders.as_ref().and_then(|(old, _)| old.parent());
+    if appdata.map_or(Ok(false), app_files::has_private_appdata)? {
         return Err("This terminal belongs to a Store app, and Windows hides its changes from the other programs. Start the install from Explorer.".into());
     }
     // A running daemon or tray locks its program file. Stop them before the copy.
@@ -107,8 +108,15 @@ fn run_install(dry_run: bool) -> Result<(), String> {
     let mut daemon_stopped = true;
     if let Some(target) = &daemon_target {
         println!("stop the running daemon before the copy");
-        if target.healthy() {
-            daemon::stop(target);
+        // The running daemon can be an old version. Its token and port are then in the old folder.
+        let dir = match &folders {
+            Some((old, new)) if app_files::must_move(old, new) => old.clone(),
+            _ => target.dir.clone(),
+        };
+        let port = matricisd::config::read_port(&dir);
+        let running = Target { dir, port };
+        if running.healthy() {
+            daemon::stop(&running);
         }
         daemon_stopped =
             install::stop_processes_at(&paths.installed_daemon(), Duration::from_secs(5));
