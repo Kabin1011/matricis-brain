@@ -23,7 +23,9 @@ fn main() {
     let _ = fs::remove_dir_all(&folder);
     if let Err(error) = result {
         if !quiet {
-            tell(&format!("Matricis is not installed.\n\n{error}"));
+            tell(&format!(
+                "This version of Matricis is not installed.\n\n{error}"
+            ));
         }
         // After an update the app is closed. Open the version that is installed.
         if let Ok(paths) = install::Paths::from_env() {
