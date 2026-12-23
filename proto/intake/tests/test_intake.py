@@ -839,6 +839,13 @@ class BotBase(Base):
         self.configs = [pipeline.Config()]
         self.bot = self.make_bot()
 
+    def run_until(self, until, events=None):
+        """Run the bot, then end its second thread. Windows cannot delete a file that a thread has open."""
+        self.end = threading.Event()
+        self.bot.forever(events, until=until)
+        self.end.set()
+        self.bot.listener.join(10)
+
     def make_bot(self):
         return telegram.Bot(self.api, self.store, self.configs, OWNER, clock=lambda: self.now, say=self.log.append,
                             ask=self.ask)
@@ -932,7 +939,8 @@ class BotTests(BotBase):
         def updates(offset, wait):
             return_value = next(results, None)
             if return_value is None:
-                threading.Event().wait()  # Telegram has no news.
+                self.end.wait()  # Telegram has no news.
+                return []
             if isinstance(return_value, Exception):
                 raise return_value
             return return_value
@@ -942,7 +950,7 @@ class BotTests(BotBase):
             return seen[-1] == "" and len(seen) > 2
 
         with mock.patch.object(self.bot, "_updates", updates), mock.patch.object(telegram.time, "sleep"):
-            self.bot.forever(until=until)
+            self.run_until(until)
         self.assertEqual(seen, ["", "Telegram request failed: 409.", ""])
 
     def test_messages_wait_in_their_order_for_the_connection(self):

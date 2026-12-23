@@ -76,6 +76,14 @@ pub struct PageOrder {
     pub question: Option<String>,
 }
 
+/// Return the address of a source or of a page in Notion that the owner opens in the browser. The address comes from
+/// a model or from a web page, so only a plain address with https is correct.
+pub fn web_link(text: &str) -> Option<&str> {
+    let link = text.strip_prefix("open ")?;
+    let plain = |b: u8| b.is_ascii_graphic() && !b"\"'<>\\^`{|}".contains(&b);
+    (link.starts_with("https://") && link.len() <= 2000 && link.bytes().all(plain)).then_some(link)
+}
+
 /// Read a message of the page. Return `None` if it is not an order that the app knows.
 pub fn page_order(text: &str) -> Option<PageOrder> {
     let order: Value = serde_json::from_str(text).ok()?;
@@ -85,9 +93,18 @@ pub fn page_order(text: &str) -> Option<PageOrder> {
     let task = order["task"].as_str().unwrap_or("");
     let note = order["note"].as_str().unwrap_or("");
     let repo = order["repo"].as_str().unwrap_or("");
-    let about_repo = matches!(action, "read" | "hide" | "show" | "trust");
-    let known_task = task
-        .strip_prefix("T-")
+    // An errand is work without code: "research" on the web, or a change in "notion".
+    let kind = order["kind"].as_str().unwrap_or("");
+    let about_repo =
+        matches!(action, "hide" | "show" | "trust") || (action == "read" && kind.is_empty());
+    let about_errand = matches!(
+        action,
+        "errand" | "write" | "refuse" | "again" | "totask" | "tonotion"
+    );
+    let prefixes: &[&str] = if about_errand { &["R-", "N-"] } else { &["T-"] };
+    let known_task = prefixes
+        .iter()
+        .find_map(|prefix| task.strip_prefix(prefix))
         .is_some_and(|digits| !digits.is_empty() && digits.bytes().all(|b| b.is_ascii_digit()));
     let question = match action {
         "build" => Some(format!(
@@ -96,10 +113,17 @@ pub fn page_order(text: &str) -> Option<PageOrder> {
         "push" => Some(format!(
             "Do you want to push the branch of {task} to the remote repository?\n\nThis makes no pull request and no merge."
         )),
+        "pr" => Some(format!(
+            "Do you want to push the branch of {task} and open a draft pull request?\n\nThis makes no merge."
+        )),
+        "write" => Some(format!(
+            "Do you want to write the changes of {task} to Notion?\n\nThe page shows each change. The bot writes these changes only."
+        )),
         "plan" | "approve" | "reject" | "join" | "split" | "correct" | "drop" | "answer" => None,
-        // The bot refuses "go" for a build and for a push. They need the questions above.
+        "errand" | "refuse" | "again" | "totask" | "tonotion" | "taskdone" => None,
+        // The bot refuses "go" for a build, a push and a change in Notion. They need the questions above.
         "go" => None,
-        "add" | "read" | "move" | "hide" | "show" => None,
+        "add" | "read" | "clear" | "move" | "hide" | "show" => None,
         // The bot refuses these commands when they are not the ones that it found.
         "trust" => Some(format!(
             "Do you want to let the bot run these commands in a copy of {repo}?\n\n{note}\n\nThe scripts in the repository decide what the commands do."
@@ -110,7 +134,8 @@ pub fn page_order(text: &str) -> Option<PageOrder> {
         || id.len() > 40
         || !id.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-')
         || note.chars().count() > LONGEST_NOTE
-        || (!(about_repo || matches!(action, "add" | "go")) && !known_task)
+        || (!(about_repo || matches!(action, "add" | "read" | "clear" | "go")) && !known_task)
+        || !matches!(kind, "" | "research" | "notion")
         || (about_repo && repo.is_empty())
         || (action == "trust" && (note.is_empty() || note.len() > LONGEST_COMMANDS))
         || repo.len() > 30
@@ -120,8 +145,7 @@ pub fn page_order(text: &str) -> Option<PageOrder> {
     {
         return None;
     }
-    let line =
-        json!({"id": id, "do": action, "number": number, "task": task, "note": note, "repo": repo});
+    let line = json!({"id": id, "do": action, "number": number, "task": task, "note": note, "repo": repo, "kind": kind});
     Some(PageOrder {
         id: id.to_owned(),
         line: line.to_string(),
@@ -629,15 +653,23 @@ mod tests {
         let order = |action: &str, task: &str, id: &str| {
             page_order(&json!({"id": id, "do": action, "number": 3, "task": task}).to_string())
         };
-        for action in ["build", "push"] {
-            let question = order(action, "T-0002", "a").unwrap().question.unwrap();
-            assert!(question.contains("T-0002"), "{question}");
+        for (action, task) in [
+            ("build", "T-0002"),
+            ("push", "T-0002"),
+            ("pr", "T-0002"),
+            ("write", "N-0002"),
+        ] {
+            let question = order(action, task, "a").unwrap().question.unwrap();
+            assert!(question.contains(task), "{question}");
         }
+        assert_eq!(order("again", "R-0002", "a").unwrap().question, None);
         assert_eq!(order("plan", "T-0002", "a").unwrap().question, None);
         for (action, task, id) in [
             ("forever", "T-0002", "a"),
             ("build", "T-0002 and all others", "a"),
             ("build", "", "a"),
+            ("build", "N-0002", "a"),
+            ("write", "T-0002", "a"),
             ("plan", "T-0002", "a');x('"),
         ] {
             assert_eq!(order(action, task, id), None, "{action} {task} {id}");
@@ -648,6 +680,10 @@ mod tests {
         assert!(read("web").unwrap().line.contains("\"repo\":\"web\""));
         assert_eq!(read("a b"), None);
         assert_eq!(read(""), None);
+        let kind =
+            |kind: &str| page_order(&json!({"id": "a", "do": "read", "kind": kind}).to_string());
+        assert!(kind("notion").unwrap().line.contains("\"kind\":\"notion\""));
+        assert_eq!(kind("all"), None);
         let trust = |note: &str| {
             page_order(&json!({"id": "a", "do": "trust", "repo": "web", "note": note}).to_string())
         };
@@ -657,6 +693,22 @@ mod tests {
         assert_eq!(trust(&"x".repeat(LONGEST_COMMANDS + 1)), None);
         let long = json!({"id": "a", "do": "add", "note": "x".repeat(LONGEST_NOTE + 1)});
         assert_eq!(page_order(&long.to_string()), None);
+    }
+
+    #[test]
+    fn the_page_opens_web_addresses_only() {
+        let link = "https://www.notion.so/a?b=c&d=%20";
+        assert_eq!(web_link(&format!("open {link}")), Some(link));
+        for text in [
+            "open http://a.example",
+            "open C:\\Windows\\notepad.exe",
+            "open file:///c:/a",
+            "open https://a.example/ --x",
+            "open https://a.example/\"b",
+            link,
+        ] {
+            assert_eq!(web_link(text), None, "{text}");
+        }
     }
 
     #[test]

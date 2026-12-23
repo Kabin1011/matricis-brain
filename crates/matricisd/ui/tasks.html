@@ -112,6 +112,15 @@
 .check code + span { white-space: nowrap; }
 .check pre { margin: 0 14px 14px; }
 
+.sheet a, .toolbar a { color: var(--accent); }
+.card.good { color: var(--text); }
+.card.good .icon { color: var(--good); }
+.reply { display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: start; gap: 12px; margin-top: 8px; padding: 10px 14px; border-radius: 10px; background: var(--fill); }
+.change + .change { margin-top: 28px; }
+.change p { margin: 4px 0 8px; }
+.sheet .answer { max-width: 70ch; margin-top: 28px; font-size: 17px; line-height: 26px; white-space: pre-wrap; }
+.answer + p { max-width: 80ch; margin-top: 12px; }
+
 .note { display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: end; gap: 8px; margin-top: 28px; }
 .note label { grid-column: 1 / -1; font-weight: 600; }
 .again { display: flex; align-items: baseline; gap: 12px; }
@@ -124,6 +133,7 @@ dialog h2 { margin-bottom: 4px; font-size: 17px; line-height: 24px; }
 dialog textarea { margin: 16px 0; }
 dialog .row { justify-content: flex-end; margin-top: 16px; }
 dialog .repos { justify-content: flex-start; gap: 8px 16px; }
+dialog #request-kind { margin-top: 12px; }
 .repos label { display: inline-flex; align-items: center; gap: 6px; min-height: 32px; cursor: pointer; }
 .repos input { margin: 0; accent-color: var(--accent); }
 #repo-rows { margin-top: 12px; max-height: 60vh; overflow: auto; }
@@ -244,10 +254,15 @@ summary { cursor: pointer; }
 <dialog id="request" aria-labelledby="request-title">
 <form method="dialog">
 <h2 id="request-title">New request</h2>
-<p class="muted">Paste the chat text or a filled form. Claude reads it and makes the tasks. Send pictures in Telegram.</p>
+<p id="request-help" class="muted"></p>
+<div id="request-kind" class="row repos" role="radiogroup" aria-label="Kind of work">
+<label><input type="radio" name="kind" value="" checked>Code</label>
+<label><input type="radio" name="kind" value="research">Web research</label>
+<label><input type="radio" name="kind" value="notion">Notion</label>
+</div>
 <textarea id="request-text" rows="10" maxlength="20000" aria-label="Text of the request"></textarea>
 <div id="request-repos" class="row repos" role="radiogroup" aria-label="Repository"></div>
-<div class="row"><button class="button" value="">Cancel</button><button class="button next" value="add">Read the request</button></div>
+<div class="row"><button class="button" value="">Cancel</button><button class="button next" value="add">Start</button></div>
 </form>
 </dialog>
 <dialog id="repo-list" aria-labelledby="repo-title">
@@ -261,14 +276,15 @@ summary { cursor: pointer; }
 <script>
 (() => { "use strict";
 /*AUTH*/
-const COLUMNS = [["waiting", "Waits for you"], ["working", "Works now"], ["ready", "Ready to push"], ["closed", "Pushed or closed"]];
+const COLUMNS = [["waiting", "Waits for you"], ["working", "Works now"], ["ready", "Ready to push"], ["closed", "Done or closed"]];
 const TYPES = { bug: "Bug", change: "Change", investigate: "Investigation", question: "Question" };
 const TYPE_ICONS = { bug: "bug", change: "change", investigate: "investigate", question: "question" };
 const CAUSES = { proven_by_code: ["check", "", "Proven by the code"], possible: ["question", "maybe", "Possible"], ruled_out: ["cross", "out", "Ruled out"] };
 const FILE_STATES = { A: "New", M: "Changed", D: "Deleted" };
 const STEP_STATES = { done: ["good", "check", "Done"], partly: ["warn", "part", "Partly done"], not_done: ["bad", "cross", "Not done"] };
 const EXTRA_FILES = 8;
-const STEP_NAMES = { research: "Research", plan: "Plan", review: "Review", "plan again": "Second plan", build: "Implement", verify: "Verify", browser: "Browser", report: "Report" };
+const STEP_NAMES = { research: "Research", plan: "Plan", review: "Review", "plan again": "Second plan", build: "Implement", verify: "Verify", browser: "Browser", report: "Report", web: "Web", notion: "Prepare", write: "Write" };
+const KINDS = { research: ["web", "Web research"], notion: ["note", "Notion"] };
 const CLOSED_LIMIT = 6;
 const board = document.getElementById("columns"), panel = document.getElementById("detail"), message = document.getElementById("message");
 const states = document.getElementById("states");
@@ -279,7 +295,12 @@ const inbox = document.getElementById("inbox"), repoChoice = document.getElement
 let repos = [], lastInbox = "";
 let lastStates = "", botRuns = false, botBusy = false;
 let changedByOwner = false, traced = null;
-let selected = Number(new URLSearchParams(location.search).get("task")) || null, showAll = false, lastList = "", lastDetail = "";
+// A task has a number. An errand (web research, or a change in Notion) has an id with a letter.
+const asked = new URLSearchParams(location.search).get("task") || "";
+const keyOf = item => item.kind ? item.id : item.number;
+const idOf = key => typeof key === "string" ? key : "T-" + String(key).padStart(4, "0");
+const allItems = data => [...data.tasks, ...many(data.errands)];
+let selected = /^[RN]-\d+$/.test(asked) ? asked : Number(asked) || null, showAll = false, lastList = "", lastDetail = "";
 
 // All text goes to the page as a text node. The task text comes from other people.
 function el(name, attributes, ...children) {
@@ -298,6 +319,7 @@ const ICONS = {
   bot: "M3 6h10v7.5H3zM8 6V2.5M6 9v1M10 9v1", pulse: "M1.5 8.5h3l2-5.5 3 10 2-4.5h3", overlap: "M2.5 2.5h7v7h-7zM6.5 6.5h7v7h-7z",
   branch: "M4.5 5.5v5M4.5 5.5a1.7 1.7 0 1 0 0-3.4 1.7 1.7 0 0 0 0 3.4zM4.5 13.9a1.7 1.7 0 1 0 0-3.4 1.7 1.7 0 0 0 0 3.4zM11.5 5.5a1.7 1.7 0 1 0 0-3.4 1.7 1.7 0 0 0 0 3.4zM11.5 5.5c0 3.5-5.5 2-7 5",
   pin: "M8 14s4.5-4.2 4.5-7.5a4.5 4.5 0 0 0-9 0C3.5 9.8 8 14 8 14zM8 5v3", folder: "M2 4h4l1.5 2H14v7H2z",
+  web: "M8 14A6 6 0 1 0 8 2a6 6 0 0 0 0 12zM2 8h12M8 2c2.4 2.4 2.4 9.6 0 12M8 2c-2.4 2.4-2.4 9.6 0 12", note: "M3.5 2.5h9v11h-9zM6 5.5h4M6 8h4M6 10.5h2",
   clock: "M8 14A6 6 0 1 0 8 2a6 6 0 0 0 0 12zM8 4.8V8l2.2 1.5", test: "M6 2h4M6.7 2v4.2L3 13.5h10L9.3 6.2V2M5 10h6", file: "M4 2h5l3 3v9H4zM9 2v3h3", part: "M8 14A6 6 0 1 0 8 2a6 6 0 0 0 0 12zM8 2v12",
 };
 function svg(name, attributes) {
@@ -325,7 +347,7 @@ function ago(seconds) {
   const minutes = Math.max(0, Math.round(Date.now() / 60000 - seconds / 60));
   return minutes < 1 ? "less than 1 min" : minutes < 90 ? minutes + " min" : minutes < 48 * 60 ? Math.round(minutes / 60) + " h" : Math.round(minutes / 1440) + " days";
 }
-const DOING = { read: "Reads new messages", compare: "Looks for repeated tasks", revise: "Changes a task", research: "Reads the code", plan: "Writes a plan", review: "Looks for faults in a plan", build: "Changes the code", check: "Runs the checks", verify: "Compares the code with the requirements", browser: "Uses the changed part in a browser", report: "Writes the report" };
+const DOING = { read: "Reads new messages", compare: "Looks for repeated tasks", revise: "Changes a task", research: "Reads the code", plan: "Writes a plan", review: "Looks for faults in a plan", build: "Changes the code", check: "Runs the checks", verify: "Compares the code with the requirements", browser: "Uses the changed part in a browser", report: "Writes the report", research_web: "Searches the web", notion: "Prepares changes for Notion", write: "Writes to Notion" };
 function botState(bot) {
   if (bot.state === "not_set_up") return ["attention", "The bot has no settings", "In the menu of the Matricis icon beside the clock, select Bot settings."];
   if (bot.state === "stopped") return ["problem", "Does not run", bot.error || "Start the bot in the menu of the Matricis icon beside the clock."];
@@ -363,15 +385,16 @@ function drawStates(bot, state) {
 function drawBoard(data) {
   if (!data.available) { board.replaceChildren(el("p", { class: "muted" }, "The intake bot has no data on this computer yet.")); return; }
   const focused = board.contains(document.activeElement) ? document.activeElement.dataset.task : null;
-  const filled = COLUMNS.map(([key, title]) => [key, title, data.tasks.filter(task => task.column === key)]).filter(([, , tasks]) => tasks.length);
+  const filled = COLUMNS.map(([key, title]) => [key, title, allItems(data).filter(task => task.column === key)]).filter(([, , tasks]) => tasks.length);
+  filled.filter(([key]) => key === "closed").forEach(([, , tasks]) => tasks.sort((a, b) => b.changed - a.changed));
   board.replaceChildren(...filled.map(([key, title, tasks]) => {
     const shown = key === "closed" && !showAll ? tasks.slice(0, CLOSED_LIMIT) : tasks;
     return el("section", { class: "column " + key },
       el("h2", null, title, el("span", null, String(tasks.length))),
-      shown.map(task => el("button", { class: "task", type: "button", "data-task": task.number, "aria-pressed": String(task.number === selected), onclick: () => choose(task.number) },
-        key === "closed" ? closedMark(task) : icon(TYPE_ICONS[task.type] || "box"),
+      shown.map(task => el("button", { class: "task", type: "button", "data-task": keyOf(task), "aria-pressed": String(keyOf(task) === selected), onclick: () => choose(keyOf(task)) },
+        key === "closed" ? closedMark(task) : icon(task.kind ? KINDS[task.kind][0] : TYPE_ICONS[task.type] || "box"),
         el("span", null, el("strong", { title: task.title }, task.title), key === "closed" ? null : [el("span", { class: "muted" }, task.note),
-          el("span", { class: "muted foot" }, el("span", null, task.id + (task.repo ? " " + task.repo : "")), stages(task, "mini"))]))),
+          el("span", { class: "muted foot" }, el("span", null, [task.id, task.repo, task.kind && KINDS[task.kind][1]].filter(Boolean).join(" ")), task.kind ? null : stages(task, "mini"))]))),
       shown.length < tasks.length ? el("button", { class: "more", type: "button", onclick: () => { showAll = true; drawBoard(data); } }, "Show all " + tasks.length) : null);
   }));
   // The new buttons replace the old ones, so give the focus back.
@@ -381,7 +404,7 @@ function drawBoard(data) {
 function choose(number) {
   selected = number; changedByOwner = true; traced = null;
   history.replaceState(null, "", "?task=" + number);
-  board.querySelectorAll(".task").forEach(item => item.setAttribute("aria-pressed", String(Number(item.dataset.task) === number)));
+  board.querySelectorAll(".task").forEach(item => item.setAttribute("aria-pressed", String(item.dataset.task === String(number))));
   poll();
 }
 board.addEventListener("keydown", event => {
@@ -406,12 +429,13 @@ let composer = null;        // The text box stays the same element, so a redraw 
 const HELD_STEPS = { intake: "reading", research: "research", plan: "plan", review: "review of the plan", build: "implementation", verify: "verification", browser: "browser test" };
 const quota = held => held.until * 1000 > Date.now() ? "No agent has quota for the " + (HELD_STEPS[held.step] || held.step) + ". Expected again: " + when(held.until) + ". The finished steps stay." : "Quota can be back. Continue when you want.";
 const orderKey = task => task ? task.id : "";
-function give(task, action, number, { note = "", name = orderKey(task), repo = "" } = {}) {
+const ASKED = ["build", "push", "pr", "write", "trust"];
+function give(task, action, number, { note = "", name = orderKey(task), repo = "", kind = "" } = {}) {
   const id = crypto.randomUUID();
-  // For a build and a push, the time starts after the answer in the dialog. The owner can read the plan first.
-  const asks = action === "build" || action === "push" || action === "trust";
+  // For these orders, the time starts after the answer in the dialog. The owner can read the plan first.
+  const asks = ASKED.includes(action);
   orders.set(orderKey(task), { id, action, at: asks ? Infinity : Date.now(), text: asks ? "Answer the question in the dialog." : "Sent to the bot.", waits: true });
-  app.postMessage(JSON.stringify({ id, do: action, number, task: name, note, repo }));
+  app.postMessage(JSON.stringify({ id, do: action, number, task: name, note, repo, kind }));
   redraw();
   setTimeout(poll, 700);
 }
@@ -437,7 +461,8 @@ function readReplies(data) {
     else Object.assign(order, { waits: false, text: reply.result === "error" ? RESULTS.error + reply.detail : RESULTS[reply.result] || reply.result });
     if (reply.result === "commands") openRepos();
     if (reply.result === "done" && order.note) order.note.value = "";
-    if (reply.result === "done" && reply.number && (key === "" || key === "T-" + String(selected).padStart(4, "0"))) { selected = reply.number; changedByOwner = true; history.replaceState(null, "", "?task=" + selected); }
+    const made = reply.errand || reply.number;
+    if (reply.result === "done" && made && (key === "" || key === idOf(selected))) { selected = made; changedByOwner = true; history.replaceState(null, "", "?task=" + selected); }
   }
   return changed;
 }
@@ -448,9 +473,11 @@ function orderText(order) {
 // The same choices as the buttons under the cards in Telegram.
 function choices(task) {
   if (task.step) return null;
+  if (task.kind) return errandChoices(task);
   const draft = task.draft || {}, version = many(task.versions).at(-1), plan = task.plan && task.plan.plan;
   const go = task.held && /^(answer|correct|move):/.test(task.held.id);
-  if (task.column === "ready") return { number: version.number, next: ["push", "Push the branch"], reject: ["drop", "Reject the result"] };
+  if (task.column === "ready") return { number: version.number, next: ["pr", "Open a draft pull request"], more: [["push", "Only push the branch"]], reject: ["drop", "Reject the result"] };
+  if (task.plan_state === "pushed") return { number: version.number, next: task.plan.pull_request ? null : ["pr", "Open a draft pull request"], more: [["taskdone", "Update Notion"]] };
   if (task.column !== "waiting") return null;
   if (version) return {
     number: version.number, next: many(plan && plan.questions).some(item => item.blocking) ? null : go ? ["go", "Continue"] : ["build", task.held ? "Continue the build" : task.built ? "Approve and build again" : "Approve and build"],
@@ -462,6 +489,14 @@ function choices(task) {
     repo: true, more: [draft.same ? ["join", "Join to T-" + String(draft.same.number).padStart(4, "0")] : null, empty ? null : ["approve", "Save as a task file only"]].filter(Boolean),
     note: ["correct", empty ? "Fill in an empty field" : "Say what to change in this task", "Send", empty ? draft.missing[0] + ": ..." : ""],
   };
+}
+function errandChoices(errand) {
+  const number = errand.number, note = text => ["again", text, "Send"], reject = ["refuse", "Reject"];
+  if (errand.held && errand.held.id.startsWith("errand:")) return { number, next: ["go", "Continue"] };
+  if (errand.state === "failed") return { number, next: ["errand", "Try again"], reject, note: note("Say what to do in a different way") };
+  if (errand.state === "waiting") return { number, next: many(errand.body.calls).some(call => call.state === "open") ? ["write", "Write to Notion"] : null, reject, note: note(errand.body.question ? "Answer the question" : "Say what to change") };
+  if (errand.state !== "done") return null;
+  return errand.kind === "research" ? { number, more: [["tonotion", "Save to Notion"]], toTask: true, note: note("Ask the next question") } : { number, note: note("Say what to change next") };
 }
 // Return the text and the buttons of the toolbar, and the text box of the task.
 function actions(task) {
@@ -487,14 +522,16 @@ function actions(task) {
   }
   return {
     note, status: [task.held && !order ? el("p", { class: "warn" }, quota(task.held)) : null, orderText(order), botRuns ? null : el("p", { class: "warn" }, "The bot does not run, so it cannot take an order now.")],
-    buttons: [button(list.reject, ""), list.repo ? moveChoice(task, waits) : null, many(list.more).map(item => button(item, "")), list.next ? button(list.next, "next") : null],
+    buttons: [list.reject ? button(list.reject, "") : null, list.repo ? moveChoice(task, waits) : null, list.toTask ? repoChoiceFor(task, waits, "Make a task in code", "totask", repos) : null, many(list.more).map(item => button(item, "")), list.next ? button(list.next, "next") : null],
   };
 }
 function moveChoice(task, waits) {
-  if (repos.length < 2) return null;
-  const item = el("select", { class: "button", "aria-label": "Move to a different repository" }, el("option", { value: "" }, "Change repository"), repos.filter(name => name !== task.repo).map(name => el("option", { value: name }, name)));
+  return repos.length < 2 ? null : repoChoiceFor(task, waits, "Change repository", "move", repos.filter(name => name !== task.repo));
+}
+function repoChoiceFor(task, waits, text, action, names) {
+  const item = el("select", { class: "button", "aria-label": text }, el("option", { value: "" }, text), names.map(name => el("option", { value: name }, name || "This repository")));
   item.disabled = waits;
-  item.addEventListener("change", () => { if (item.value) give(task, "move", task.number, { repo: item.value }); });
+  item.addEventListener("change", () => { if (item.selectedIndex) give(task, action, task.number, { repo: item.value }); });
   return item;
 }
 function repeated(task) {
@@ -511,14 +548,29 @@ if (app) {
   addButton.addEventListener("click", () => { dialog.returnValue = ""; dialog.showModal(); requestText.focus(); });
   dialog.addEventListener("close", () => {
     const text = requestText.value.trim();
-    const repo = repos.length > 1 ? repoChoice.querySelector("input:checked")?.value || "" : repos[0] || "";
-    if (dialog.returnValue === "add" && text) { give(null, "add", 0, { note: text, repo }); orders.get("").note = requestText; }
+    const kind = requestKind();
+    const repo = kind ? "" : repos.length > 1 ? repoChoice.querySelector("input:checked")?.value || "" : repos[0] || "";
+    if (dialog.returnValue === "add" && text) { give(null, "add", 0, { note: text, repo, kind }); orders.get("").note = requestText; }
   });
 }
+const HELP = {
+  "": "Paste the chat text or a filled form. Claude reads it and makes the tasks. Send pictures in Telegram.",
+  research: "Write the question. The bot searches the web, and checks each source of its answer. Do not write names of persons or private projects.",
+  notion: "Say what to change in Notion. The bot prepares the changes, and writes them after your approval.",
+};
+const requestKind = () => dialog.querySelector('[name="kind"]:checked').value;
+function drawKind() {
+  const kind = requestKind();
+  document.getElementById("request-help").textContent = HELP[kind];
+  repoChoice.hidden = Boolean(kind) || repos.length < 2;
+  // A hidden field that is required stops the form.
+  repoChoice.querySelectorAll("input").forEach(item => { item.disabled = Boolean(kind); });
+}
+document.getElementById("request-kind").addEventListener("change", drawKind);
 // The owner must select a repository each time. A wrong default gives a plan for the wrong code.
 function drawRepos() {
-  repoChoice.hidden = repos.length < 2;
   repoChoice.replaceChildren(el("span", { class: "muted" }, "Repository"), ...repos.map(name => el("label", null, el("input", { type: "radio", name: "repo", value: name, required: "" }), name)));
+  drawKind();
 }
 function drawInbox(count, held) {
   const text = JSON.stringify([count, repos, botRuns, orders.has(""), held, held && held.until * 1000 > Date.now()]);
@@ -532,9 +584,9 @@ function drawInbox(count, held) {
     inbox.replaceChildren(el("p", null, "New messages wait. " + quota(held)), app ? el("div", { class: "row" }, item) : "");
     return;
   }
-  inbox.replaceChildren(el("p", null, count === 1 ? "1 message waits. Which repository is it for?" : count + " messages wait. Which repository are they for?"),
-    app ? el("div", { class: "row" }, repos.map(name => {
-      const item = el("button", { class: "button", type: "button", onclick: () => give(null, "read", 0, { repo: name }) }, name);
+  inbox.replaceChildren(el("p", null, count === 1 ? "1 message waits. What is it for?" : count + " messages wait. What are they for?"),
+    app ? el("div", { class: "row" }, [...repos.map(repo => [repo, "read", { repo }]), ...Object.entries(KINDS).map(([kind, [, name]]) => [name, "read", { kind }]), ["Remove", "clear", {}]].map(([name, action, more]) => {
+      const item = el("button", { class: "button", type: "button", onclick: () => give(null, action, 0, more) }, name);
       item.disabled = !botRuns || orders.has("");
       return item;
     })) : el("p", { class: "muted" }, "Answer in the Matricis app or in Telegram."));
@@ -567,7 +619,7 @@ function drawRepoList() {
 function drawAdd() {
   const order = orders.get("");
   addButton.disabled = !botRuns || Boolean(order && order.waits);
-  addButton.textContent = order && order.waits ? "Reads the request" : "New request";
+  addButton.textContent = order && order.waits ? "Works on the request" : "New request";
   document.getElementById("add-result").replaceChildren(...order && !order.waits ? [orderText(order)] : []);
 }
 // The stage of a task: the number of complete stages, and if the current stage failed or stopped.
@@ -588,7 +640,7 @@ function stages(task, style) {
     kind === "done" ? icon("check") : kind === "failed" ? icon("cross") : null, name, words[kind] ? el("small", null, words[kind]) : null)));
 }
 function closedMark(task) {
-  const pushed = task.plan_state === "pushed", rejected = /reject/i.test(task.note);
+  const pushed = task.plan_state === "pushed" || task.state === "done", rejected = /reject/i.test(task.note);
   const mark = icon(pushed ? "check" : rejected ? "cross" : "file", pushed ? "good" : "");
   mark.removeAttribute("aria-hidden");
   mark.setAttribute("role", "img");
@@ -707,6 +759,19 @@ function drawMap(graph, title, names, start) {
   show();
   return figure;
 }
+// A page in a browser opens a new tab. The window of the app gives the address to the browser of Windows.
+function web(url, text) {
+  if (!/^https:\/\//.test(url || "")) return text;
+  return el("a", { href: url, target: "_blank", rel: "noreferrer", onclick: event => { if (app) { event.preventDefault(); app.postMessage("open " + url); } } }, text);
+}
+function toRequester(text) {
+  if (!text) return null;
+  const words = el("p", { class: "text" }, text);
+  const button = el("button", { class: "button", type: "button", onclick: async () => {
+    try { await navigator.clipboard.writeText(text); button.textContent = "Copied"; } catch { getSelection().selectAllChildren(words); }
+  } }, "Copy");
+  return [el("h4", null, "Message for the requester"), el("div", { class: "reply" }, words, button)];
+}
 const VERIFIED = { met: ["check", ""], not_met: ["cross", "fail"], cannot_tell: ["question", "maybe"] };
 function result(data) {
   if (!data) return [];
@@ -714,6 +779,7 @@ function result(data) {
   return [
     el("p", { class: "verdict " + (data.passed ? "good" : "bad") }, icon(data.passed ? "check" : "cross"), data.passed ? "All checks pass." : changed.length ? "The build did not pass." : "The build changed no file."),
     told.result || report.summary ? el("p", null, told.result || "Report of the model: " + report.summary) : null,
+    toRequester(told.reply),
     cards("Look at this before you push", many(told.look_at).map(text => card("question", "maybe", text))),
     many(data.checks).length ? cards("Checks", data.checks.map(check => {
       const line = [icon(check.passed ? "check" : "cross", check.passed ? "good" : "bad"), el("code", null, check.command), el("span", { class: check.passed ? "good" : "bad" }, check.passed ? "Pass" : "Fail")];
@@ -778,10 +844,8 @@ function needs(task) {
   return cards("Needs an answer", [...questions].sort((a, b) => Boolean(b.blocking) - Boolean(a.blocking)).map(row).concat(missing.map(label => card("box", "", label, "Empty field"))));
 }
 function drawDetail(task) {
+  if (task.kind) { drawErrand(task); return; }
   const draft = task.draft || {}, body = task.plan, plan = (body && body.plan) || {};
-  const open = new Set([...panel.querySelectorAll("details[open] > summary")].map(item => item.textContent));
-  const active = document.activeElement, typing = composer && active === composer.box;
-  const focused = panel.contains(active) ? [...panel.querySelectorAll("button, summary")].indexOf(active) : -1;
   const facts = [[TYPE_ICONS[task.type] || "box", TYPES[task.type] || "Unknown"], ["clock", "Changed " + when(task.changed)]];
   if (body) facts.push(["branch", (body.branch || "?") + " from " + (body.base || "?") + " at " + String(body.commit || "").slice(0, 8)], ["file", "Size " + (plan.size || "?")]);
   const warnings = many(body ? body.warnings : draft.warnings);
@@ -789,12 +853,11 @@ function drawDetail(task) {
   if (!body) causes.push(...many(draft.suspects).map(text => card("question", "maybe", text, "Possible. Check it before a repair.")));
   const reason = [lines("Reason", draft.why), marked("Done when", "box", draft.done_when), section("Your notes", (body && body.task && body.task.notes) || draft.notes),
     section("The same request came again", repeated(task))];
-  const { status, buttons, note } = actions(task);
-  panel.replaceChildren(el("div", { class: "toolbar glass" }, el("p", { class: "where" }, el("strong", null, task.id), task.repo ? el("span", { class: "muted" }, task.repo) : null),
-    el("div", { class: "status" }, status), el("div", { class: "row" }, buttons)), el("div", { class: "sheet" }, [
+  drawPanel(task, note => [
     el("h3", null, plan.title || task.title),
     el("p", null, task.note),
     el("div", { class: "facts muted" }, facts.map(([mark, text]) => el("span", null, icon(mark), text))),
+    body && body.pull_request ? el("p", null, web(body.pull_request, "Open the pull request")) : null,
     stages(task, "full"), needs(task), note,
     ...result(body && body.result),
     body ? planMap(body) : placeMap(task),
@@ -804,7 +867,61 @@ function drawDetail(task) {
       el("div", null, request(draft), body ? null : findings(draft), body ? costs(body) : null),
       el("div", null, body ? [marked("Risks", "alert", plan.risks), marked("Not in scope", "ban", plan.not_in_scope)] : null, reason)),
     body ? planText(task, body) : null,
-  ]));
+  ]);
+}
+const SOURCES = { quoted: ["check", "good", "The quote is on the page"], opened: ["alert", "warning", "The page was opened, but the quote was not found"], listed: ["question", "maybe", "Seen in a search result only"], unknown: ["cross", "fail", "Not confirmed. This address was in no result"] };
+const CALLS = { "update-page": "Change a page", "create-pages": "Make a new page", "create-comment": "Add a comment" };
+const CALL_STATES = { open: "", done: "Written", failed: "Not written", sent: "Sent, but the result is not known" };
+// Show the full input of a call. The owner must see all that the bot writes.
+function input(value) {
+  const rows = [];
+  const add = (name, item) => {
+    if (item && typeof item === "object" && !Array.isArray(item)) Object.entries(item).forEach(([key, inner]) => add(name ? name + ", " + key : key, inner));
+    else if (Array.isArray(item) && item.some(inner => inner && typeof inner === "object")) item.forEach((inner, index) => add(name + " " + (index + 1), inner));
+    else rows.push([name, item === null || item === "" ? "(empty)" : Array.isArray(item) ? item.join(", ") : String(item)]);
+  };
+  add("", value);
+  return el("dl", { class: "form" }, rows.map(([name, text]) => [el("dt", null, name), el("dd", { class: "text" }, text)]));
+}
+function research(body) {
+  const source = item => el("div", { class: "card " + (SOURCES[item.source] || SOURCES.unknown)[1] }, icon((SOURCES[item.source] || SOURCES.unknown)[0]), el("span", null, item.claim),
+    el("small", null, item.url ? [web(item.url, new URL(item.url).hostname), ". "] : null, (SOURCES[item.source] || SOURCES.unknown)[2], item.quote ? ": \"" + item.quote + "\"" : ""));
+  return [
+    el("p", { class: "answer" }, body.answer), lines("What to do", body.advice), toRequester(body.reply),
+    cards("Evidence", many(body.findings).map(source)),
+    cards("Options", many(body.options).map(item => card("box", "", item.name + ". " + item.good, "Against: " + item.bad))),
+    cards("Against the answer", many(body.against).map(text => card("alert", "warning", text))),
+    cards("Not known", many(body.unknown).map(text => card("question", "maybe", text))),
+    cards("Next work", many(body.next).map(text => card("box", "", text))),
+  ];
+}
+function changesOf(body) {
+  return [
+    body.question ? cards("Needs an answer", [card("stop", "stops", body.question)]) : null,
+    many(body.calls).map((call, index) => el("section", { class: "change" }, el("h4", null, index + 1 + ". " + (CALLS[call.tool.split("notion-").pop()] || call.tool) + (CALL_STATES[call.state] ? ". " + CALL_STATES[call.state] : "")),
+      call.page || call.url ? el("p", null, web(call.url, call.page || "Open the page")) : null, call.now ? el("p", { class: "muted" }, "Now: " + call.now) : null,
+      call.result ? el("p", { class: "bad" }, call.result) : null, input(call.input))),
+  ];
+}
+function drawErrand(errand) {
+  const body = errand.body;
+  drawPanel(errand, note => [
+    el("h3", null, errand.title), el("p", null, errand.note),
+    el("div", { class: "facts muted" }, [[KINDS[errand.kind][0], KINDS[errand.kind][1]], ["clock", "Changed " + when(errand.changed)]].map(([mark, text]) => el("span", null, icon(mark), text))),
+    body.error ? cards("Error", [card("alert", "fail", body.error)]) : null,
+    body.findings ? research(body) : body.calls ? changesOf(body) : null,
+    cards("Warnings", many(body.warnings).map(text => card("alert", "warning", text))),
+    note, el("div", { class: "columns" }, el("div", null, costs(body))),
+  ]);
+}
+// Draw the toolbar and the text of a task or of an errand. Keep the focus, the open parts and the position.
+function drawPanel(task, content) {
+  const open = new Set([...panel.querySelectorAll("details[open] > summary")].map(item => item.textContent));
+  const active = document.activeElement, typing = composer && active === composer.box;
+  const focused = panel.contains(active) ? [...panel.querySelectorAll("button, summary")].indexOf(active) : -1;
+  const { status, buttons, note } = actions(task);
+  panel.replaceChildren(el("div", { class: "toolbar glass" }, el("p", { class: "where" }, el("strong", null, task.id), task.repo ? el("span", { class: "muted" }, task.repo) : null),
+    el("div", { class: "status" }, status), el("div", { class: "row" }, buttons)), el("div", { class: "sheet" }, content(note)));
   panel.querySelectorAll("details").forEach(item => { item.open = open.has(item.firstChild.textContent); });
   if (typing && panel.contains(active)) active.focus({ preventScroll: true });
   if (focused >= 0 && !changedByOwner) { const again = panel.querySelectorAll("button, summary")[focused]; if (again) again.focus({ preventScroll: true }); }
@@ -830,13 +947,13 @@ async function poll() {
     botBusy = Boolean(data.bot.work);
     if (JSON.stringify(many(data.bot.repos)) !== JSON.stringify(repos)) { repos = many(data.bot.repos); drawRepos(); lastDetail = ""; }
     if (readReplies(data) || ran !== botRuns || [...orders.values()].some(order => order.waits)) lastDetail = "";
-    if (selected && !data.tasks.some(task => task.number === selected)) selected = null;
-    if (!selected && data.tasks.length) selected = (COLUMNS.map(([key]) => data.tasks.find(task => task.column === key)).find(Boolean) || {}).number || null;
-    const task = selected ? await get("/v0/ui/tasks/" + selected) : null;
+    const items = allItems(data), found = items.find(item => keyOf(item) === selected) || COLUMNS.map(([key]) => items.find(item => item.column === key)).find(Boolean);
+    selected = found ? keyOf(found) : null;
+    const task = found && !found.kind ? await get("/v0/ui/tasks/" + selected) : found || null;
     if (mine !== turn) return;
     drawStates(data.bot, state);
     // Draw only after a change, so that the focus and the scroll position stay.
-    const newList = JSON.stringify([data.tasks, selected]), newDetail = JSON.stringify(task);
+    const newList = JSON.stringify([items, selected]), newDetail = JSON.stringify(task);
     if (newList !== lastList) { drawBoard(data); lastList = newList; }
     if (newDetail !== lastDetail) { shownTask = task; if (task) drawDetail(task); else panel.hidden = true; lastDetail = newDetail; }
     repoInfo = many(data.bot.repo_info);
@@ -844,7 +961,7 @@ async function poll() {
     drawAdd();
     drawInbox(data.bot.inbox, many(data.bot.held).find(held => held.id === "read:0"));
     message.hidden = true;
-    empty.hidden = data.tasks.length > 0;
+    empty.hidden = items.length > 0;
     fresh = new Date().toLocaleTimeString();
   } catch (error) {
     if (mine !== turn) return;

@@ -66,6 +66,7 @@ class Bot:
         self._step_card = 0  # The message that shows the present step.
         self._forget_result()
         self._problem = ""  # A fault in bot.json that the owner knows.
+        self._ended = threading.Event()  # The thread that waits for Telegram ends after its next answer.
 
     def _forget_result(self) -> None:
         """Start a new action. The app gets its error, and the number of the new draft or the id of the new errand."""
@@ -877,7 +878,7 @@ class Bot:
     def _listen(self, events: queue.Queue) -> None:
         """Wait for Telegram in a thread. The front desk answers, and the updates go to the store for the other thread."""
         desk, delay = Desk(self.api, Store(self.store.folder), self.owner, self._clock), FIRST_DELAY
-        while True:
+        while not self._ended.is_set():
             try:
                 desk.take(self._updates(int(desk.store.get("offset", "0")), POLL_SECONDS))
             except Exception as error:
@@ -888,6 +889,7 @@ class Bot:
             else:
                 events.put(("news", None))
                 delay = FIRST_DELAY
+        desk.store.close()
 
     def forever(self, events: queue.Queue | None = None, until=lambda: False) -> None:
         """Do the work of Telegram and of the app until `until` is true. The app puts ("order", line) in `events`."""
@@ -897,7 +899,9 @@ class Bot:
         if self.api is not None:
             with contextlib.suppress(TelegramError):
                 self.api.call("setMyCommands", commands=[{"command": name, "description": text} for name, text in cards.COMMANDS])
-            threading.Thread(target=self._listen, args=(events,), daemon=True).start()
+            self._ended.clear()
+            self.listener = threading.Thread(target=self._listen, args=(events,), daemon=True)
+            self.listener.start()
         while not until():
             try:
                 kind, value = events.get(timeout=IDLE_SECONDS)
@@ -917,3 +921,4 @@ class Bot:
                 except TelegramError as error:
                     self._say(f"{error} The bot tries again.")  # The update stays in the store.
             self._idle()
+        self._ended.set()

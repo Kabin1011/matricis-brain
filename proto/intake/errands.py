@@ -54,7 +54,7 @@ RESEARCH_PROMPT = """You research one question on the web for an engineer. Today
   or the price page. Prefer the newest version, and give the date or the version when the answer can change.
 - Search also for evidence against your answer, and write it in "against".
 - Stop when the answer is stable. Use 12 pages or fewer.
-Write "answer", "advice" and "reply" in Vietnamese. Write all other fields in short, simple English sentences.
+Write "title", "answer", "advice" and "reply" in Vietnamese. Write all other fields in short, simple English sentences.
 - "title": 80 characters or fewer.
 - "answer": the direct answer in 4 sentences or fewer. Say how sure it is, and what it depends on.
 - "advice": what the owner should do now, in one or two sentences. Use an empty string when there is no decision.
@@ -81,7 +81,8 @@ refused call to the owner. This is the correct result. The owner approves the ex
 - When no page fits, when more than one page fits, or when a value is not known, make no call for it. Write one question in
   Vietnamese in "question", with the names of the pages that can fit. Else "question" is an empty string.
 - "changes": one entry for each call, in the same order. "page" is the title of the page, or of the database for a new
-  entry. "url" is its address. "now" is the present value of what changes, or an empty string.
+  entry. "url" is its address. "now" is only the present value of the property that changes, for
+  example "Status: In progress". Do not add other facts there. Use an empty string for a new entry.
 - "title": what the changes do, in Vietnamese, 80 characters or fewer."""
 WRITE_PROMPT = """Do the calls of Notion in the input. The owner approved them. Call each tool one time for each entry, in order,
 with the input of the entry. A long text can end with "...": the program puts in the full approved input. Do not try a

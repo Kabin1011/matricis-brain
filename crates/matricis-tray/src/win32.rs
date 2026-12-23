@@ -122,6 +122,14 @@ extern "system" {
 #[link(name = "shell32")]
 extern "system" {
     pub fn Shell_NotifyIconW(action: u32, data: *mut Notify) -> i32;
+    pub fn ShellExecuteW(
+        hwnd: HWnd,
+        verb: *const u16,
+        file: *const u16,
+        arguments: *const u16,
+        folder: *const u16,
+        show: i32,
+    ) -> isize;
 }
 #[link(name = "kernel32")]
 extern "system" {

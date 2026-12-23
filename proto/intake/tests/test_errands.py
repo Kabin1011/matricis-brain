@@ -2,7 +2,6 @@
 from __future__ import annotations
 
 import json
-import queue
 import subprocess
 import sys
 import threading
@@ -188,17 +187,18 @@ class DeskTests(ErrandBase):
         self.assertTrue(steps[0][1]["disable_notification"])
 
     def test_menu_and_two_threads(self):
-        ready, events = threading.Event(), queue.Queue()
+        ready = threading.Event()
         self.push(text="Đồng hồ bị trễ")
 
         def updates(offset, wait):
             if new := [item for item in self.state["updates"] if item["update_id"] >= offset]:
                 return new
             ready.set()
-            return threading.Event().wait()
+            self.end.wait()
+            return []
 
         with mock.patch.object(self.bot, "_updates", updates), mock.patch.object(telegram, "IDLE_SECONDS", 0.05):
-            self.bot.forever(events, until=lambda: ready.is_set() and self.store.waiting_count() == 1)
+            self.run_until(lambda: ready.is_set() and self.store.waiting_count() == 1)
         menu = [body["commands"] for name, body in self.state["sent"] if name == "setMyCommands"][0]
         self.assertEqual({item["command"] for item in menu}, {name for name, _ in cards.COMMANDS})
         self.assertEqual(self.store.get("inbox"), "1")
