@@ -20,6 +20,28 @@ It writes a task file only after the approval. It starts no agent and changes no
 The two model steps run as `claude -p` with the plan sign-in. No API key is necessary.
 The data stays in `%USERPROFILE%\.matricis\intake`.
 
+## Forms
+
+On 23 December 2026 the owner asked for forms, so that the tool does not guess. There are two forms:
+bug report and change proposal. `proto/intake/forms.py` holds the fields.
+
+1. The requester opens a web page, selects a form, fills in the fields and copies one text message.
+   The requester pastes the message in the usual chat. The page sends no data and needs no account of its own.
+   The bot command `/mau` also gives the empty forms as text.
+2. The owner forwards the message and the screenshots to the bot.
+3. The program reads the fields. No model reads or changes the words of the form.
+4. When a mandatory field is empty, the code step does not run and the owner cannot approve the draft.
+   The card names the empty fields. The owner replies with `Label: text`.
+5. The code step can only add facts, places, questions and possible causes. The card and the task file keep
+   the possible causes apart from the facts, with the words "not proven".
+
+| Form | Mandatory fields | Optional fields |
+|---|---|---|
+| Bug report | summary, time with UTC offset, page or link, environment, steps, actual result, expected result, frequency, severity | device, browser, account, notes |
+| Change proposal | summary, page or link, current state, wanted state, reason, done when, what must not change, priority | deadline, related branch or document, notes |
+
+Informal chat still works. It uses the extract step.
+
 ## Live test
 
 The test used two real screenshots and a private repository with about 1,100 files. The model was Sonnet.
@@ -53,6 +75,7 @@ and it sent four cards 65 seconds after the last picture.
 
     python -m unittest discover -s proto/intake/tests
     python proto/intake/intake.py --help
-    python proto/intake/intake.py bot --repo <path> --skip <build output>
+    python proto/intake/intake.py form form.html
+    python proto/intake/intake.py bot --repo <path> --skip <build output> --form-url <link to the page>
 
 The first start of the bot asks for the token and pairs one Telegram account with a code.

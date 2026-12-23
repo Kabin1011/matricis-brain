@@ -9,6 +9,7 @@ import subprocess
 import sys
 import tempfile
 import threading
+import unicodedata
 import unittest
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
@@ -19,6 +20,7 @@ sys.path.insert(0, str(INTAKE))
 
 import cards  # noqa: E402
 import claude_cli  # noqa: E402
+import forms  # noqa: E402
 import intake  # noqa: E402
 import model  # noqa: E402
 import pipeline  # noqa: E402
@@ -56,6 +58,20 @@ def grounding(*indexes, path="src/clock.py", line=2):
                         "where": [{"path": path, "line": line, "reason": "It adds the offset."}],
                         "done_when": ["The clock is correct."], "assumptions": [], "questions": []}
                        for index in indexes]}
+
+
+BUG_FORM = """[BÁO LỖI]
+Tóm tắt: Đồng hồ bị trễ
+Lúc xảy ra: 2026-12-23 08:55 (UTC+07:00)
+Trang hoặc link: https://example.com/clock
+Môi trường: Bản chính thức
+Các bước đã làm: Mở trang
+  Bấm Lưu
+  Ghi chú: bấm hai lần
+Kết quả nhìn thấy: Giờ cũ
+Kết quả mong đợi: Giờ mới
+Tần suất: Lần nào cũng bị
+Mức độ: Lỗi nhỏ"""
 
 
 class FakeClaude:
@@ -123,6 +139,42 @@ class ModelTests(unittest.TestCase):
         merged = model.merge_ground([draft(), draft("Second")], grounding(0), lambda path: 2)
         self.assertEqual(merged[1]["title"], "Second")
         self.assertIn("no result", merged[1]["warnings"][0])
+
+
+class FormTests(unittest.TestCase):
+    def test_full_form(self):
+        found, rest = forms.parse("anh gửi nè\n" + BUG_FORM)
+        self.assertEqual((len(found), rest, forms.missing(found[0])), (1, "anh gửi nè", []))
+        values = found[0]["values"]
+        self.assertEqual(values["place"], "https://example.com/clock")
+        # An indented line is not a label. The page writes the lines in this way.
+        self.assertEqual(values["steps"], "Mở trang\nBấm Lưu\nGhi chú: bấm hai lần")
+        self.assertNotIn("notes", values)
+
+    def test_blank_form_is_not_a_request(self):
+        for kind in forms.FIELDS:
+            self.assertEqual(forms.parse(forms.blank(kind)), ([], ""))
+
+    def test_each_label_of_the_blank_form_is_read(self):
+        for kind, fields in forms.FIELDS.items():
+            text = "\n".join(line + " x" if line.endswith(":") else line for line in forms.blank(kind).splitlines())
+            self.assertEqual(set(forms.parse(text)[0][0]["values"]), {field.key for field in fields})
+
+    def test_empty_field_stays_empty(self):
+        form = forms.parse(BUG_FORM.replace("Giờ cũ", "-"))[0][0]
+        self.assertEqual([field.key for field in forms.missing(form)], ["actual"])
+        self.assertEqual(forms.draft(form, "f1")["missing"], ["Kết quả nhìn thấy"])
+
+    def test_two_forms_and_decomposed_letters(self):
+        text = unicodedata.normalize("NFD", BUG_FORM + "\n\nđề xuất thay đổi\nTóm tắt: Thêm nút")
+        self.assertEqual([form["kind"] for form in forms.parse(text)[0]], ["bug", "change"])
+
+    def test_page_has_the_fields(self):
+        page = forms.page()
+        self.assertNotIn("/*FORMS*/null", page)
+        for fields in forms.FIELDS.values():
+            for field in fields:
+                self.assertIn(field.label, page)
 
 
 class ClaudeTests(unittest.TestCase):
@@ -233,6 +285,45 @@ class PipelineTests(Base):
         self.assertIn("đồng hồ bị trễ", chat)
         self.assertNotIn("do only the first one", chat)
         self.assertIn("It starts no work", warnings[0])
+
+    def test_form_uses_no_extract_step_and_the_code_step_cannot_change_it(self):
+        self.store.add_item("", PNG)
+        self.store.add_item(BUG_FORM, None)
+        result = grounding(0)
+        result["drafts"][0].update(title="Other", what="Other", done_when=["Other"], suspects=["Maybe src/clock.py."],
+                                   questions=[{"text": "Múi giờ nào?", "blocking": False}])
+        ask = FakeClaude(result)
+        numbers, warnings = pipeline.run(self.store, pipeline.Config(self.make_repo(), "main"), ask)
+        self.assertEqual((len(ask.calls), len(numbers), warnings), (1, 1, []))
+        self.assertEqual(ask.calls[0]["pictures"], [PNG])
+        row = self.store.draft(numbers[0])
+        self.assertEqual((row["draft"]["title"], row["draft"]["done_when"]), ("Đồng hồ bị trễ", ["Giờ mới"]))
+        self.assertIn("Lúc xảy ra: 2026-12-23 08:55", row["draft"]["what"])
+        self.assertEqual([item["text"] for item in row["draft"]["questions"]], ["Múi giờ nào?"])
+        text = pipeline.approve(self.store, numbers[0]).read_text(encoding="utf-8")
+        self.assertIn("not proven, check before a repair)\n- Maybe src/clock.py.", text)
+
+    def test_form_with_an_empty_field_waits_for_the_answer(self):
+        self.store.add_item(BUG_FORM.replace("Giờ cũ", ""), PNG)
+        config, ask = pipeline.Config(self.make_repo(), "main"), FakeClaude(grounding(0))
+        numbers, _ = pipeline.run(self.store, config, ask)
+        self.assertEqual(ask.calls, [])
+        self.assertIsNone(pipeline.approve(self.store, numbers[0]))
+        self.assertEqual(pipeline.questions(self.store, 1), ["Kết quả nhìn thấy:"])
+        with self.assertRaisesRegex(forms.FormError, "Kết quả nhìn thấy"):
+            pipeline.revise(self.store, config, numbers[0], "ok", ask)
+        new = pipeline.revise(self.store, config, numbers[0], "Kết quả nhìn thấy: Giờ cũ", ask)
+        self.assertEqual(ask.calls[0]["pictures"], [PNG])
+        self.assertIn("Kết quả nhìn thấy: Giờ cũ", self.store.draft(new)["quotes"][0])
+        self.assertTrue(pipeline.approve(self.store, new).is_file())
+
+    def test_form_and_informal_chat_together(self):
+        self.store.add_item(BUG_FORM, None)
+        self.store.add_item("nhánh mới tới đâu rồi", None)
+        ask = FakeClaude({"messages": [message(1, "nhánh mới tới đâu rồi")], "drafts": [draft()]})
+        numbers, _ = pipeline.run(self.store, pipeline.Config(), ask)
+        self.assertNotIn("BÁO LỖI", ask.calls[0]["text"])
+        self.assertEqual([self.store.draft(number)["draft"]["evidence"] for number in numbers], [["m1"], ["f1"]])
 
     def test_messages_stay_when_a_step_fails(self):
         self.store.add_item("x", None)
@@ -443,6 +534,23 @@ class BotTests(Base):
         with self.assertRaisesRegex(telegram.TelegramError, "token is not correct"):
             intake.connect(self.root, lambda prompt: "bad", lambda token: self.api)
         self.assertFalse((self.root / "telegram.json").exists())
+
+    def test_blank_forms_command(self):
+        self.push(text="/mau")
+        self.bot.step()
+        self.assertEqual(self.texts()[1:], [forms.blank(kind) for kind in forms.FIELDS])
+
+    def test_card_with_an_empty_field_has_no_approve_button(self):
+        self.push(text=BUG_FORM.replace("Giờ cũ", ""))
+        self.bot.step()
+        self.now += telegram.QUIET_SECONDS
+        self.bot.step()
+        body = self.state["sent"][-1][1]
+        self.assertNotIn("approve:1", json.dumps(body["reply_markup"]))
+        self.assertIn("Còn thiếu", body["text"])
+        self.push(text="Kết quả nhìn thấy: Giờ cũ", reply_to_message={"message_id": self.store.draft(1)["card"]})
+        self.bot.step()
+        self.assertIn("approve:2", json.dumps(self.state["sent"][-1][1]["reply_markup"]))
 
     def test_question_button(self):
         self.read_two_drafts()

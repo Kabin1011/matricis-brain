@@ -5,8 +5,10 @@
   python proto/intake/intake.py list [--state draft]
   python proto/intake/intake.py show|approve|reject <number>
   python proto/intake/intake.py edit <number> "<note>"
-  python proto/intake/intake.py bot [--repo <path>] [--ref origin/main] [--skip <path>]
+  python proto/intake/intake.py bot [--repo <path>] [--ref origin/main] [--skip <path>] [--form-url <link>]
+  python proto/intake/intake.py form <file.html>
 
+The command "form" writes the web page with the two forms for the requester.
 The data goes to %USERPROFILE%\\.matricis\\intake.
 The first start of the bot asks for the token from BotFather and shows a code. Send the code to the bot.
 The bot then answers this Telegram account only. To start again, delete the file telegram.json.
@@ -23,6 +25,7 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 import cards  # noqa: E402
+import forms  # noqa: E402
 import model  # noqa: E402
 import pipeline  # noqa: E402
 import telegram  # noqa: E402
@@ -45,9 +48,12 @@ def parser() -> argparse.ArgumentParser:
         if name == "read":
             command.add_argument("--text", type=Path, help="UTF-8 file with copied chat text.")
             command.add_argument("pictures", nargs="*", type=Path)
+        if name == "bot":
+            command.add_argument("--form-url", default="", help="Link to the page with the two forms.")
         if name == "edit":
             command.add_argument("number", type=int)
             command.add_argument("note")
+    commands.add_parser("form").add_argument("file", type=Path)
     commands.add_parser("list").add_argument("--state", choices=model.STATES)
     for name in ("show", "approve", "reject"):
         commands.add_parser(name).add_argument("number", type=int)
@@ -85,6 +91,9 @@ def show_batch(store: Store, numbers: list[int], warnings: list[str]) -> None:
 def main(argv: list[str] | None = None) -> int:
     args = parser().parse_args(argv)
     sys.stdout.reconfigure(encoding="utf-8")  # The Windows console can use a different code page.
+    if args.command == "form":
+        args.file.write_text(forms.page(), encoding="utf-8")
+        return 0
     store = Store(args.data)
     try:
         if args.command in ("read", "bot", "edit"):
@@ -98,7 +107,7 @@ def main(argv: list[str] | None = None) -> int:
         elif args.command == "bot":
             api, owner = connect(args.data)
             print("The bot is running. Keep this window open. Press Ctrl+C to stop.", flush=True)
-            telegram.Bot(api, store, config, owner).forever()
+            telegram.Bot(api, store, config, owner, form_url=args.form_url).forever()
         elif args.command == "list":
             for row in store.drafts(args.state):
                 print(f"{row['number']:>4}  {row['state']:<9} {row['draft']['type']:<12} {row['draft']['title']}")
@@ -108,13 +117,13 @@ def main(argv: list[str] | None = None) -> int:
             if args.command == "show":
                 print(model.task_markdown(store.draft(args.number)))
             elif args.command == "approve":
-                print(pipeline.approve(store, args.number) or "This draft is closed already.")
+                print(pipeline.approve(store, args.number) or "This draft is closed already, or a field is empty.")
             elif args.command == "reject":
                 print("Rejected." if store.decide(args.number, "rejected") else "This draft is closed already.")
             elif args.command == "edit":
                 number = pipeline.revise(store, config, args.number, args.note)
                 print(model.task_markdown(store.draft(number)) if number else "This draft is closed already.")
-    except (ClaudeError, RepoError, telegram.TelegramError) as error:
+    except (ClaudeError, RepoError, forms.FormError, telegram.TelegramError) as error:
         print(f"ERROR: {error}", file=sys.stderr)
         return 1
     except KeyboardInterrupt:

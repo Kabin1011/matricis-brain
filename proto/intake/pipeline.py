@@ -1,4 +1,6 @@
-"""The intake steps: chat text and screenshots in, checked drafts out. Standard library only.
+"""The intake steps: forms, chat text and screenshots in, checked drafts out. Standard library only.
+
+A filled form becomes a draft without a model. Only informal chat needs step 1.
 
 Step 1 (extract) reads the chat. It has no tools and does not see the code.
 Step 2 (ground) reads the code of one commit with read-only tools. It is optional.
@@ -11,6 +13,7 @@ from dataclasses import dataclass
 from pathlib import Path
 
 import claude_cli
+import forms
 import model
 import repo as repository
 from store import Store
@@ -57,14 +60,18 @@ When a draft wants something new or a replacement, search if the product has it 
 documents. This can answer a question of the draft.
 Then return the draft with the same "index" and these fields:
 - "where": 1 to 5 places, with the path from the repository root, the line and a short reason.
-- "findings": facts from the code that change the work. For example the likely cause, a part that
-  exists already, or a rule in the documents that the request changes. Name the file in each finding.
-  Say "likely" when the code alone does not prove it.
+- "findings": facts from the code that change the work. For example a part that exists already, or a rule
+  in the documents that the request changes. Name the file in each finding. Do not put a cause here.
+- "suspects": for a problem, the possible causes, 3 or fewer. Give the file, and say what a person must
+  check to prove or disprove it. Follow the calls from the screen to the data before you name a cause.
+  Use an empty list when the request is not a problem, or when the code shows no candidate.
 - "size": S is less than half a day, M is one or two days, L is more. An L task must be split.
 - "done_when": keep the results from the chat. Add a check only when it follows from the code.
 - "assumptions" and "questions": remove a point that the code answers. Add a question when the code shows
   a choice that only the requester or the owner can make. Keep the language of the questions.
 Keep "title", "type", "what" and "why" true to the chat. Do not turn a finding into a request.
+A draft with "form" comes from a form that the requester filled in. Its fields are exact. Do not guess a value
+for an empty field. Write the questions of such a draft in Vietnamese. The pictures, if any, belong to the form.
 Write all fields except questions in short, simple English sentences."""
 
 
@@ -76,14 +83,60 @@ class Config:
     skip: tuple[str, ...] = ()  # Paths that the code step must not see, for example build output.
 
 
-def _ground(drafts: list[dict], facts: dict[str, str], folder: Path, config: Config, ask, note: str = ""):
+def _ground(drafts: list[dict], facts: dict[str, str], folder: Path, config: Config, ask, note: str = "",
+            pictures: tuple[bytes, ...] = ()):
     public = [{"index": index, **{key: value for key, value in draft.items() if key not in ("warnings", "where")}}
               for index, draft in enumerate(drafts)]
     text = json.dumps({"drafts": public, "facts_from_git": list(facts.values())}, ensure_ascii=False, indent=1)
     if note:
         text += f"\n\nThe owner read the draft and wants this change. Obey the owner:\n{note}"
-    result, stats = ask(GROUND_PROMPT, text, [], model.GROUND_SCHEMA, model=config.model, folder=folder)
+    result, stats = ask(GROUND_PROMPT, text, list(pictures), model.GROUND_SCHEMA, model=config.model, folder=folder)
     return model.merge_ground(drafts, result, repository.line_counter(folder)), dict(stats, step="ground")
+
+
+def _sort_items(items) -> tuple[list[dict], list, list[str]]:
+    """Split the inbox into forms with their pictures, informal chat, and the owner's notes on form pictures.
+
+    A picture without a form text goes to the form before it. A picture before the first form goes to the first form.
+    """
+    found, chat, early, notes = [], [], [], []
+    for item in items:
+        new, rest = forms.parse(item["text"])
+        found += [dict(form, text=forms.write(form), pictures=[]) for form in new]
+        if item["picture"]:
+            (found[-1]["pictures"] if found else early).append(item)
+            notes += [rest] if rest else []
+        elif rest or not new:
+            chat.append(dict(item, text=rest))
+    if not found:
+        return [], list(items), []
+    found[0]["pictures"] = early + found[0]["pictures"]
+    return found, [item for item in chat if item["text"]], notes
+
+
+def _note_warnings(notes: list[str]) -> list[str]:
+    # A note can ask for work. Do not let it disappear without an answer.
+    return [f"Your note: {note} (This tool only writes drafts. It starts no work.)" for note in notes]
+
+
+def _extract(items, config: Config, ask) -> tuple[list[dict], list[dict], list[str], dict]:
+    pictures = [item["picture"] for item in items if item["picture"]]
+    texts = [item["text"] for item in items if item["text"] and not item["picture"]]
+    notes = [item["text"] for item in items if item["text"] and item["picture"]]
+    text = f"There are {len(pictures)} screenshots."
+    if notes:
+        text += "\nThe owner wrote these notes on the pictures:\n" + "\n---\n".join(notes)
+    if texts:
+        text += "\nText that the owner copied or forwarded from the chat:\n" + "\n---\n".join(texts)
+    result, stats = ask(EXTRACT_PROMPT, text, pictures, model.EXTRACT_SCHEMA, model=config.model)
+    warnings = model.check_extract(result) + _note_warnings(notes)
+    return result["messages"], result["drafts"], warnings, dict(stats, step="extract")
+
+
+def _check_form(draft: dict, facts: dict, folder: Path, config: Config, ask, pictures, note: str = ""):
+    """Add the code findings to a complete form. The words of the form do not change."""
+    checked, stats = _ground([dict(draft, questions=[])], facts, folder, config, ask, note, pictures)
+    return model.keep_form(checked[0], draft), stats
 
 
 def run(store: Store, config: Config, ask=claude_cli.ask) -> tuple[list[int], list[str]]:
@@ -94,33 +147,53 @@ def run(store: Store, config: Config, ask=claude_cli.ask) -> tuple[list[int], li
     items = store.waiting()
     if not items:
         return [], []
-    pictures = [item["picture"] for item in items if item["picture"]]
-    texts = [item["text"] for item in items if item["text"] and not item["picture"]]
-    notes = [item["text"] for item in items if item["text"] and item["picture"]]
-    text = f"There are {len(pictures)} screenshots."
-    if notes:
-        text += "\nThe owner wrote these notes on the pictures:\n" + "\n---\n".join(notes)
-    if texts:
-        text += "\nText that the owner copied or forwarded from the chat:\n" + "\n---\n".join(texts)
-    result, stats = ask(EXTRACT_PROMPT, text, pictures, model.EXTRACT_SCHEMA, model=config.model)
-    all_stats = [dict(stats, step="extract")]
-    messages, drafts = result["messages"], result["drafts"]
-    warnings = model.check_extract(result)
-    # A note can ask for work. Do not let it disappear without an answer.
-    warnings += [f"Your note: {note} (This tool only writes drafts. It starts no work.)" for note in notes]
+    filled, chat, notes = _sort_items(items)
+    messages, drafts, warnings, all_stats = [], [], _note_warnings(notes), []
+    if chat:
+        messages, drafts, more, stats = _extract(chat, config, ask)
+        warnings += more
+        all_stats.append(stats)
+    form_drafts = []
+    for number, form in enumerate(filled, 1):
+        messages.append({"id": f"f{number}", "sender": "requester", "text": form["text"], "picture": "", "cut": False})
+        draft = forms.draft({"kind": form["kind"], "values": form["values"]}, f"f{number}")
+        form_drafts.append(dict(draft, pictures=[item["id"] for item in form["pictures"]]))
     commit = ""
-    if config.repo and drafts:
+    if config.repo and (drafts or form_drafts):
         commit, folder = repository.export(config.repo, config.ref, store.folder / "source", config.skip)
         facts = repository.branch_facts(config.repo, "\n".join(message["text"] for message in messages))
-        drafts, stats = _ground(drafts, facts, folder, config, ask)
-        all_stats.append(stats)
+        if drafts:
+            drafts, stats = _ground(drafts, facts, folder, config, ask)
+            all_stats.append(stats)
+        for index, draft in enumerate(form_drafts):
+            if draft["missing"]:
+                continue  # A form with an empty field goes back to the requester first.
+            pictures = tuple(item["picture"] for item in filled[index]["pictures"])
+            form_drafts[index], stats = _check_form(draft, facts, folder, config, ask, pictures)
+            all_stats.append(stats)
         # The program adds these facts. The model can leave them out.
-        for draft in drafts:
+        for draft in drafts + form_drafts:
             source = "\n".join(model.quotes(draft, messages))
             draft["findings"] = [fact for name, fact in facts.items() if name in source] + draft.get("findings", [])
     numbers = store.add_batch([item["id"] for item in items], commit, messages, warnings, all_stats,
-                              [(draft, model.quotes(draft, messages)) for draft in drafts])
+                              [(draft, model.quotes(draft, messages)) for draft in drafts + form_drafts])
     return numbers, warnings
+
+
+def _revise_form(store: Store, config: Config, row: dict, note: str, ask) -> dict:
+    old = row["draft"]
+    form = forms.fill(old["form"], note)
+    if form is None and old["missing"]:
+        raise forms.FormError(f"Thẻ này còn thiếu cột. Trả lời theo dạng \"{old['missing'][0]}: nội dung\".")
+    new = dict(forms.draft(form or old["form"], old["evidence"][0]), pictures=old.get("pictures", []),
+               findings=old.get("findings", []))
+    if new["missing"] or not (config.repo and row["commit"]):
+        return new
+    _, folder = repository.export(config.repo, row["commit"], store.folder / "source", config.skip)
+    facts = repository.branch_facts(config.repo, new["what"])
+    checked, _ = _check_form(new, facts, folder, config, ask, store.pictures(new["pictures"]), "" if form else note)
+    known = [fact for fact in facts.values() if fact not in checked["findings"]]
+    return dict(checked, findings=known + checked["findings"])
 
 
 def revise(store: Store, config: Config, number: int, note: str, ask=claude_cli.ask) -> int | None:
@@ -128,6 +201,9 @@ def revise(store: Store, config: Config, number: int, note: str, ask=claude_cli.
     row = store.draft(number)
     if row is None or row["state"] != "draft":
         return None
+    if "form" in row["draft"]:
+        draft = _revise_form(store, config, row, note, ask)
+        return store.replace(number, draft, [forms.write(draft["form"])])
     if config.repo and row["commit"]:
         # Use the same commit as the first version.
         _, folder = repository.export(config.repo, row["commit"], store.folder / "source", config.skip)
@@ -142,8 +218,9 @@ def revise(store: Store, config: Config, number: int, note: str, ask=claude_cli.
 
 
 def approve(store: Store, number: int) -> Path | None:
-    """Approve a draft and write its task file. Return None when the draft is closed already."""
-    if store.draft(number) is None or not store.decide(number, "approved"):
+    """Approve a draft and write its task file. Return None when the draft is closed or a field is empty."""
+    row = store.draft(number)
+    if row is None or row["draft"].get("missing") or not store.decide(number, "approved"):
         return None
     row = store.draft(number)
     folder = store.folder / "approved"

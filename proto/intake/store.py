@@ -55,6 +55,10 @@ class Store:
     def waiting(self) -> list[sqlite3.Row]:
         return self.db.execute("SELECT * FROM item WHERE batch IS NULL ORDER BY id").fetchall()
 
+    def pictures(self, items: list[int]) -> tuple[bytes, ...]:
+        rows = (self.db.execute("SELECT picture FROM item WHERE id=?", (item,)).fetchone() for item in items)
+        return tuple(row["picture"] for row in rows if row and row["picture"])
+
     # Batches and drafts
     def add_batch(self, items: list[int], commit: str, messages: list, warnings: list, stats: list,
                   drafts: list[tuple[dict, list[str]]]) -> list[int]:
@@ -107,7 +111,7 @@ class Store:
                                    (state, time.time(), number))
         return done.rowcount == 1
 
-    def replace(self, number: int, body: dict) -> int | None:
+    def replace(self, number: int, body: dict, quotes: list[str] | None = None) -> int | None:
         """Close a draft and add its new version. Return None when the draft is closed already."""
         with self.db:
             done = self.db.execute(
@@ -116,5 +120,5 @@ class Store:
                 return None
             return self.db.execute(
                 "INSERT INTO draft(batch,state,body,quotes,replaces,changed) "
-                "SELECT batch,'draft',?,quotes,id,? FROM draft WHERE id=?",
-                (json.dumps(body), time.time(), number)).lastrowid
+                "SELECT batch,'draft',?,coalesce(?,quotes),id,? FROM draft WHERE id=?",
+                (json.dumps(body), json.dumps(quotes) if quotes else None, time.time(), number)).lastrowid

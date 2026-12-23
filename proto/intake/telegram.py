@@ -11,6 +11,7 @@ import urllib.error
 import urllib.request
 
 import cards
+import forms
 import pipeline
 from claude_cli import ClaudeError
 from repo import RepoError
@@ -75,9 +76,11 @@ def pair(api: Api, code: str, timeout: int = POLL_SECONDS) -> dict:
 
 class Bot:
     def __init__(self, api: Api, store: Store, config: pipeline.Config, owner: int, *,
-                 run=pipeline.run, revise=pipeline.revise, clock=time.time, say=print):
+                 run=pipeline.run, revise=pipeline.revise, clock=time.time, say=print,
+                 form_url: str = ""):
         self.api, self.store, self.config, self.owner = api, store, config, owner
         self._run, self._revise, self._clock, self._say = run, revise, clock, say
+        self._form_url = form_url
         self._last_item = clock() if store.waiting() else None
 
     def _send(self, text: str, **extra) -> int:
@@ -131,6 +134,10 @@ class Bot:
             self._send(cards.HELP)
         elif text == "/xong":
             self.read_inbox()
+        elif text == "/mau":
+            self._send(cards.FORM_LINK.format(url=self._form_url) if self._form_url else cards.FORM_TEXT)
+            for kind in forms.FIELDS:
+                self._send(forms.blank(kind))
         elif text == "/cho":
             waiting = self.store.drafts("draft")
             for row in waiting:
@@ -179,7 +186,7 @@ class Bot:
         self._send(cards.REVISING.format(id=row["id"]))
         try:
             number = self._revise(self.store, self.config, row["number"], note)
-        except (ClaudeError, RepoError) as error:
+        except (ClaudeError, RepoError, forms.FormError) as error:
             self._send(f"{row['id']}: {error}")
             return
         if number:
@@ -193,7 +200,9 @@ class Bot:
             found = pipeline.questions(self.store, number)
             self._send("\n".join([cards.ASK_BOSS, "", *found]) if found else cards.NO_QUESTIONS)
         elif action == "approve":
-            answer = "" if pipeline.approve(self.store, number) else cards.CLOSED
+            row = self.store.draft(number)
+            refused = cards.MISSING if row and row["draft"].get("missing") else cards.CLOSED
+            answer = "" if pipeline.approve(self.store, number) else refused
             self._refresh_card(number)
         elif action == "reject":
             answer = "" if self.store.decide(number, "rejected") else cards.CLOSED

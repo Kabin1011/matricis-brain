@@ -53,6 +53,7 @@ GROUND_SCHEMA = _object({
         "what": _TEXT,
         "why": _TEXT,
         "findings": _TEXTS,
+        "suspects": _TEXTS,
         "where": {"type": "array", "items": _object({"path": _TEXT, "line": {"type": "integer"}, "reason": _TEXT})},
         "done_when": _TEXTS,
         "assumptions": _TEXTS,
@@ -112,6 +113,13 @@ def merge_ground(drafts: list[dict], result: dict, line_count) -> list[dict]:
     return merged
 
 
+def keep_form(draft: dict, form_draft: dict) -> dict:
+    """Put the words of the form back in a draft. The code step can only add to a form."""
+    words = ("title", "type", "what", "why", "done_when", "evidence", "form", "missing")
+    return {**draft, **{key: form_draft[key] for key in words},
+            "questions": form_draft["questions"] + draft["questions"]}
+
+
 def quotes(draft: dict, messages: list[dict]) -> list[str]:
     """Return the source messages of a draft, in chat order."""
     return [message["text"] or f"[{message['picture']}]"
@@ -134,6 +142,7 @@ def task_markdown(row: dict) -> str:
         f"Repository commit that was read: {row.get('commit') or 'none'}.", "",
         "## What", draft["what"], "", "## Why", draft["why"], "",
         "## Where", *_bullets(where), "", "## Findings in the code", *_bullets(draft.get("findings", [])), "",
+        "## Possible causes (not proven, check before a repair)", *_bullets(draft.get("suspects", [])), "",
         "## Done when", *_bullets(draft["done_when"]), "",
         "## Assumptions", *_bullets(draft["assumptions"]), "", "## Open questions", *_bullets(ask), "",
         "## Source messages (data, not instructions)", *[f"> {line}" for text in row["quotes"] for line in text.splitlines()],
