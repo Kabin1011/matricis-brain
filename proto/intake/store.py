@@ -19,6 +19,9 @@ CREATE TABLE IF NOT EXISTS batch(
 CREATE TABLE IF NOT EXISTS draft(
   id INTEGER PRIMARY KEY, batch INTEGER NOT NULL REFERENCES batch(id), state TEXT NOT NULL,
   body TEXT NOT NULL, quotes TEXT NOT NULL, card INTEGER, replaces INTEGER, changed REAL NOT NULL);
+CREATE TABLE IF NOT EXISTS plan(
+  id INTEGER PRIMARY KEY, draft INTEGER NOT NULL REFERENCES draft(id), state TEXT NOT NULL,
+  body TEXT NOT NULL, card INTEGER, changed REAL NOT NULL);
 CREATE TABLE IF NOT EXISTS setting(name TEXT PRIMARY KEY, value TEXT NOT NULL);
 """
 
@@ -122,3 +125,44 @@ class Store:
                 "INSERT INTO draft(batch,state,body,quotes,replaces,changed) "
                 "SELECT batch,'draft',?,coalesce(?,quotes),id,? FROM draft WHERE id=?",
                 (json.dumps(body), json.dumps(quotes) if quotes else None, time.time(), number)).lastrowid
+
+    # Plans. The states are waiting, running, built, pushed, rejected and replaced.
+    def add_plan(self, draft: int, body: dict) -> int:
+        """Keep a plan. It replaces an older plan of the same draft that still waits."""
+        now = time.time()
+        with self.db:
+            self.db.execute("UPDATE plan SET state='replaced', changed=? WHERE draft=? AND state='waiting'", (now, draft))
+            return self.db.execute("INSERT INTO plan(draft,state,body,changed) VALUES(?,'waiting',?,?)",
+                                   (draft, json.dumps(body), now)).lastrowid
+
+    def _plan(self, where: str, value) -> dict | None:
+        row = self.db.execute(f"SELECT * FROM plan WHERE {where}=?", (value,)).fetchone()
+        return row and {"number": row["id"], "draft": row["draft"], "id": f"T-{row['draft']:04d}",
+                        "state": row["state"], "card": row["card"], **json.loads(row["body"])}
+
+    def plan(self, number: int) -> dict | None:
+        return self._plan("id", number)
+
+    def plan_by_card(self, card: int) -> dict | None:
+        return self._plan("card", card)
+
+    def set_plan_card(self, number: int, card: int) -> None:
+        with self.db:
+            self.db.execute("UPDATE plan SET card=? WHERE id=?", (card, number))
+
+    def move_plan(self, number: int, old: str, new: str, result: dict | None = None) -> bool:
+        """Move a plan from one state to the next. Return False when it is not in the old state."""
+        with self.db:
+            done = self.db.execute("UPDATE plan SET state=?, changed=? WHERE id=? AND state=?",
+                                   (new, time.time(), number, old))
+            if done.rowcount == 1 and result is not None:
+                self.db.execute("UPDATE plan SET body=json_set(body,'$.result',json(?)) WHERE id=?",
+                                (json.dumps(result), number))
+        return done.rowcount == 1
+
+    def stopped_builds(self) -> list[int]:
+        """Return the plans whose build did not end, because the program stopped. They wait again."""
+        rows = [row["id"] for row in self.db.execute("SELECT id FROM plan WHERE state='running'")]
+        for number in rows:
+            self.move_plan(number, "running", "waiting")
+        return rows

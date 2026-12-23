@@ -6,7 +6,7 @@ Date: 22 December 2026. State: prototype. On 23 December 2026 the owner selected
 
 Work arrives as short chat messages and screenshots, not as tickets.
 The prototype changes such a chat into draft tasks. The owner approves, edits or rejects each draft on the phone.
-It writes a task file only after the approval. It starts no agent and changes no code.
+It writes a task file only after the approval. It changes code only after a second approval, of the plan.
 
 ## How it works
 
@@ -30,17 +30,40 @@ bug report and change proposal. `proto/intake/forms.py` holds the fields.
    The bot command `/mau` also gives the empty forms as text.
 2. The owner forwards the message and the screenshots to the bot.
 3. The program reads the fields. No model reads or changes the words of the form.
-4. When a mandatory field is empty, the code step does not run and the owner cannot approve the draft.
+4. When a mandatory field is empty, the owner cannot continue with the draft.
    The card names the empty fields. The owner replies with `Label: text`.
-5. The code step can only add facts, places, questions and possible causes. The card and the task file keep
-   the possible causes apart from the facts, with the words "not proven".
 
 | Form | Mandatory fields | Optional fields |
 |---|---|---|
 | Bug report | summary, time with UTC offset, page or link, environment, steps, actual result, expected result, frequency, severity | device, browser, account, notes |
 | Change proposal | summary, page or link, current state, wanted state, reason, done when, what must not change, priority | deadline, related branch or document, notes |
 
-Informal chat still works. It uses the extract step.
+Informal chat still works. It uses the two steps "extract" and "ground". The card and the task file keep
+possible causes apart from facts, with the words "not proven".
+
+## Research, Plan, Implement
+
+The owner asked for this sequence on 23 December 2026, with one condition: the bot must not start the work alone.
+`proto/intake/rpi.py` holds the steps.
+
+| Step | Start | Tools of the model | Result |
+|---|---|---|---|
+| Research | The owner presses the button under a task | Read, Grep, Glob | How the code works now. Each cause is proven by the code, possible, or ruled out. |
+| Plan | After the research, with an empty context | Read, Grep, Glob | Requirements, steps, tests, risks and questions. The bot sends a card and a file. |
+| Implement | The owner approves the plan | Read, Grep, Glob, Edit, Write | One commit on a new branch in a separate folder, and a report. |
+| Push | The owner presses a third button | None | The branch on the remote repository. No pull request and no merge. |
+
+- A blocking question in the plan removes the approval button. The owner replies to the card, and the bot makes a new plan.
+- The program checks that each requirement has a step and a test, and that each path of the research exists.
+- The model cannot run commands. The program runs the commands from `--setup` and `--check`. The owner sets them.
+  When a check fails, the model gets the output and repairs the code, two times or fewer.
+- The report comes from git and from the checks: files outside the plan, planned files without a change, deleted files,
+  and failed checks. The push button appears only when all checks pass.
+- The build uses its own repository in the data folder. It does not change the repository of the owner.
+- After a crash the bot tells the owner that the build stopped. It does not start the build again.
+
+Limits: a check runs code that the model wrote, with the rights of the owner's account. The bot does one job at a time.
+The steps for simulated user behaviour and for a drift report after the merge do not exist yet.
 
 ## Live test
 
@@ -76,6 +99,7 @@ and it sent four cards 65 seconds after the last picture.
     python -m unittest discover -s proto/intake/tests
     python proto/intake/intake.py --help
     python proto/intake/intake.py form form.html
-    python proto/intake/intake.py bot --repo <path> --skip <build output> --form-url <link to the page>
+    python proto/intake/intake.py bot --repo <path> --skip <build output> --form-url <link to the page> \
+        --setup "npm ci" --check "npm test"
 
 The first start of the bot asks for the token and pairs one Telegram account with a code.

@@ -6,6 +6,7 @@ It answers one person only, in a private chat. It ignores all other people witho
 from __future__ import annotations
 
 import json
+import secrets
 import time
 import urllib.error
 import urllib.request
@@ -13,7 +14,9 @@ import urllib.request
 import cards
 import forms
 import pipeline
+import rpi
 from claude_cli import ClaudeError
+from claude_cli import ask as claude_ask
 from repo import RepoError
 from store import Store
 
@@ -33,8 +36,8 @@ class Api:
     def __init__(self, token: str, base: str = "https://api.telegram.org"):
         self._token, self._base = token, base
 
-    def _open(self, path: str, data: bytes | None, timeout: int) -> bytes:
-        request = urllib.request.Request(f"{self._base}/{path}", data, {"Content-Type": "application/json"})
+    def _open(self, path: str, data: bytes | None, timeout: int, kind: str = "application/json") -> bytes:
+        request = urllib.request.Request(f"{self._base}/{path}", data, {"Content-Type": kind})
         try:
             with urllib.request.urlopen(request, timeout=timeout) as reply:
                 return reply.read()
@@ -51,6 +54,13 @@ class Api:
     def call(self, method: str, http_timeout: int = 30, **values):
         reply = json.loads(self._open(f"bot{self._token}/{method}", json.dumps(values).encode(), http_timeout))
         return reply["result"]
+
+    def send_file(self, chat_id: int, name: str, text: str) -> None:
+        mark = secrets.token_hex(16)
+        body = (f'--{mark}\r\nContent-Disposition: form-data; name="chat_id"\r\n\r\n{chat_id}\r\n'
+                f'--{mark}\r\nContent-Disposition: form-data; name="document"; filename="{name}"\r\n'
+                f'Content-Type: text/plain; charset=utf-8\r\n\r\n{text}\r\n--{mark}--\r\n')
+        self._open(f"bot{self._token}/sendDocument", body.encode(), 60, f"multipart/form-data; boundary={mark}")
 
     def download(self, file_id: str) -> bytes:
         info = self.call("getFile", file_id=file_id)
@@ -76,11 +86,11 @@ def pair(api: Api, code: str, timeout: int = POLL_SECONDS) -> dict:
 
 class Bot:
     def __init__(self, api: Api, store: Store, config: pipeline.Config, owner: int, *,
-                 run=pipeline.run, revise=pipeline.revise, clock=time.time, say=print,
+                 run=pipeline.run, revise=pipeline.revise, clock=time.time, say=print, ask=claude_ask,
                  form_url: str = ""):
         self.api, self.store, self.config, self.owner = api, store, config, owner
         self._run, self._revise, self._clock, self._say = run, revise, clock, say
-        self._form_url = form_url
+        self._form_url, self._ask = form_url, ask
         self._last_item = clock() if store.waiting() else None
 
     def _send(self, text: str, **extra) -> int:
@@ -96,6 +106,21 @@ class Bot:
             self.api.call("editMessageText", chat_id=self.owner, message_id=row["card"], text=cards.card(row),
                           parse_mode="HTML", reply_markup=cards.buttons(row))
 
+    def _send_plan(self, number: int) -> None:
+        row = self.store.plan(number)
+        card = self._send(cards.plan_card(row), parse_mode="HTML", reply_markup=cards.plan_buttons(row))
+        self.store.set_plan_card(number, card)
+        self.api.send_file(self.owner, f"{row['id']}-plan-{number}.txt", rpi.plan_markdown(row))
+
+    def _refresh_plan(self, number: int) -> None:
+        row = self.store.plan(number)
+        if row["card"]:
+            self.api.call("editMessageText", chat_id=self.owner, message_id=row["card"], text=cards.plan_card(row),
+                          parse_mode="HTML", reply_markup=cards.plan_buttons(row))
+
+    def _progress(self, name: str):
+        return lambda step: self._send(cards.STEP[step].format(id=name))
+
     # Input
     def step(self) -> None:
         """Get new updates one time, then read the inbox when the owner stopped sending."""
@@ -104,6 +129,9 @@ class Bot:
                                 offset=int(self.store.get("offset", "0")),
                                 allowed_updates=["message", "callback_query"])
         for update in updates:
+            if "callback_query" in update:
+                # A button can start long work. Do not start it a second time after a crash.
+                self.store.set("offset", str(update["update_id"] + 1))
             try:
                 self._update(update)
             except TelegramError as error:
@@ -146,6 +174,9 @@ class Bot:
                 self._send(cards.NO_WAITING)
         elif "reply_to_message" in message and (row := self.store.by_card(message["reply_to_message"]["message_id"])):
             self._revise_draft(row, text)
+        elif "reply_to_message" in message and (
+                row := self.store.plan_by_card(message["reply_to_message"]["message_id"])):
+            self._revise_plan(row, text)
         else:
             picture = self._picture(message)
             if text or picture:
@@ -193,9 +224,28 @@ class Bot:
             self._refresh_card(row["number"])
             self._send_card(number)
 
+    def _revise_plan(self, row: dict, note: str) -> None:
+        if row["state"] != "waiting" or not note:
+            self._send(cards.CLOSED)
+            return
+        self._progress(row["id"])("plan")
+        try:
+            number = rpi.revise_plan(self.store, self.config, row["number"], note, self._ask)
+        except (ClaudeError, RepoError) as error:
+            self._send(f"{row['id']}: {error}")
+            return
+        if number:
+            self._refresh_plan(row["number"])
+            self._send_plan(number)
+
     def _button(self, query: dict) -> None:
         action, _, value = query.get("data", "").partition(":")
         number, answer = int(value), ""
+        if action in ("plan", "build", "push"):
+            # Answer first. Telegram shows an error on the phone when the answer comes late.
+            self.api.call("answerCallbackQuery", callback_query_id=query["id"])
+            getattr(self, f"_{action}")(number)
+            return
         if action == "ask":
             found = pipeline.questions(self.store, number)
             self._send("\n".join([cards.ASK_BOSS, "", *found]) if found else cards.NO_QUESTIONS)
@@ -207,12 +257,68 @@ class Bot:
         elif action == "reject":
             answer = "" if self.store.decide(number, "rejected") else cards.CLOSED
             self._refresh_card(number)
+        elif action == "drop":
+            dropped = any(self.store.move_plan(number, state, "rejected") for state in ("waiting", "built"))
+            answer = "" if dropped else cards.CLOSED
+            self._refresh_plan(number)
         self.api.call("answerCallbackQuery", callback_query_id=query["id"], text=answer)
 
+    def _plan(self, number: int) -> None:
+        """Research and plan. This changes no code."""
+        row = self.store.draft(number)
+        if row is None:
+            return
+        try:
+            plan = rpi.make_plan(self.store, self.config, number, self._ask, self._progress(row["id"]))
+        except (ClaudeError, RepoError) as error:
+            self._send(cards.FAILED_STEP.format(id=row["id"], error=error))
+            return
+        if plan is None:
+            self._send(cards.MISSING if row["draft"].get("missing") else cards.CLOSED)
+            return
+        self._refresh_card(number)
+        self._send_plan(plan)
+
+    def _build(self, number: int) -> None:
+        """Change code. Only the button under a plan of the owner starts this."""
+        row = self.store.plan(number)
+        if row is None:
+            return
+        try:
+            result = rpi.build(self.store, self.config, number, self._ask, self._progress(row["id"]))
+        except (ClaudeError, RepoError) as error:
+            self._send(cards.FAILED_STEP.format(id=row["id"], error=error))
+            return
+        if result is None:
+            self._send(cards.ANSWER_FIRST if rpi.blocked(row) and row["state"] == "waiting" else cards.CLOSED)
+            return
+        self._send(cards.result_card(self.store.plan(number)), parse_mode="HTML")
+        self._refresh_plan(number)
+
+    def _push(self, number: int) -> None:
+        row = self.store.plan(number)
+        if row is None:
+            return
+        try:
+            done = rpi.push(self.store, number)
+        except RepoError as error:
+            self._send(cards.FAILED_STEP.format(id=row["id"], error=error))
+            return
+        self._send(cards.PUSHED.format(id=row["id"], branch=row["branch"]) if done else cards.CLOSED)
+        self._refresh_plan(number)
+
+    def recover(self) -> None:
+        """Tell the owner about a build that stopped with the program. Do not start it again."""
+        for number in self.store.stopped_builds():
+            self._send(cards.STOPPED.format(id=self.store.plan(number)["id"]))
+
     def forever(self) -> None:
-        delay = 5
+        delay, recovered = 5, False
         while True:
             try:
+                if not recovered:
+                    self.recover()
+                    recovered = True
                 self.step()
                 delay = 5
             except TelegramError as error:

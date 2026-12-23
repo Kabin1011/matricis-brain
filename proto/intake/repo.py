@@ -1,13 +1,16 @@
-"""Read-only access to the target repository. Standard library only.
+"""Access to the target repository. Standard library only.
 
 The working tree of the owner can be old or dirty. This module exports one commit to a private
-folder, and the code step reads that copy. It changes nothing in the repository.
+folder, and the code steps read that copy. The build step gets its own small repository.
+Nothing here changes the repository of the owner. Only `push` changes the remote repository.
 """
 from __future__ import annotations
 
 import hashlib
 import os
 import re
+import shutil
+import stat
 import subprocess
 import tarfile
 from pathlib import Path
@@ -85,3 +88,72 @@ def line_counter(folder: Path):
             return None
         return len(full.read_bytes().splitlines())
     return count
+
+
+def base(repo: Path, text: str, ref: str) -> str:
+    """Return the first branch in `text` that the local copy has from the remote. If there is none, return `ref`."""
+    for name in _BRANCH.findall(text):
+        name = "origin/" + name.rstrip(".").removeprefix("origin/")
+        try:
+            git(repo, "rev-parse", "--verify", "--end-of-options", f"refs/remotes/{name}^{{commit}}")
+        except RepoError:
+            continue
+        return name
+    return ref
+
+
+def is_old(repo: Path, ref: str, commit: str) -> bool:
+    """Return True when the remote branch has a different commit than the local copy of it."""
+    if not ref.startswith("origin/"):
+        return False
+    try:
+        line = git(repo, "ls-remote", "origin", "refs/heads/" + ref.removeprefix("origin/"))
+    except RepoError:
+        return False  # The remote was not reachable, so nothing is known.
+    return bool(line) and line.split()[0] != commit
+
+
+def _remove(folder: Path) -> None:
+    def retry(function, path, _):
+        os.chmod(path, stat.S_IWRITE)  # Git makes its files read-only, and Windows then refuses to delete them.
+        function(path)
+    if folder.exists():
+        shutil.rmtree(folder, onexc=retry)
+
+
+def workspace(repo: Path, commit: str, branch: str, folder: Path) -> None:
+    """Make a separate repository with one new branch at `commit`. The repository of the owner does not change."""
+    _remove(folder)
+    folder.mkdir(parents=True)
+    git(folder, "init", "-q")
+    # Read the objects of the owner's repository in place. This needs no copy and no fetch.
+    objects = (repo / git(repo, "rev-parse", "--git-path", "objects")).resolve()
+    (folder / ".git" / "objects" / "info" / "alternates").write_bytes(objects.as_posix().encode() + b"\n")
+    for name in ("user.name", "user.email", "remote.origin.url"):
+        try:
+            value = git(repo, "config", name)
+        except RepoError:
+            continue
+        git(folder, "config", name, value)
+    if "remote.origin.url" in git(folder, "config", "--list"):
+        git(folder, "config", "remote.origin.fetch", "+refs/heads/*:refs/remotes/origin/*")
+    git(folder, "checkout", "-q", "-b", branch, commit, timeout=300)
+
+
+def changes(folder: Path, commit: str) -> list[tuple[str, str]]:
+    """Return the state letter and the path of each file that differs from `commit`."""
+    git(folder, "add", "-A", timeout=300)
+    lines = git(folder, "diff", "--cached", "--name-status", "--no-renames", "-z", commit).split("\0")
+    return list(zip(lines[::2], lines[1::2]))
+
+
+def save(folder: Path, message: str) -> str:
+    """Commit all changes. Return the commit."""
+    git(folder, "add", "-A", timeout=300)
+    git(folder, "commit", "-q", "-m", message, timeout=300)
+    return git(folder, "rev-parse", "HEAD")
+
+
+def push(folder: Path, branch: str) -> None:
+    """Send the new branch to the remote repository. It never forces."""
+    git(folder, "push", "-q", "origin", f"refs/heads/{branch}:refs/heads/{branch}", timeout=300)

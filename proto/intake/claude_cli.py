@@ -1,8 +1,9 @@
 """Run the local `claude -p` command with pictures and a JSON schema. Standard library only.
 
 The call uses the sign-in of Claude Code, so it draws from the plan limits. It needs no API key.
-The chat text and the pictures are untrusted. For this reason a call never gets a tool that writes
-or runs a command. The first step gets no tools. The code step gets Read, Grep and Glob only.
+The chat text and the pictures are untrusted. For this reason no call gets a tool that runs a command.
+The steps before the approval of a plan get no tools, or Read, Grep and Glob only. The build step also gets
+Edit and Write, in its own folder.
 """
 from __future__ import annotations
 
@@ -14,6 +15,7 @@ import tempfile
 from pathlib import Path
 
 READ_TOOLS = "Read,Grep,Glob"
+WRITE_TOOLS = READ_TOOLS + ",Edit,Write"
 PICTURES = {b"\x89PNG": "image/png", b"\xff\xd8\xff": "image/jpeg", b"GIF8": "image/gif"}
 
 
@@ -40,7 +42,8 @@ def user_message(text: str, pictures: list[bytes]) -> str:
 
 
 def command(exe: str, model: str, system_file: str, schema: dict, tools: str) -> list[str]:
-    return [exe, "-p", "--model", model, "--system-prompt-file", system_file,
+    edit = ["--permission-mode", "acceptEdits"] if tools == WRITE_TOOLS else []
+    return [exe, "-p", *edit, "--model", model, "--system-prompt-file", system_file,
             "--json-schema", json.dumps(schema), "--tools", tools,
             "--restricted", "--strict-mcp-config", "--disable-slash-commands", "--no-session-persistence",
             "--input-format", "stream-json", "--output-format", "stream-json", "--verbose"]
@@ -89,15 +92,16 @@ def find_claude() -> str:
 
 
 def ask(system: str, text: str, pictures: list[bytes], schema: dict, *, model: str = "sonnet",
-        folder: Path | None = None, timeout: int = 600) -> tuple[dict, dict]:
-    """Run one call. With `folder`, the call can read the files in this folder."""
+        folder: Path | None = None, write: bool = False, timeout: int = 900) -> tuple[dict, dict]:
+    """Run one call. With `folder`, the call can read the files in this folder. With `write`, it can change them."""
     exe = find_claude()
+    tools = (WRITE_TOOLS if write else READ_TOOLS) if folder else ""
     with tempfile.TemporaryDirectory() as scratch:
         system_file = Path(scratch, "system.txt")
         system_file.write_text(system, encoding="utf-8")
         try:
             done = subprocess.run(
-                command(exe, model, str(system_file), schema, READ_TOOLS if folder else ""),
+                command(exe, model, str(system_file), schema, tools),
                 input=user_message(text, pictures).encode("utf-8"), capture_output=True,
                 timeout=timeout, cwd=folder or scratch)
         except subprocess.TimeoutExpired as error:

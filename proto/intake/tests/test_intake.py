@@ -25,6 +25,7 @@ import intake  # noqa: E402
 import model  # noqa: E402
 import pipeline  # noqa: E402
 import repo  # noqa: E402
+import rpi  # noqa: E402
 import telegram  # noqa: E402
 from store import Store  # noqa: E402
 
@@ -80,9 +81,13 @@ class FakeClaude:
     def __init__(self, *results):
         self.results, self.calls = list(results), []
 
-    def __call__(self, system, text, pictures, schema, *, model, folder=None):
-        self.calls.append({"text": text, "pictures": pictures, "folder": folder})
+    def __call__(self, system, text, pictures, schema, *, model, folder=None, write=False, timeout=0):
+        self.calls.append({"text": text, "pictures": pictures, "folder": folder, "write": write})
         result = self.results.pop(0)
+        if result is KeyboardInterrupt:
+            raise KeyboardInterrupt
+        if callable(result):
+            result = result(folder)
         if isinstance(result, Exception):
             raise result
         return result, {"cost_usd": 0.01}
@@ -192,6 +197,8 @@ class ClaudeTests(unittest.TestCase):
             line = claude_cli.command("claude", "sonnet", "f", {}, tools)
             self.assertIn("--restricted", line)
             self.assertEqual(line[line.index("--tools") + 1], tools)
+        self.assertIn("acceptEdits", claude_cli.command("claude", "sonnet", "f", {}, claude_cli.WRITE_TOOLS))
+        self.assertNotIn("Bash", claude_cli.WRITE_TOOLS)
         self.assertFalse({"Bash", "Write", "Edit", "WebFetch"} & set(claude_cli.READ_TOOLS.split(",")))
 
     def test_npm_batch_file_gives_the_native_program(self):
@@ -286,36 +293,30 @@ class PipelineTests(Base):
         self.assertNotIn("do only the first one", chat)
         self.assertIn("It starts no work", warnings[0])
 
-    def test_form_uses_no_extract_step_and_the_code_step_cannot_change_it(self):
+    def test_form_needs_no_model(self):
         self.store.add_item("", PNG)
         self.store.add_item(BUG_FORM, None)
-        result = grounding(0)
-        result["drafts"][0].update(title="Other", what="Other", done_when=["Other"], suspects=["Maybe src/clock.py."],
-                                   questions=[{"text": "Múi giờ nào?", "blocking": False}])
-        ask = FakeClaude(result)
+        ask = FakeClaude()
         numbers, warnings = pipeline.run(self.store, pipeline.Config(self.make_repo(), "main"), ask)
-        self.assertEqual((len(ask.calls), len(numbers), warnings), (1, 1, []))
-        self.assertEqual(ask.calls[0]["pictures"], [PNG])
-        row = self.store.draft(numbers[0])
-        self.assertEqual((row["draft"]["title"], row["draft"]["done_when"]), ("Đồng hồ bị trễ", ["Giờ mới"]))
-        self.assertIn("Lúc xảy ra: 2026-12-23 08:55", row["draft"]["what"])
-        self.assertEqual([item["text"] for item in row["draft"]["questions"]], ["Múi giờ nào?"])
-        text = pipeline.approve(self.store, numbers[0]).read_text(encoding="utf-8")
-        self.assertIn("not proven, check before a repair)\n- Maybe src/clock.py.", text)
+        self.assertEqual((ask.calls, len(numbers), warnings), ([], 1, []))
+        row = self.store.draft(numbers[0])["draft"]
+        self.assertEqual((row["title"], row["done_when"], row["pictures"]), ("Đồng hồ bị trễ", ["Giờ mới"], [1]))
+        self.assertIn("Lúc xảy ra: 2026-12-23 08:55", row["what"])
 
     def test_form_with_an_empty_field_waits_for_the_answer(self):
         self.store.add_item(BUG_FORM.replace("Giờ cũ", ""), PNG)
-        config, ask = pipeline.Config(self.make_repo(), "main"), FakeClaude(grounding(0))
+        config, ask = pipeline.Config(self.make_repo(), "main"), FakeClaude()
         numbers, _ = pipeline.run(self.store, config, ask)
-        self.assertEqual(ask.calls, [])
         self.assertIsNone(pipeline.approve(self.store, numbers[0]))
+        self.assertIsNone(rpi.make_plan(self.store, config, numbers[0], ask))
         self.assertEqual(pipeline.questions(self.store, 1), ["Kết quả nhìn thấy:"])
         with self.assertRaisesRegex(forms.FormError, "Kết quả nhìn thấy"):
             pipeline.revise(self.store, config, numbers[0], "ok", ask)
         new = pipeline.revise(self.store, config, numbers[0], "Kết quả nhìn thấy: Giờ cũ", ask)
-        self.assertEqual(ask.calls[0]["pictures"], [PNG])
         self.assertIn("Kết quả nhìn thấy: Giờ cũ", self.store.draft(new)["quotes"][0])
-        self.assertTrue(pipeline.approve(self.store, new).is_file())
+        noted = pipeline.revise(self.store, config, new, "chỉ sửa trên mobile", ask)
+        self.assertEqual(self.store.draft(noted)["draft"]["notes"], ["chỉ sửa trên mobile"])
+        self.assertEqual((ask.calls, pipeline.approve(self.store, noted).is_file()), ([], True))
 
     def test_form_and_informal_chat_together(self):
         self.store.add_item(BUG_FORM, None)
@@ -361,6 +362,131 @@ class PipelineTests(Base):
         self.assertEqual(len(pipeline.questions(self.store, 1)), 1)
 
 
+def research(path="src/clock.py"):
+    return {"summary": "The clock adds one.", "flow": [{"path": path, "line": 1, "fact": "It adds one."}],
+            "causes": [{"cause": "One hour too much.", "state": "possible", "evidence": "Line 1.", "check": "Open it."}],
+            "exists_already": [], "rules": [], "tests": [], "unknown": []}
+
+
+def plan(blocking=False, files=("src/clock.py",)):
+    return {"title": "Sửa đồng hồ", "size": "S", "approach": "Remove the offset.",
+            "requirements": [{"id": "R1", "text": "When the page opens, the system must show the time.", "source": "Giờ mới"}],
+            "steps": [{"title": "Remove it", "change": "Delete the line.", "files": list(files), "requirements": ["R1"]}],
+            "tests": [{"requirement": "R1", "file": "tests/clock.py", "check": "The time is correct."}],
+            "not_in_scope": [], "risks": [], "questions": [{"text": "Múi giờ nào?", "blocking": blocking}]}
+
+
+def edit(text="a = 2\n", name="src/clock.py"):
+    def work(folder):
+        (folder / name).write_text(text)
+        return {"summary": "Done.", "steps": [{"number": 1, "state": "done", "note": ""}],
+                "differences": [], "not_checked": []}
+    return work
+
+
+PASSES = f'"{sys.executable}" -c "import sys; sys.exit(\'a = 2\' not in open(\'src/clock.py\').read())"'
+
+
+class RpiTests(Base):
+    def setUp(self):
+        super().setUp()
+        self.origin = self.make_repo()
+        git(self.root, "clone", "-q", "repo", "clone")
+        self.clone = self.root / "clone"
+        for name, value in (("user.name", "t"), ("user.email", "t@t"), ("commit.gpgsign", "false")):
+            git(self.clone, "config", name, value)
+        self.config = pipeline.Config(self.clone, checks=(PASSES,))
+        self.store.add_item(BUG_FORM, PNG)
+        pipeline.run(self.store, self.config, FakeClaude())
+
+    def state(self, path):
+        return [repo.git(path, *line.split()) for line in ("status --porcelain", "for-each-ref", "rev-parse HEAD")]
+
+    def test_plan_reads_only_and_keeps_the_pictures(self):
+        ask, steps = FakeClaude(research(), plan()), []
+        number = rpi.make_plan(self.store, self.config, 1, ask, steps.append)
+        self.assertEqual(steps, ["research", "plan"])
+        self.assertEqual([(call["write"], call["pictures"]) for call in ask.calls], [(False, [PNG])] * 2)
+        self.assertNotIn(str(self.clone), str(ask.calls[0]["folder"]))
+        row = self.store.plan(number)
+        self.assertEqual((row["branch"], row["base"], row["warnings"]), ("fix/t-0001-sua-dong-ho", "origin/main", []))
+        self.assertEqual(self.store.draft(1)["state"], "approved")
+        self.assertIn("R1: When the page opens", (self.store.folder / "plans" / "T-0001-plan-1.md").read_text("utf-8"))
+
+    def test_failed_step_leaves_the_draft_open(self):
+        with self.assertRaises(claude_cli.ClaudeError):
+            rpi.make_plan(self.store, self.config, 1, FakeClaude(research(), claude_cli.ClaudeError("limit")))
+        self.assertEqual((self.store.draft(1)["state"], self.store.plan(1)), ("draft", None))
+
+    def test_plan_warnings(self):
+        bad = plan()
+        bad["steps"][0]["requirements"], bad["tests"] = ["R9"], []
+        rpi.make_plan(self.store, self.config, 1, FakeClaude(research("ghost.py"), bad))
+        text = " ".join(self.store.plan(1)["warnings"])
+        for part in ("ghost.py", "R1 has no step", "R1 has no test", "R9"):
+            self.assertIn(part, text)
+
+    def test_task_that_names_a_branch_starts_from_it(self):
+        git(self.origin, "branch", "feat/new-clock")
+        git(self.clone, "fetch", "-q")
+        self.assertEqual(repo.base(self.clone, "src/clock.py, xem feat/new-clock", "origin/main"), "origin/feat/new-clock")
+        self.assertEqual(repo.base(self.clone, "feat/ghost", "origin/main"), "origin/main")
+
+    def test_old_local_copy_gives_a_warning(self):
+        (self.origin / "new.txt").write_text("x")
+        git(self.origin, "add", ".")
+        git(self.origin, "commit", "-qm", "second")
+        rpi.make_plan(self.store, self.config, 1, FakeClaude(research(), plan()))
+        self.assertIn("git fetch", self.store.plan(1)["warnings"][0])
+
+    def test_blocking_question_stops_the_build_until_the_answer(self):
+        rpi.make_plan(self.store, self.config, 1, FakeClaude(research(), plan(blocking=True)))
+        ask = FakeClaude()
+        self.assertIsNone(rpi.build(self.store, self.config, 1, ask))
+        ask.results = [plan()]
+        self.assertEqual(rpi.revise_plan(self.store, self.config, 1, "UTC+7", ask), 2)
+        self.assertIn("UTC+7", ask.calls[0]["text"])
+        self.assertEqual(self.store.plan(1)["state"], "replaced")
+        self.assertIsNone(rpi.build(self.store, self.config, 1, ask))
+        self.assertEqual(self.store.plan(2)["task"]["notes"], ["UTC+7"])
+
+    def test_build_and_push(self):
+        rpi.make_plan(self.store, self.config, 1, FakeClaude(research(), plan()))
+        before, remote = self.state(self.clone), self.state(self.origin)
+        self.assertFalse(rpi.push(self.store, 1))
+        ask = FakeClaude(edit())
+        result = rpi.build(self.store, self.config, 1, ask)
+        self.assertTrue(ask.calls[0]["write"] and result["passed"])
+        self.assertEqual((result["files"], result["outside_plan"]), ([("M", "src/clock.py")], []))
+        self.assertEqual(result["not_touched"], ["tests/clock.py"])
+        self.assertEqual((self.state(self.clone), self.state(self.origin)), (before, remote))
+        self.assertIsNone(rpi.build(self.store, self.config, 1, ask))
+        self.assertTrue(rpi.push(self.store, 1))
+        self.assertEqual(repo.git(self.origin, "show", "fix/t-0001-sua-dong-ho:src/clock.py"), "a = 2")
+        self.assertEqual(repo.git(self.origin, "rev-parse", "main"), remote[2])
+
+    def test_failed_check_goes_back_to_the_model_and_then_stops(self):
+        rpi.make_plan(self.store, self.config, 1, FakeClaude(research(), plan()))
+        ask = FakeClaude(edit("bad"), edit())
+        self.assertTrue(rpi.build(self.store, self.config, 1, ask)["passed"])
+        self.assertIn("failed_checks", ask.calls[1]["text"])
+        self.store.move_plan(1, "built", "waiting")
+        ask = FakeClaude(*[edit("bad", "other.py")] * (rpi.REPAIRS + 1))
+        result = rpi.build(self.store, self.config, 1, ask)
+        self.assertEqual((result["passed"], result["outside_plan"]), (False, ["other.py"]))
+        self.assertEqual(self.store.plan(1)["state"], "waiting")
+        self.assertFalse(rpi.push(self.store, 1))
+        self.assertIn("CHƯA ĐẠT", cards.result_card(self.store.plan(1)))
+
+    def test_error_in_a_build_leaves_the_plan_open(self):
+        rpi.make_plan(self.store, self.config, 1, FakeClaude(research(), plan()))
+        with self.assertRaises(claude_cli.ClaudeError):
+            rpi.build(self.store, self.config, 1, FakeClaude(claude_cli.ClaudeError("limit")))
+        with self.assertRaises(repo.RepoError):
+            rpi.build(self.store, pipeline.Config(self.clone, setup=("exit 3",)), 1, FakeClaude())
+        self.assertEqual(self.store.plan(1)["state"], "waiting")
+
+
 class CardTests(unittest.TestCase):
     def row(self, **extra):
         return {"number": 1, "id": "T-0001", "batch": 1, "state": "draft", "draft": draft(**extra), "quotes": ["a < b"]}
@@ -389,9 +515,14 @@ class TelegramServer(BaseHTTPRequestHandler):
         self._reply(PNG)
 
     def do_POST(self):
-        body = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
+        data = self.rfile.read(int(self.headers["Content-Length"]))
         method = self.path.rsplit("/", 1)[1]
         state = self.server.state
+        if method == "sendDocument":
+            state["files"] += b'name="document"; filename="T-0001-plan-' in data
+            self._reply(b'{"ok":true,"result":{}}')
+            return
+        body = json.loads(data)
         if method in state["fail"]:
             self._reply(b"{}", state["fail"][method])
             return
@@ -412,11 +543,11 @@ class TelegramServer(BaseHTTPRequestHandler):
         pass
 
 
-class BotTests(Base):
+class BotBase(Base):
     def setUp(self):
         super().setUp()
         self.server = ThreadingHTTPServer(("127.0.0.1", 0), TelegramServer)
-        self.state = self.server.state = {"updates": [], "sent": [], "fail": {}}
+        self.state = self.server.state = {"updates": [], "sent": [], "fail": {}, "files": 0}
         threading.Thread(target=self.server.serve_forever, daemon=True).start()
         self.addCleanup(self.server.server_close)
         self.addCleanup(self.server.shutdown)
@@ -448,6 +579,8 @@ class BotTests(Base):
         self.now += telegram.QUIET_SECONDS
         self.bot.step()
 
+
+class BotTests(BotBase):
     def test_bot_waits_and_then_sends_one_card_for_each_draft(self):
         self.push(photo=[{"file_id": "large"}])
         self.bot.step()
@@ -557,6 +690,75 @@ class BotTests(Base):
         self.press("ask:1")
         self.bot.step()
         self.assertIn("Cái đồng hồ nào vậy anh?", self.texts()[-1])
+
+
+class BotPlanTests(BotBase):
+    """The bot must not change code before the owner presses the button under the plan."""
+
+    def setUp(self):
+        super().setUp()
+        origin = self.make_repo()
+        for name, value in (("user.name", "t"), ("user.email", "t@t")):
+            git(origin, "config", name, value)
+        self.config = pipeline.Config(origin, "main", checks=(PASSES,))
+        self.bot = self.make_plan_bot()
+
+    def make_plan_bot(self):
+        return telegram.Bot(self.api, self.store, self.config, OWNER, clock=lambda: self.now, say=self.log.append,
+                            ask=self.ask)
+
+    def send_form(self):
+        self.push(text=BUG_FORM)
+        self.bot.step()
+        self.now += telegram.QUIET_SECONDS
+        self.bot.step()
+
+    def press_and_step(self, data, *results, **extra):
+        self.ask.results = list(results)
+        self.press(data, **extra)
+        self.bot.step()
+
+    def test_form_to_plan_to_build(self):
+        self.ask.results = []
+        self.send_form()
+        self.assertEqual(self.ask.calls, [])
+        self.assertIn("plan:1", json.dumps(self.state["sent"][-1][1]["reply_markup"]))
+        self.press_and_step("plan:1", research(), plan(blocking=True))
+        self.assertEqual(self.state["files"], 1)
+        markup = [json.dumps(body["reply_markup"]) for name, body in self.state["sent"] if "reply_markup" in body][-1]
+        self.assertNotIn("build:", markup)
+        self.press_and_step("build:1")
+        self.assertIn("câu hỏi chặn việc", self.texts()[-1])
+        self.ask.results = [plan()]
+        self.push(text="UTC+7", reply_to_message={"message_id": self.store.plan(1)["card"]})
+        self.bot.step()
+        self.assertFalse(any(call["write"] for call in self.ask.calls))
+        self.press_and_step("build:2", edit(), sender=7)
+        self.assertEqual(self.store.plan(2)["state"], "waiting")
+        self.press_and_step("build:2", edit())
+        self.assertIn("đã làm xong", self.texts()[-1])
+        self.assertIn("push:2", json.dumps(self.state["sent"][-1][1]["reply_markup"]))
+
+    def test_button_does_not_start_two_times_after_a_crash(self):
+        self.ask.results = []
+        self.send_form()
+        self.press_and_step("plan:1", research(), plan())
+        with self.assertRaises(KeyboardInterrupt):
+            self.press_and_step("build:1", KeyboardInterrupt)
+        self.store.move_plan(1, "waiting", "running")  # A power cut leaves this state.
+        self.bot = self.make_plan_bot()
+        self.bot.recover()
+        self.ask.results = []
+        self.bot.step()
+        self.assertIn("bị ngắt", self.texts()[-1])
+        self.assertEqual(self.store.plan(1)["state"], "waiting")
+
+    def test_error_in_the_plan_step_keeps_the_task(self):
+        self.ask.results = []
+        self.send_form()
+        self.press_and_step("plan:1", claude_cli.ClaudeError("limit"))
+        self.assertIn("limit", self.texts()[-1])
+        self.assertEqual(self.store.draft(1)["state"], "draft")
 
 
 class CommandLineTests(Base):

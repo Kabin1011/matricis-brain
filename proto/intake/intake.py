@@ -6,7 +6,13 @@
   python proto/intake/intake.py show|approve|reject <number>
   python proto/intake/intake.py edit <number> "<note>"
   python proto/intake/intake.py bot [--repo <path>] [--ref origin/main] [--skip <path>] [--form-url <link>]
+         [--setup <command>] [--check <command>]
+  python proto/intake/intake.py plan <draft number> --repo <path> [...]
+  python proto/intake/intake.py build <plan number> --repo <path> [--setup <command>] [--check <command>]
   python proto/intake/intake.py form <file.html>
+
+The command "plan" does the research and writes the plan. It changes no code.
+The command "build" is your approval of the plan. It changes code in the folder "work" of the data folder only.
 
 The command "form" writes the web page with the two forms for the requester.
 The data goes to %USERPROFILE%\\.matricis\\intake.
@@ -28,6 +34,7 @@ import cards  # noqa: E402
 import forms  # noqa: E402
 import model  # noqa: E402
 import pipeline  # noqa: E402
+import rpi  # noqa: E402
 import telegram  # noqa: E402
 from claude_cli import ClaudeError  # noqa: E402
 from repo import RepoError  # noqa: E402
@@ -38,7 +45,7 @@ def parser() -> argparse.ArgumentParser:
     main = argparse.ArgumentParser(description="Turn chat messages into draft tasks.")
     main.add_argument("--data", type=Path, default=Path.home() / ".matricis" / "intake")
     commands = main.add_subparsers(dest="command", required=True)
-    for name in ("read", "bot", "edit"):
+    for name in ("read", "bot", "edit", "plan", "build"):
         command = commands.add_parser(name)
         command.add_argument("--repo", type=Path, help="Target repository. Without it, the code step does not run.")
         command.add_argument("--ref", default="origin/main")
@@ -50,8 +57,14 @@ def parser() -> argparse.ArgumentParser:
             command.add_argument("pictures", nargs="*", type=Path)
         if name == "bot":
             command.add_argument("--form-url", default="", help="Link to the page with the two forms.")
-        if name == "edit":
+        if name in ("bot", "build"):
+            command.add_argument("--setup", action="append", default=[], metavar="COMMAND",
+                                 help="Command that prepares the folder of a build, for example \"npm ci\".")
+            command.add_argument("--check", action="append", default=[], metavar="COMMAND",
+                                 help="Command that must pass after a build, for example \"npm test\".")
+        if name in ("edit", "plan", "build"):
             command.add_argument("number", type=int)
+        if name == "edit":
             command.add_argument("note")
     commands.add_parser("form").add_argument("file", type=Path)
     commands.add_parser("list").add_argument("--state", choices=model.STATES)
@@ -96,8 +109,9 @@ def main(argv: list[str] | None = None) -> int:
         return 0
     store = Store(args.data)
     try:
-        if args.command in ("read", "bot", "edit"):
-            config = pipeline.Config(args.repo, args.ref, args.model, tuple(args.skip))
+        if args.command in ("read", "bot", "edit", "plan", "build"):
+            config = pipeline.Config(args.repo, args.ref, args.model, tuple(args.skip),
+                                     tuple(getattr(args, "setup", ())), tuple(getattr(args, "check", ())))
         if args.command == "read":
             if args.text:
                 store.add_item(args.text.read_text(encoding="utf-8-sig"), None)
@@ -108,6 +122,18 @@ def main(argv: list[str] | None = None) -> int:
             api, owner = connect(args.data)
             print("The bot is running. Keep this window open. Press Ctrl+C to stop.", flush=True)
             telegram.Bot(api, store, config, owner, form_url=args.form_url).forever()
+        elif args.command == "plan":
+            number = rpi.make_plan(store, config, args.number)
+            if number is None:
+                raise SystemExit("This draft does not exist, is closed, or has an empty field.")
+            row = store.plan(number)
+            print(rpi.plan_markdown(row), f"PLAN NUMBER: {number}", *[f"STATS: {item}" for item in row["stats"]], sep="\n")
+        elif args.command == "build":
+            result = rpi.build(store, config, args.number)
+            if result is None:
+                raise SystemExit("This plan does not exist, is closed, or has a blocking question.")
+            print(json.dumps(result, ensure_ascii=False, indent=1))
+            return 0 if result["passed"] else 1
         elif args.command == "list":
             for row in store.drafts(args.state):
                 print(f"{row['number']:>4}  {row['state']:<9} {row['draft']['type']:<12} {row['draft']['title']}")
@@ -117,7 +143,11 @@ def main(argv: list[str] | None = None) -> int:
             if args.command == "show":
                 print(model.task_markdown(store.draft(args.number)))
             elif args.command == "approve":
-                print(pipeline.approve(store, args.number) or "This draft is closed already, or a field is empty.")
+                path = pipeline.approve(store, args.number)
+                if path is None:
+                    empty = ", ".join(store.draft(args.number)["draft"].get("missing", []))
+                    raise SystemExit(f"These fields are empty: {empty}." if empty else "This draft is closed already.")
+                print(path)
             elif args.command == "reject":
                 print("Rejected." if store.decide(args.number, "rejected") else "This draft is closed already.")
             elif args.command == "edit":

@@ -13,7 +13,18 @@ TYPE = {"bug": "Lỗi", "change": "Thay đổi", "investigate": "Cần điều t
 HELP = ("Gửi hoặc chia sẻ tin nhắn, ảnh chụp chat vào đây. Tôi đọc sau khi bạn ngừng gửi một lúc, "
         "hoặc ngay khi bạn gõ /xong.\n/mau: hai mẫu để sếp điền (báo lỗi, đề xuất thay đổi).\n"
         "/cho: các task đang chờ duyệt.\n"
-        "Muốn sửa một task: trả lời (reply) vào thẻ của nó.")
+        "Muốn sửa một task hoặc một plan: trả lời (reply) vào thẻ của nó.\n"
+        "Tôi chỉ sửa code sau khi bạn bấm duyệt plan.")
+STEP = {
+    "research": "{id}: đang nghiên cứu code. Chưa sửa gì.",
+    "plan": "{id}: đang viết spec và plan. Chưa sửa gì.",
+    "build": "{id}: đang làm theo plan trên branch riêng.",
+    "check": "{id}: đang chạy các lệnh kiểm tra.",
+}
+FAILED_STEP = "{id}: chưa xong vì lỗi: {error}\nBấm lại nút trên thẻ để thử lại."
+STOPPED = "{id}: lần làm trước bị ngắt giữa chừng. Bấm lại nút trên thẻ nếu muốn làm lại."
+ANSWER_FIRST = "Plan này còn câu hỏi chặn việc. Trả lời (reply) vào thẻ trước."
+PUSHED = "{id}: đã đẩy branch {branch} lên GitHub. Chưa mở pull request, chưa merge."
 READING = "Đang đọc {n} tin. Thường mất vài phút."
 FAILED = "Chưa đọc được: {error}\nTin vẫn còn trong hộp. Gõ /xong để thử lại."
 NOTHING = "Không có task nào trong các tin này."
@@ -43,11 +54,7 @@ def _list(title: str, items: list[str], count: int, size: int) -> list[str]:
 
 def card(row: dict) -> str:
     """Return the HTML of one card. It uses the longest texts that fit in one message."""
-    for scale in (1, 0.7, 0.5, 0.3):
-        text = _card(row, scale)
-        if len(text) <= LIMIT:
-            break
-    return text
+    return _fit(lambda scale: _card(row, scale))
 
 
 def _card(row: dict, scale: float) -> str:
@@ -60,7 +67,7 @@ def _card(row: dict, scale: float) -> str:
     if "form" in draft:
         # The form text shows the reason, the wanted result and the exact words already.
         ask = [item["text"] for item in draft["questions"][len(draft["missing"]):]]
-        sections = [("Còn thiếu, chưa duyệt được", draft["missing"], 13, 80)]
+        sections = [("Còn thiếu, chưa duyệt được", draft["missing"], 13, 80), ("Bạn ghi thêm", draft.get("notes", []), 4, 300)]
         size = 1800
     else:
         sections, size = [("Vì sao", [draft["why"]], 1, 250)], 600
@@ -82,8 +89,85 @@ def buttons(row: dict) -> dict:
     if row["state"] != "draft":
         return {"inline_keyboard": []}
     number = row["number"]
-    decide = [{"text": "Duyệt", "callback_data": f"approve:{number}"}, {"text": "Bỏ", "callback_data": f"reject:{number}"}]
-    return {"inline_keyboard": [
-        decide[1:] if row["draft"].get("missing") else decide,
-        [{"text": "Câu hỏi cho sếp", "callback_data": f"ask:{row['batch']}"}],
-    ]}
+    keys = [[_button("Bỏ", "reject", number)], [_button("Câu hỏi cho sếp", "ask", row["batch"])]]
+    if not row["draft"].get("missing"):
+        keys[0].insert(0, _button("Chỉ lưu task", "approve", number))
+        keys.insert(0, [_button("Làm theo RPI: nghiên cứu và lập plan", "plan", number)])
+    return {"inline_keyboard": keys}
+
+
+def _button(text: str, action: str, number: int) -> dict:
+    return {"text": text, "callback_data": f"{action}:{number}"}
+
+
+CAUSE = {"proven_by_code": "Code chứng minh", "possible": "Chưa chứng minh", "ruled_out": "Đã loại"}
+PLAN_STATE = {"running": "ĐANG LÀM", "built": "ĐÃ LÀM XONG, CHỜ BẠN XEM", "pushed": "ĐÃ ĐẨY BRANCH",
+              "rejected": "ĐÃ BỎ", "replaced": "ĐÃ THAY BẰNG PLAN MỚI"}
+
+
+def _fit(make) -> str:
+    """Return the longest version of a text that fits in one message."""
+    for scale in (1, 0.7, 0.5, 0.3, 0.15):
+        text = make(scale)
+        if len(text) <= LIMIT:
+            break
+    return text
+
+
+def plan_card(row: dict) -> str:
+    plan, research = row["plan"], row["research"]
+    causes = [f"{CAUSE[item['state']]}: {item['cause']}" for item in research["causes"] if item["state"] != "ruled_out"]
+    ask = [("(chặn việc) " if item["blocking"] else "") + item["text"] for item in plan["questions"]]
+    state = f"[{PLAN_STATE[row['state']]}] " if row["state"] in PLAN_STATE else ""
+
+    def make(scale: float) -> str:
+        lines = [f"<b>{state}{row['id']} · Plan · cỡ {plan['size']}</b>", f"<b>{escape(_cut(plan['title'], 120))}</b>",
+                 f"Branch mới: {escape(row['branch'])}", f"Từ: {escape(row['base'])} ({row['commit'][:8]})", "",
+                 escape(_cut(plan["approach"], int(500 * scale)))]
+        for title, items, count, size in [
+            ("Cần bạn trả lời", ask, 5, 300), ("Nguyên nhân", causes, 3, 220),
+            ("Kết quả phải đạt", [f"{item['id']}: {item['text']}" for item in plan["requirements"]], 8, 200),
+            ("Các bước", [step["title"] for step in plan["steps"]], 10, 140),
+            ("Test", [f"{item['requirement']}: {item['check']}" for item in plan["tests"]], 6, 140),
+            ("Không đụng tới", plan["not_in_scope"], 4, 120), ("Rủi ro", plan["risks"], 3, 160),
+            ("Cảnh báo", row["warnings"], 4, 140),
+        ]:
+            lines += _list(title, items, count, int(size * scale))
+        return "\n".join(lines)
+    return _fit(make)
+
+
+def plan_buttons(row: dict) -> dict:
+    number, keys = row["number"], []
+    if row["state"] == "waiting":
+        if not any(item["blocking"] for item in row["plan"]["questions"]):
+            keys.append([_button("Duyệt plan, bắt đầu làm", "build", number)])
+        keys.append([_button("Bỏ", "drop", number)])
+    elif row["state"] == "built" and row.get("result"):
+        keys = [[_button("Đẩy branch lên GitHub", "push", number)], [_button("Bỏ", "drop", number)]]
+    return {"inline_keyboard": keys}
+
+
+def result_card(row: dict) -> str:
+    """Return the report of a build. The facts come from git and from the checks, not from the model."""
+    result = row["result"]
+    checks = [("Đạt: " if item["passed"] else "KHÔNG ĐẠT: ") + item["command"]
+              + ("" if item["passed"] else "\n" + item["output"][-400:]) for item in result["checks"]]
+    steps = [f"Bước {item['number']}: {'làm một phần' if item['state'] == 'partly' else 'chưa làm'}. {item['note']}"
+             for item in result["report"]["steps"] if item["state"] != "done"]
+    head = "đã làm xong" if result["passed"] else "làm rồi nhưng CHƯA ĐẠT"
+
+    def make(scale: float) -> str:
+        lines = [f"<b>{row['id']} · {head}</b>", f"Branch: {escape(row['branch'])} ({result['commit'][:8] or 'không có commit'})",
+                 "", escape(_cut(result["report"]["summary"], int(600 * scale)))]
+        for title, items, count, size in [
+            ("Kiểm tra", checks or ["Chưa có lệnh kiểm tra nào được cấu hình, nên chưa có bằng chứng là code chạy đúng."], 6, 500),
+            ("Bước chưa xong", steps, 6, 250), ("Khác với plan", result["report"]["differences"], 5, 250),
+            ("File ngoài plan", result["outside_plan"], 8, 150),
+            ("Có trong plan nhưng chưa sửa", result["not_touched"], 8, 150), ("File bị xoá", result["deleted"], 8, 150),
+            ("File đã đổi", [f"{state} {path}" for state, path in result["files"]], 12, 150),
+            ("Chưa được kiểm tra", result["report"]["not_checked"], 4, 200),
+        ]:
+            lines += _list(title, items, count, int(size * scale))
+        return "\n".join(lines)
+    return _fit(make)

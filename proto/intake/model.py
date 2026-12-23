@@ -113,13 +113,6 @@ def merge_ground(drafts: list[dict], result: dict, line_count) -> list[dict]:
     return merged
 
 
-def keep_form(draft: dict, form_draft: dict) -> dict:
-    """Put the words of the form back in a draft. The code step can only add to a form."""
-    words = ("title", "type", "what", "why", "done_when", "evidence", "form", "missing")
-    return {**draft, **{key: form_draft[key] for key in words},
-            "questions": form_draft["questions"] + draft["questions"]}
-
-
 def quotes(draft: dict, messages: list[dict]) -> list[str]:
     """Return the source messages of a draft, in chat order."""
     return [message["text"] or f"[{message['picture']}]"
