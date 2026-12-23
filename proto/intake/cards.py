@@ -434,7 +434,7 @@ def _notion(row: dict, scale: float) -> list[str]:
         page = f"<a href=\"{escape(call['url'])}\">{page}</a>" if call["url"] else page if call["page"] else ""
         done = f"[{CALL_STATE[call['state']]}] " if CALL_STATE[call["state"]] else ""
         lines += ["", f"<b>{call['number'] + 1}. {done}{escape(what)}</b>", *([page] if page else [])]
-        lines += [f"Hiện tại: {escape(_cut(call['now'], int(200 * scale)))}"] if call["now"] else []
+        lines += [f"{'Hiện tại' if call['state'] == 'open' else 'Trước đó'}: {escape(_cut(call['now'], int(200 * scale)))}"] if call["now"] else []
         lines += [escape(_cut(line, int(notion.SHOWN * scale))) for line in details[:int(notion.MOST_LINES * scale) + 1]]
         lines += [f"Lỗi: {escape(_cut(call['result'], 200))}"] if call.get("result") else []
     if row["state"] == "waiting" and (scale < 1 or notion.long(row["calls"])):

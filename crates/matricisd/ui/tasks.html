@@ -900,7 +900,7 @@ function changesOf(body) {
   return [
     body.question ? cards("Needs an answer", [card("stop", "stops", body.question)]) : null,
     many(body.calls).map((call, index) => el("section", { class: "change" }, el("h4", null, index + 1 + ". " + (CALLS[call.tool.split("notion-").pop()] || call.tool) + (CALL_STATES[call.state] ? ". " + CALL_STATES[call.state] : "")),
-      call.page || call.url ? el("p", null, web(call.url, call.page || "Open the page")) : null, call.now ? el("p", { class: "muted" }, "Now: " + call.now) : null,
+      call.page || call.url ? el("p", null, web(call.url, call.page || "Open the page")) : null, call.now ? el("p", { class: "muted" }, (call.state === "open" ? "Now: " : "Before: ") + call.now) : null,
       call.result ? el("p", { class: "bad" }, call.result) : null, input(call.input))),
   ];
 }
