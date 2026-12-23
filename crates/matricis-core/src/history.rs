@@ -9,8 +9,9 @@ use crate::router::{find_units, unit_for_file, MAX_FILE_BYTES};
 use serde::Serialize;
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::io::{BufRead, BufReader, Read, Write};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
+use std::sync::Arc;
 
 /// Maximum number of components on the first level. Above it, deep units join their parent folder.
 const MAX_UNITS: usize = 28;
@@ -20,6 +21,8 @@ const MAX_OPEN: usize = 30;
 const MAX_BOXES: usize = 60;
 /// Maximum number of files in the fact cache.
 const MAX_CACHED: usize = 60_000;
+/// The number of views that stay in memory.
+const MAX_VIEWS: usize = 100;
 /// Name of the box for the files that have no place in the diagram.
 const REST: &str = "*";
 
@@ -108,6 +111,9 @@ type Tree = BTreeMap<String, Blob>;
 #[derive(Default)]
 pub struct History {
     facts: HashMap<String, Facts>,
+    /// Complete views, by folder, commit and scope. A commit does not change, so a view stays
+    /// correct. The start of the git processes is the slow part of a view on Windows.
+    views: HashMap<(PathBuf, String, String), Arc<View>>,
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -499,10 +505,34 @@ fn lower_level<'a>(files: &[&'a str], scope: &str) -> HashMap<&'a str, &'a str> 
 
 impl History {
     /// Return the components at a commit. `scope` is empty or a folder that the page opened.
-    pub fn view(&mut self, repo: &Path, sha: &str, scope: &str) -> Result<Option<View>, String> {
+    pub fn view(
+        &mut self,
+        repo: &Path,
+        sha: &str,
+        scope: &str,
+    ) -> Result<Option<Arc<View>>, String> {
+        // A short id does not match a key here. Git must resolve it.
+        let key = (repo.to_owned(), sha.to_owned(), scope.to_owned());
+        if let Some(view) = self.views.get(&key) {
+            return Ok(Some(Arc::clone(view)));
+        }
+        let Some(view) = self.read_view(repo, sha, scope)?.map(Arc::new) else {
+            return Ok(None);
+        };
+        if self.views.len() >= MAX_VIEWS {
+            self.views.clear();
+        }
+        let key = (key.0, view.commit.sha.clone(), key.2);
+        self.views.insert(key, Arc::clone(&view));
+        Ok(Some(view))
+    }
+
+    fn read_view(&mut self, repo: &Path, sha: &str, scope: &str) -> Result<Option<View>, String> {
         let Some(mut commit) = commit(repo, sha)? else {
             return Ok(None);
         };
+        // A branch name can move to another commit, so only the commit list has the names.
+        commit.refs.clear();
         let after = tree(repo, &commit.sha)?;
         let before = match commit.parents.first() {
             Some(parent) => tree(repo, parent)?,

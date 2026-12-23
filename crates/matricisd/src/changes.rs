@@ -146,7 +146,7 @@ pub fn view(
         return Ok(None);
     };
     let edits = edits(conn, repo_id).map_err(|e| e.to_string())?;
-    let mut value = json!(view);
+    let mut value = json!(*view);
     value["commit"] = commit_value(&view.commit, &edits);
     for (item, component) in value["components"]
         .as_array_mut()
