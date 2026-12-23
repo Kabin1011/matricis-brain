@@ -11,159 +11,144 @@
 <style>
 /*THEME*/
 /*HEADERCSS*/
-/* The list is on the desk (canvas). The selected task is a sheet of paper on the desk (panel).
-   Brass shows only the selection, the current step, a link and the focus. */
-* { box-sizing: border-box; }
-body { margin: 0; background: var(--bg); color: var(--text); font: 15px/1.6 "Segoe UI Variable Text", "Segoe UI", system-ui, sans-serif; scrollbar-color: var(--control) transparent; }
-main { padding: 0 24px; }
-h1, h2, h3, h4 { margin: 0; font-weight: 600; }
-h1, h2, h4 { font-size: 15px; }
-h3 { font-size: 24px; line-height: 1.35; letter-spacing: -0.01em; text-wrap: balance; }
-h4 { margin: 24px 0 4px; }
-p { margin: 0; }
-a { color: var(--accent); text-underline-offset: 3px; }
-:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; border-radius: 4px; }
-[hidden] { display: none !important; }
-.muted { color: var(--muted); font-size: 13px; }
-.good { color: var(--good); }
-.warn { color: var(--warn); }
-.bad { color: var(--bad); }
+/* The sidebar has the list. The selected task is on the content surface.
+   Brass means "your turn": the next action, and the stage that waits for the owner. */
+#message { padding: 8px 12px; border-radius: 10px; background: color-mix(in srgb, var(--bad) 14%, transparent); }
+#message:not([hidden]) { margin: 0 12px 12px; }
 
-.hint { overflow: hidden; text-overflow: ellipsis; }
-#updated { flex: none; min-width: 13ch; text-align: right; font-variant-numeric: tabular-nums; }
-#message { margin: 12px 0; padding: 8px 12px; border: 1px solid var(--bad); border-radius: 6px; color: var(--bad); }
-
-.states { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); min-height: 41px; border-bottom: 1px solid var(--line); font-size: 13px; }
-.state { min-width: 0; padding: 9px 20px; overflow-wrap: anywhere; }
-.state:first-child { padding-left: 0; }
-.state + .state { border-left: 1px solid var(--line); }
-.state h2 { display: inline; margin-right: 8px; font-size: 13px; font-weight: 400; color: var(--muted); }
-.state p:not(.muted), .state.ok p { display: inline; margin-right: 8px; }
-/* The shape changes with the state, not only the color. */
-.icon { flex: none; width: 16px; height: 16px; fill: none; stroke: currentColor; stroke-width: 1.5; stroke-linecap: round; stroke-linejoin: round; }
-.state .icon { margin-right: 8px; vertical-align: -3px; }
-.state.attention .icon { color: var(--warn); }
-.state.problem .icon { color: var(--bad); }
-.state.attention p:not(.muted) { color: var(--warn); font-weight: 600; }
-.state.problem p:not(.muted) { color: var(--bad); font-weight: 600; }
-
-.column + .column { margin-top: 24px; }
-.column h2 { display: flex; justify-content: space-between; padding: 0 12px 6px; border-bottom: 1px solid var(--line); }
-.column h2 span { color: var(--muted); font-weight: 400; font-variant-numeric: tabular-nums; }
-.column.empty h2 { color: var(--muted); font-weight: 400; }
-.task { display: grid; grid-template-columns: 52px minmax(0, 1fr); gap: 0 8px; width: 100%; padding: 10px 12px; border: 0; border-bottom: 1px solid var(--line); background: none; color: var(--text); font: inherit; line-height: 1.5; text-align: left; cursor: pointer; overflow-wrap: anywhere; }
-.task:hover { background: var(--panel); }
+#board { flex: 1; min-height: 0; padding: 0 12px 12px; }
+#add-result { padding: 0 20px; }
+#add-result p { padding-bottom: 12px; }
+.column + .column { margin-top: 16px; }
+.column h2 { display: flex; justify-content: space-between; padding: 4px 8px; color: var(--muted); font-size: 12px; line-height: 16px; }
+.column h2 span { font-weight: 400; font-variant-numeric: tabular-nums; }
+.task { display: grid; grid-template-columns: 16px minmax(0, 1fr); gap: 0 10px; width: 100%; padding: 8px; border: 0; border-radius: 8px; background: none; color: var(--text); font: inherit; text-align: left; cursor: pointer; overflow-wrap: anywhere; }
+.task:hover { background: var(--fill); }
 .task:focus-visible { outline-offset: -2px; }
-.task[aria-pressed="true"] { border-color: transparent; border-radius: 6px; background: var(--raised); box-shadow: inset 0 0 0 1px var(--accent); }
-.task strong { font-weight: 400; }
-.task[aria-pressed="true"] strong, .waiting .task strong { font-weight: 600; }
-.task .id { padding-top: 1px; color: var(--muted); font-size: 13px; font-variant-numeric: tabular-nums; }
-.task .icon { display: block; margin-top: 4px; color: var(--muted); }
-.task strong { display: block; }
-.task[aria-pressed="true"] :is(.id, .icon) { color: var(--accent); }
-.repo { color: var(--text); font-weight: 600; }
-.closed .task strong { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.closed .task { grid-template-columns: 52px minmax(0, 1fr) 16px; padding-block: 7px; }
-.closed .task .icon { margin-top: 3px; }
+.task[aria-pressed="true"] { background: var(--raised); }
+.task .icon { margin-top: 2px; color: var(--muted); }
+.task strong { display: -webkit-box; overflow: hidden; -webkit-box-orient: vertical; -webkit-line-clamp: 2; font-weight: 400; }
+:is(.waiting, .ready) .task strong { font-weight: 600; }
+:is(.waiting, .ready) .task .icon { color: var(--accent); }
+.task .muted { display: block; margin-top: 2px; }
+.task .foot { display: flex; align-items: center; justify-content: space-between; gap: 12px; }
+.task .foot .muted { margin: 0; }
+.closed .task { padding-block: 6px; }
+.closed .task strong { display: block; text-overflow: ellipsis; white-space: nowrap; }
 .closed .task .icon.good { color: var(--good); }
 /* The five stages of a task as five short bars. */
-.mini { display: grid; grid-template-columns: repeat(5, 1fr); gap: 3px; margin: 6px 0 2px; }
-.mini i { height: 4px; border-radius: 1px; background: var(--control); opacity: 0.45; }
-.mini .done { background: var(--muted); opacity: 1; }
-.mini .now { background: var(--accent); opacity: 1; }
-.mini .failed { background: var(--bad); opacity: 1; }
-.more { margin: 8px 12px 0; padding: 0; border: 0; background: none; color: var(--accent); font: inherit; font-size: 13px; text-decoration: underline; text-underline-offset: 3px; cursor: pointer; }
+.mini { flex: none; display: flex; gap: 3px; }
+.mini i { width: 12px; height: 4px; border-radius: 2px; background: var(--raised); }
+.mini .done { background: var(--muted); }
+.mini .now { background: var(--accent); }
+.mini .works { background: var(--text); }
+.mini .failed { background: var(--bad); }
+.more { padding: 4px 8px; border: 0; background: none; color: var(--accent); font: inherit; cursor: pointer; }
+.inbox { margin: 0 0 16px; padding: 12px; border-radius: 10px; background: var(--fill); }
+.inbox .row, .inbox .muted { margin-top: 8px; }
 
-#detail { container-type: inline-size; padding: 24px 32px 40px; border: 1px solid var(--line); border-radius: 8px; background: var(--panel); overflow-wrap: anywhere; }
-h3 .id { margin-right: 4px; color: var(--muted); font-weight: 400; }
-h3 + p { margin-top: 4px; }
-.facts { display: flex; flex-wrap: wrap; gap: 4px 20px; margin-top: 10px; }
-.facts span { display: inline-flex; align-items: center; gap: 6px; min-width: 0; }
-.steps { display: grid; grid-template-columns: repeat(5, minmax(min-content, 1fr)); gap: 6px; overflow-wrap: normal; margin: 24px 0 0; padding: 0; list-style: none; color: var(--muted); font-size: 13px; }
-.steps li { padding-top: 6px; border-top: 4px solid var(--line); }
-.steps .icon { width: 14px; height: 14px; margin-right: 4px; vertical-align: -2px; }
-.steps .done { border-color: var(--muted); color: var(--text); }
-.steps .now { border-color: var(--accent); color: var(--accent); font-weight: 600; }
-.steps .failed { border-color: var(--bad); color: var(--bad); font-weight: 600; }
+/* The health of the system. A row is quiet until it has a problem. */
+.health { flex: none; padding: 8px 12px 12px; border-top: 1px solid var(--line); }
+.state { display: grid; grid-template-columns: 16px auto minmax(0, 1fr); gap: 0 10px; padding: 4px 8px; font-size: 12px; line-height: 16px; overflow-wrap: anywhere; }
+.state h2 { font-size: 12px; font-weight: 400; line-height: 16px; color: var(--muted); }
+.state .icon { color: var(--muted); }
+.state p { text-align: right; }
+.state p.muted { grid-column: 2 / -1; margin-top: 2px; text-align: left; }
+.state:is(.attention, .problem) { margin: 4px 0; padding-block: 8px; border-radius: 8px; background: var(--fill); }
+.state.attention :is(.icon, p:not(.muted)) { color: var(--warn); }
+.state.problem :is(.icon, p:not(.muted)) { color: var(--bad); }
+.state:is(.attention, .problem) p:not(.muted) { font-weight: 600; }
+#open-repos { width: 100%; margin-top: 8px; }
 
-/* Cards: one icon, one short text. The line of the border and the icon show the kind. */
-.cards { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 260px), 1fr)); gap: 8px; margin: 8px 0 0; }
-.card { display: grid; grid-template-columns: 16px minmax(0, 1fr); gap: 0 10px; align-content: start; padding: 10px 12px; border: 1px solid var(--line); border-radius: 6px; background: var(--raised); line-height: 1.5; }
-.card .icon { margin-top: 3px; }
-.card small { grid-column: 2; color: var(--muted); font-size: 13px; }
-.card.maybe { border: 1px dashed var(--control); background: none; }
-.card.out { border-color: var(--line); background: none; color: var(--muted); }
-.ask { margin-top: 20px; }
-.ask h4 { margin: 0; }
-.ask .card { border-color: var(--control); }
-.ask .card .icon { color: var(--muted); }
-.ask .card.stops { border-color: var(--warn); }
-.ask .card.stops .icon { color: var(--warn); }
-.ask .card.stops { grid-column: 1 / -1; padding: 14px; font-size: 17px; }
-.ask .card.stops .icon { width: 20px; height: 20px; margin: 2px 0 0 -2px; }
-.check { display: block; padding: 0; }
-
-/* Actions of the owner. The filled button is the next step of the task. */
-.actions { margin-top: 20px; }
+#detail { container-type: inline-size; overflow-wrap: anywhere; }
+.toolbar { position: sticky; top: 0; z-index: 2; display: flex; flex-wrap: wrap; align-items: center; gap: 8px 16px; min-height: 52px; padding: 10px 32px; background: color-mix(in srgb, var(--bg) 76%, transparent); box-shadow: 0 1px var(--line); }
+.toolbar .where { display: flex; align-items: baseline; gap: 8px; }
+.toolbar .status { flex: 1 1 200px; }
+.toolbar .row { justify-content: flex-end; margin-left: auto; }
 .row { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
-.button { padding: 6px 14px; border: 1px solid var(--control); border-radius: 6px; background: var(--raised); color: var(--text); font: inherit; font-size: 14px; cursor: pointer; }
-.button:hover:enabled { border-color: var(--text); }
-.button.next { border-color: var(--accent); background: var(--accent); color: var(--bg); font-weight: 600; }
-.button:disabled { opacity: 0.5; cursor: default; }
-.actions .reject { margin-left: auto; }
-.actions .result, .note + .row { margin-top: 10px; }
-textarea { display: block; width: 100%; padding: 8px 12px; border: 1px solid var(--control); border-radius: 6px; background: var(--bg); color: var(--text); font: inherit; resize: vertical; }
-textarea::placeholder { color: var(--muted); opacity: 1; }
-.note { display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: end; gap: 8px; margin-top: 10px; }
+.sheet { max-width: 1080px; padding: 28px 32px 48px; }
+.sheet h3 { max-width: 60ch; font: 600 26px/32px "Segoe UI Variable Display", "Segoe UI", system-ui, sans-serif; letter-spacing: -0.01em; text-wrap: balance; }
+.sheet h3 + p { margin-top: 8px; font-size: 17px; line-height: 24px; color: var(--muted); }
+.sheet h4 { margin: 28px 0 8px; }
+.facts { display: flex; flex-wrap: wrap; gap: 4px 20px; margin-top: 12px; }
+.facts span { display: inline-flex; align-items: center; gap: 6px; min-width: 0; }
+
+/* The way of a task: five stops on one line. The text below a stop tells who has the task now. */
+.steps { display: grid; grid-template-columns: repeat(5, minmax(min-content, 1fr)); margin: 32px 0 0; padding: 0; list-style: none; color: var(--muted); overflow-wrap: normal; }
+.steps li { position: relative; padding: 28px 12px 0 0; }
+.steps li::before { content: ""; position: absolute; top: 0; left: 0; width: 20px; height: 20px; border: 2px solid var(--control); border-radius: 50%; }
+.steps li:not(:last-child)::after { content: ""; position: absolute; top: 9px; left: 26px; right: 6px; height: 2px; border-radius: 1px; background: var(--raised); }
+.steps .icon { position: absolute; top: 3px; left: 3px; width: 14px; height: 14px; stroke-width: 2; color: var(--bg); }
+.steps small { display: block; font-size: 12px; line-height: 16px; font-weight: 400; }
+.steps .done::before { border: 0; background: var(--muted); }
+.steps li.done:not(:last-child)::after { background: var(--muted); }
+.steps :is(.now, .works, .failed) { color: var(--text); font-weight: 600; }
+.steps .now::before { border: 6px solid var(--accent); }
+.steps .now small { color: var(--accent); }
+.steps .works::before { border-color: var(--text); }
+.steps .failed::before { border: 0; background: var(--bad); }
+.steps .failed small { color: var(--bad); }
+
+/* A group of rows: one icon and one short text in each row. */
+.cards { margin: 8px 0 0; border-radius: 10px; background: var(--fill); }
+.card { position: relative; display: grid; grid-template-columns: 16px minmax(0, 1fr); gap: 0 12px; padding: 10px 14px; }
+.card + .card::before { content: ""; position: absolute; top: 0; right: 0; left: 42px; height: 1px; background: var(--line); }
+.card .icon { margin-top: 2px; color: var(--muted); }
+.card small { grid-column: 2; color: var(--muted); font-size: 12px; line-height: 16px; }
+.card.out { color: var(--muted); }
+.card.warning .icon { color: var(--warn); }
+.card.stops { padding-block: 14px; font-size: 17px; line-height: 24px; }
+.card.stops .icon { margin-top: 4px; color: var(--accent); }
+.check { display: block; padding: 0; }
+.check > summary, .check > div { display: flex; align-items: center; gap: 12px; padding: 10px 14px; }
+.check > summary { list-style: none; }
+.check > summary::after { content: "Show output"; margin-left: auto; color: var(--accent); white-space: nowrap; }
+.check[open] > summary::after { content: "Hide output"; }
+.check .icon { margin: 0; }
+.check .icon.good { color: var(--good); }
+.check .icon.bad { color: var(--bad); }
+.check code { min-width: 0; }
+.check code + span { white-space: nowrap; }
+.check pre { margin: 0 14px 14px; }
+
+.note { display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: end; gap: 8px; margin-top: 28px; }
+.note label { grid-column: 1 / -1; font-weight: 600; }
 .again { display: flex; align-items: baseline; gap: 12px; }
-.again .button { flex: none; padding: 2px 10px; font-size: 13px; }
-dialog { width: min(640px, calc(100vw - 32px)); padding: 24px; border: 1px solid var(--control); border-radius: 8px; background: var(--panel); color: var(--text); }
-dialog::backdrop { background: color-mix(in srgb, var(--bg) 75%, transparent); }
-dialog textarea { margin: 12px 0; }
-dialog .row { justify-content: flex-end; margin-top: 12px; }
-dialog .repos { justify-content: flex-start; }
-.repos label { display: inline-flex; align-items: center; gap: 6px; cursor: pointer; }
+.again .button { flex: none; }
+
+/* A sheet: it belongs to the window and blocks it. */
+dialog { width: min(600px, calc(100vw - 32px)); margin-top: 10vh; padding: 24px; border: 0; border-radius: 16px; background: var(--panel); box-shadow: var(--shadow); color: var(--text); }
+dialog::backdrop { background: rgb(0 0 0 / 0.4); }
+dialog h2 { margin-bottom: 4px; font-size: 17px; line-height: 24px; }
+dialog textarea { margin: 16px 0; }
+dialog .row { justify-content: flex-end; margin-top: 16px; }
+dialog .repos { justify-content: flex-start; gap: 8px 16px; }
+.repos label { display: inline-flex; align-items: center; gap: 6px; min-height: 32px; cursor: pointer; }
 .repos input { margin: 0; accent-color: var(--accent); }
-.inbox { margin: 0 0 20px 12px; padding: 12px; border: 1px solid var(--warn); border-radius: 6px; }
-.inbox .row { margin-top: 8px; }
-#add, #open-repos { width: calc(100% - 12px); margin: 0 0 8px 12px; }
-#open-repos { margin-bottom: 20px; }
+#repo-rows { margin-top: 12px; max-height: 60vh; overflow: auto; }
 .repo-row { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 4px 12px; align-items: center; padding: 12px 0; border-top: 1px solid var(--line); }
-.repo-row small { color: var(--muted); font-size: 13px; overflow-wrap: anywhere; }
+.repo-row:first-child { border-top: 0; }
+.repo-row small { color: var(--muted); font-size: 12px; line-height: 16px; overflow-wrap: anywhere; }
 .repo-row > :not(.button) { grid-column: 1; }
 .repo-row > .button { grid-column: 2; grid-row: 1 / span 2; }
 .repo-row.hidden strong { color: var(--muted); font-weight: 400; }
-.repo-row .allow { grid-column: 1 / -1; padding: 10px 12px; border: 1px solid var(--line); border-radius: 6px; background: var(--raised); }
-.repo-row .allow pre { margin: 6px 0 10px; white-space: pre-wrap; }
-#repo-rows .repo-row:first-child { border-top: 0; }
-#repo-rows { margin-top: 12px; max-height: 60vh; overflow: auto; }
-.check > summary, .check > div { display: flex; align-items: center; gap: 10px; padding: 10px 12px; }
-.check > summary { list-style: none; }
-.check > summary::after { content: "Show output"; margin-left: auto; color: var(--accent); font-size: 13px; text-decoration: underline; text-underline-offset: 3px; white-space: nowrap; }
-.check[open] { grid-column: 1 / -1; }
-.check[open] > summary::after { content: "Hide output"; }
-.check .icon { margin: 0; }
-.check code { min-width: 0; }
-.check code + span { white-space: nowrap; }
-.check pre { margin: 0 12px 12px; }
-.card.fail { border-color: var(--bad); }
-.card.warning .icon { color: var(--warn); }
+.repo-row .allow { grid-column: 1 / -1; padding: 12px 14px; border-radius: 10px; background: var(--fill); }
+.repo-row .allow pre { margin: 8px 0 12px; }
 
 /* Plan map: results, steps and files, with a line for each relation. */
-.map { margin: 28px 0 0; }
+.map { margin: 32px 0 0; }
 .map figcaption { display: flex; flex-wrap: wrap; align-items: baseline; justify-content: space-between; gap: 0 20px; margin-bottom: 8px; }
 .map h4 { margin: 0; }
-.lanes { position: relative; display: grid; gap: 20px; padding: 16px; border: 1px solid var(--line); border-radius: 6px; background: var(--bg); }
+.lanes { position: relative; display: grid; gap: 20px; padding: 16px; border-radius: 10px; background: var(--fill); }
 .lanes > svg { display: none; }
-.lane { position: relative; display: flex; flex-direction: column; gap: 10px; min-width: 0; }
-.stack { display: flex; flex: 1; flex-direction: column; justify-content: space-around; gap: 10px; }
-.node { display: grid; grid-template-columns: auto minmax(0, 1fr); gap: 0 8px; width: 100%; padding: 8px 10px; border: 1px solid var(--control); border-radius: 6px; background: var(--panel); color: var(--text); font: inherit; font-size: 13px; line-height: 1.45; text-align: left; cursor: pointer; }
-.node:hover { border-color: var(--text); }
-.node[aria-pressed="true"] { border-color: var(--accent); box-shadow: 0 0 0 1px var(--accent); background: var(--raised); }
+.lane { position: relative; display: flex; flex-direction: column; gap: 8px; min-width: 0; }
+.stack { display: flex; flex: 1; flex-direction: column; justify-content: space-around; gap: 8px; }
+.node { display: grid; grid-template-columns: auto minmax(0, 1fr); gap: 0 8px; width: 100%; padding: 8px 10px; border: 1px solid var(--line); border-radius: 8px; background: var(--panel); color: var(--text); font: inherit; line-height: 18px; text-align: left; cursor: pointer; }
+.node:hover { border-color: var(--control); }
+.node[aria-pressed="true"] { border-color: var(--text); box-shadow: 0 0 0 1px var(--text); }
 .node .key { color: var(--muted); font-weight: 600; font-variant-numeric: tabular-nums; }
-.node[aria-pressed="true"] .key { color: var(--accent); }
 .node .name { display: -webkit-box; overflow: hidden; -webkit-box-orient: vertical; -webkit-line-clamp: 3; }
-.node small { grid-column: 2; display: flex; align-items: center; gap: 5px; min-width: 0; color: var(--muted); font-size: 12px; }
+.node small { grid-column: 2; display: flex; align-items: center; gap: 5px; min-width: 0; margin-top: 2px; color: var(--muted); font-size: 12px; line-height: 16px; }
 .node small .icon { width: 13px; height: 13px; }
 .node small.good { color: var(--good); }
 .node small.warn { color: var(--warn); }
@@ -171,101 +156,90 @@ dialog .repos { justify-content: flex-start; }
 /* A long path loses its start, because the end shows the difference. */
 .node .path { display: block; overflow: hidden; direction: rtl; text-align: left; text-overflow: ellipsis; white-space: nowrap; }
 .node .key .icon { margin-top: 1px; }
-.node.A { border-color: var(--created); background: color-mix(in srgb, var(--created) 14%, var(--bg)); }
-.node.M { border-color: var(--changed); background: color-mix(in srgb, var(--changed) 14%, var(--bg)); }
-.node.D { border: 1px dashed var(--deleted); background: color-mix(in srgb, var(--deleted) 14%, var(--bg)); }
-.node.none { border-style: dashed; background: none; }
+.node.A { background: color-mix(in srgb, var(--created) 20%, var(--bg)); }
+.node.M { background: color-mix(in srgb, var(--changed) 20%, var(--bg)); }
+.node.D { border: 1px dashed var(--deleted); background: color-mix(in srgb, var(--deleted) 20%, var(--bg)); }
+.node.none { border-style: dashed; border-color: var(--control); background: none; }
 .tracing .node:not(.near) { opacity: 0.35; }
 .lanes > svg path { fill: none; stroke: var(--control); stroke-width: 1.5; }
 .tracing .lanes > svg path { opacity: 0.25; }
-.tracing .lanes > svg path.near { opacity: 1; stroke: var(--accent); stroke-width: 2; }
-.readout { margin-top: 10px; }
+.tracing .lanes > svg path.near { opacity: 1; stroke: var(--text); stroke-width: 2; }
+.readout { margin-top: 12px; }
 .readout > * { max-width: 80ch; }
 /* The text of the selected box stays in view, also when the map is higher than the window. */
-.tracing .readout { position: sticky; bottom: 0; z-index: 1; max-height: 40vh; padding: 10px 14px 12px; overflow-y: auto; border: 1px solid var(--accent); border-radius: 6px; background: var(--raised); }
+.tracing .readout { position: sticky; bottom: 12px; z-index: 1; max-height: 40vh; padding: 12px 16px; overflow-y: auto; border-radius: 12px; background: var(--glass); box-shadow: var(--shadow); backdrop-filter: blur(28px) saturate(1.6); }
 .readout b { display: block; font-weight: 600; }
 
-.bars { display: grid; grid-template-columns: max-content minmax(60px, 1fr) max-content max-content; gap: 6px 12px; align-items: center; margin-top: 8px; font-size: 13px; font-variant-numeric: tabular-nums; }
-.bars i { height: 10px; border-radius: 0 4px 4px 0; background: var(--muted); }
+.bars { display: grid; grid-template-columns: max-content minmax(60px, 1fr) max-content max-content; gap: 8px 12px; align-items: center; font-variant-numeric: tabular-nums; }
+.bars i { height: 8px; border-radius: 0 4px 4px 0; background: var(--muted); }
 .bars span:nth-child(4n + 3), .bars span:nth-child(4n) { text-align: right; }
-.form { display: grid; grid-template-columns: minmax(90px, max-content) minmax(0, 1fr); gap: 0; margin: 4px 0 0; font-size: 14px; }
-.form dt, .form dd { margin: 0; padding: 6px 0; border-bottom: 1px solid var(--line); }
-.form dt { max-width: 150px; padding-right: 16px; color: var(--muted); }
+.bars + p { margin-top: 8px; }
+.form { display: grid; grid-template-columns: minmax(90px, max-content) minmax(0, 1fr); margin: 0; border-radius: 10px; background: var(--fill); }
+.form dt, .form dd { margin: 0; padding: 8px 14px 8px 0; border-bottom: 1px solid var(--line); }
+.form dt { max-width: 170px; margin-left: 14px; color: var(--muted); }
+.form :is(dt, dd):last-of-type { border-bottom: 0; }
 .marked { margin: 0; padding: 0 !important; list-style: none; }
 .marked li { display: grid; grid-template-columns: 16px minmax(0, 1fr); gap: 0 10px; }
-.marked .icon { margin-top: 4px; color: var(--muted); }
-.asText { margin-top: 28px; padding-top: 14px; border-top: 1px solid var(--line); }
-.asText > summary, .facts-found > summary { color: var(--accent); }
-.facts-found { margin-top: 24px; }
+.marked .icon { margin-top: 2px; color: var(--muted); }
+.asText, .facts-found { margin-top: 28px; }
 .asText > div { max-width: 80ch; }
-.columns { display: grid; gap: 24px 40px; margin-top: 28px; }
+.columns { display: grid; gap: 0 48px; margin-top: 4px; }
 .columns > div { min-width: 0; }
-.columns > div > h4:first-child { margin-top: 0; }
-#detail :is(ul, ol):not(.steps) { margin: 0; padding-left: 20px; }
-#detail li::marker { color: var(--muted); }
-.columns li + li, .asText li + li { margin-top: 4px; }
+.sheet :is(ul, ol):not(.steps) { margin: 0; padding-left: 20px; }
+.sheet li::marker { color: var(--muted); }
+.columns li + li, .asText li + li { margin-top: 6px; }
 .text { white-space: pre-wrap; }
-.files, code, pre { font: 13px/1.6 "Cascadia Code", Consolas, ui-monospace, monospace; }
 .files { color: var(--muted); }
-.verdict { display: flex; align-items: center; gap: 8px; margin-top: 28px; font-size: 17px; font-weight: 600; }
-.verdict + p { margin-bottom: 8px; }
+.verdict { display: flex; align-items: center; gap: 8px; margin-top: 32px; font-size: 17px; line-height: 24px; font-weight: 600; }
 p.files { margin-top: 12px; }
-pre { max-height: 320px; margin: 6px 0; padding: 12px; overflow: auto; border-radius: 6px; background: var(--bg); white-space: pre-wrap; }
+pre { max-height: 320px; margin: 6px 0; padding: 12px; overflow: auto; border-radius: 8px; background: var(--fill); white-space: pre-wrap; }
 summary { cursor: pointer; }
+.asText > summary, .facts-found > summary { color: var(--accent); }
+.empty { place-self: center; padding: 48px 24px; text-align: center; }
+.empty h2 { margin-bottom: 4px; font-size: 17px; line-height: 24px; }
+.empty p { color: var(--muted); }
 @container (min-width: 500px) {
   .lanes { grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 0 32px; }
   .lanes > svg { position: absolute; inset: 0; display: block; width: 100%; height: 100%; pointer-events: none; }
 }
-@container (max-width: 499px) { .steps .icon { display: none; } }
 @container (min-width: 720px) {
   .columns { grid-template-columns: repeat(2, minmax(0, 1fr)); }
   .lanes { column-gap: 56px; }
 }
 @media (min-width: 900px) {
-  body { display: flex; flex-direction: column; height: 100vh; }
-  main { display: flex; flex: 1; flex-direction: column; min-height: 0; }
-  .work { display: grid; flex: 1; grid-template-columns: 340px minmax(0, 1fr); gap: 24px; min-height: 0; }
   #board, #detail { overflow-y: auto; }
   /* A redraw replaces the rows. Without this line, the browser then moves the list. */
   #board { overflow-anchor: none; }
-  /* The bottom padding of the pane is not a part of the area of a sticky box. */
-  .tracing .readout { bottom: -40px; }
-  #board { margin-left: -12px; padding: 20px 8px 24px 0; }
-  #detail { margin: 16px 0; }
+  .health { max-height: 45%; overflow-y: auto; }
 }
 @media (max-width: 899px) {
-  main { padding: 0 16px 24px; }
-  .hint { display: none; }
-  .column h2 { padding-inline: 0; }
-  .task { padding-inline: 8px; }
-  #board { padding: 20px 0 24px; }
-  #add, #open-repos { width: 100%; }
-  #add, #open-repos, .inbox { margin-left: 0; }
-  #detail { padding: 20px 16px 28px; }
+  .toolbar { padding-inline: 16px; }
+  .sheet { padding: 20px 16px 32px; }
 }
-@media (max-width: 760px) {
-  .states { grid-template-columns: minmax(0, 1fr); }
-  .state { padding-inline: 0; }
-  .state + .state { border-top: 1px solid var(--line); border-left: 0; }
+@media (prefers-reduced-motion: no-preference) {
+  .task, .node, .button { transition: background-color 120ms, border-color 120ms, opacity 120ms; }
+  /* The only motion without an action of the reader: the bot works at this stop. */
+  .steps .works::before { animation: works 1.6s ease-in-out infinite alternate; }
+  @keyframes works { to { border-color: var(--control); } }
 }
-@media (prefers-reduced-motion: no-preference) { .task, .node { transition: background-color 120ms, border-color 120ms, opacity 120ms; } }
 </style>
 </head>
 <body>
+<div class="sidebar glass">
 <header class="app-header">
 <!--TABS-->
-<div class="side">
-<span class="hint muted"></span>
-<span id="updated" class="muted"></span>
-</div>
+<div class="side"><button id="add" class="button" type="button" hidden>New request</button></div>
 </header>
-<main>
-<div id="message" role="alert" hidden></div>
-<div id="states" class="states" role="status"></div>
-<div class="work">
-<div id="board"><button id="add" class="button" type="button" hidden>New request</button><button id="open-repos" class="button" type="button" hidden>Repositories</button><div id="inbox" hidden></div><div id="columns"></div></div>
-<section id="detail" aria-label="Selected task" tabindex="0" hidden></section>
+<div id="add-result"></div>
+<div id="message" class="bad" role="alert" hidden></div>
+<div id="board"><div id="inbox" hidden></div><div id="columns"></div></div>
+<div class="health">
+<div id="states" role="status"></div>
+<button id="open-repos" class="button" type="button" hidden>Repositories</button>
 </div>
+</div>
+<main id="detail" aria-label="Selected task" tabindex="0" hidden></main>
+<div id="empty" class="empty" hidden><h2>No tasks yet</h2><p></p></div>
 <dialog id="request" aria-labelledby="request-title">
 <form method="dialog">
 <h2 id="request-title">New request</h2>
@@ -283,7 +257,6 @@ summary { cursor: pointer; }
 <div class="row"><button class="button" value="">Close</button></div>
 </form>
 </dialog>
-</main>
 <script>
 (() => { "use strict";
 /*AUTH*/
@@ -358,13 +331,13 @@ function botState(bot) {
   if (bot.error) return ["problem", "Has a problem", bot.error + " The bot tries again. The buttons in this window work."];
   if (bot.work) return ["ok", (DOING[bot.work.step] || "Works") + (bot.work.id ? " for " + bot.work.id : ""), "For " + ago(bot.work.since) + ". New orders wait until this step ends."];
   if (!bot.telegram) return ["attention", "Works without Telegram", "To connect it, use the menu of the Matricis icon beside the clock."];
-  return ["ok", "Waits for you", ""];
+  return ["ok", "Ready", ""];
 }
 function recordingState(state) {
   const { missing, last_event: event, last_session: session } = state.recording;
   if (missing) return ["problem", "Events are missing", "A Claude Code session ran " + ago(session) + " ago, but the last event is " + (event ? "from " + when(event) : "not there") + ". File conflicts are not reliable now."];
   const lost = state.hook_errors_24h;
-  const text = event ? "Last event " + ago(event) + " ago" : "No event yet";
+  const text = event ? "Last one " + ago(event) + " ago" : "No event yet";
   if (lost) return ["attention", text, "In the last 24 hours, " + (lost === 1 ? "1 event was lost." : lost + " events were lost.")];
   return [event ? "ok" : "none", text, ""];
 }
@@ -377,7 +350,7 @@ function conflictState(state) {
   }
   const count = state.sessions === 1 ? "1 live session" : state.sessions + " live sessions";
   if (rows.length) return ["problem", rows.length === 1 ? "1 conflict" : rows.length + " conflicts", rows.slice(0, 3).join("; ")];
-  return state.recording.missing ? ["attention", "Not known", "The events are missing."] : ["ok", "None", count];
+  return state.recording.missing ? ["attention", "Not known", "The events are missing."] : ["ok", state.sessions ? "None in " + count : "No live sessions", ""];
 }
 function drawStates(bot, state) {
   const cards = [["Telegram bot", botState(bot), "bot"], ["Session events", recordingState(state), "pulse"], ["File conflicts", conflictState(state), "overlap"]];
@@ -389,15 +362,15 @@ function drawStates(bot, state) {
 function drawBoard(data) {
   if (!data.available) { board.replaceChildren(el("p", { class: "muted" }, "The intake bot has no data on this computer yet.")); return; }
   const focused = board.contains(document.activeElement) ? document.activeElement.dataset.task : null;
-  board.replaceChildren(...COLUMNS.map(([key, title]) => {
-    const tasks = data.tasks.filter(task => task.column === key);
+  const filled = COLUMNS.map(([key, title]) => [key, title, data.tasks.filter(task => task.column === key)]).filter(([, , tasks]) => tasks.length);
+  board.replaceChildren(...filled.map(([key, title, tasks]) => {
     const shown = key === "closed" && !showAll ? tasks.slice(0, CLOSED_LIMIT) : tasks;
-    return el("section", { class: "column " + (tasks.length ? key : "empty") },
+    return el("section", { class: "column " + key },
       el("h2", null, title, el("span", null, String(tasks.length))),
       shown.map(task => el("button", { class: "task", type: "button", "data-task": task.number, "aria-pressed": String(task.number === selected), onclick: () => choose(task.number) },
-        el("span", { class: "id" }, task.id, key === "closed" ? null : icon(TYPE_ICONS[task.type] || "box")),
-        el("span", null, el("strong", { title: (task.repo ? task.repo + ": " : "") + task.title }, task.title), key === "closed" ? null : [stages(task, "mini"), el("span", { class: "muted" }, task.repo ? [el("span", { class: "repo" }, task.repo), ". "] : null, task.note)]),
-        key === "closed" ? closedMark(task) : null)),
+        key === "closed" ? closedMark(task) : icon(TYPE_ICONS[task.type] || "box"),
+        el("span", null, el("strong", { title: task.title }, task.title), key === "closed" ? null : [el("span", { class: "muted" }, task.note),
+          el("span", { class: "muted foot" }, el("span", null, task.id + (task.repo ? " " + task.repo : "")), stages(task, "mini"))]))),
       shown.length < tasks.length ? el("button", { class: "more", type: "button", onclick: () => { showAll = true; drawBoard(data); } }, "Show all " + tasks.length) : null);
   }));
   // The new buttons replace the old ones, so give the focus back.
@@ -410,6 +383,11 @@ function choose(number) {
   board.querySelectorAll(".task").forEach(item => item.setAttribute("aria-pressed", String(Number(item.dataset.task) === number)));
   poll();
 }
+board.addEventListener("keydown", event => {
+  const step = { ArrowDown: 1, ArrowUp: -1 }[event.key], rows = [...board.querySelectorAll(".task")], at = rows.indexOf(document.activeElement);
+  const next = step && at >= 0 && rows[at + step];
+  if (next) { event.preventDefault(); next.focus(); next.click(); }
+});
 // Orders of the owner. The app gives them to the bot. The bot puts the result in the list `replies`.
 const RESULTS = {
   closed: "The bot did nothing, because this task or plan changed before.", missing: "A field is empty. Write \"name of the field: text\" in the box.",
@@ -460,7 +438,7 @@ function readReplies(data) {
 }
 function orderText(order) {
   if (!order) return null;
-  return el("p", { class: "result " + (order.waits ? "muted" : "warn"), role: "status" }, order.waits && botBusy && order.at !== Infinity ? "The bot does this after its current step." : order.text);
+  return el("p", { class: order.waits ? "muted" : "warn", role: "status" }, order.waits && botBusy && order.at !== Infinity ? "The bot does this after its current step." : order.text);
 }
 // The same choices as the buttons under the cards in Telegram.
 function choices(task) {
@@ -476,13 +454,14 @@ function choices(task) {
   return {
     number: task.number, next: empty ? null : ["plan", "Research and plan"], reject: ["reject", "Reject"],
     repo: true, more: [draft.same ? ["join", "Join to T-" + String(draft.same.number).padStart(4, "0")] : null, empty ? null : ["approve", "Save as a task file only"]].filter(Boolean),
-    note: ["correct", empty ? draft.missing[0] + ": ..." : "Say what to change in this task", "Send"],
+    note: ["correct", empty ? "Fill in an empty field" : "Say what to change in this task", "Send", empty ? draft.missing[0] + ": ..." : ""],
   };
 }
+// Return the text and the buttons of the toolbar, and the text box of the task.
 function actions(task) {
   const list = choices(task), order = orders.get(orderKey(task));
-  if (!app) return list ? el("p", { class: "actions muted" }, "To approve, answer or push, open the Matricis app or use Telegram.") : null;
-  if (!list) return order && !order.waits ? orderText(order) : null;
+  if (!app) return { status: list ? el("p", { class: "muted" }, "To approve, answer or push, open the Matricis app or use Telegram.") : null };
+  if (!list) return { status: order && !order.waits ? orderText(order) : null };
   const waits = !botRuns || Boolean(order && order.waits);
   const button = ([action, text], style, note) => {
     const item = el("button", { class: "button " + style, type: "button", onclick: () => {
@@ -496,14 +475,14 @@ function actions(task) {
   let note = null;
   if (list.note) {
     const key = list.note[0] + list.number;
-    if (!composer || composer.key !== key) composer = { key, box: el("textarea", { rows: "2", maxlength: "20000" }) };
-    composer.box.placeholder = list.note[1];
-    composer.box.setAttribute("aria-label", list.note[1]);
-    note = el("div", { class: "note" }, composer.box, button([list.note[0], list.note[2]], list.next ? "" : "next", composer.box));
+    if (!composer || composer.key !== key) composer = { key, box: el("textarea", { id: "note", rows: "2", maxlength: "20000" }) };
+    composer.box.placeholder = list.note[3] || "";
+    note = el("div", { class: "note" }, el("label", { for: "note" }, list.note[1]), composer.box, button([list.note[0], list.note[2]], list.next ? "" : "next", composer.box));
   }
-  const row = el("div", { class: "row" }, list.next ? button(list.next, "next") : null, many(list.more).map(item => button(item, "")), list.repo ? moveChoice(task, waits) : null, button(list.reject, "reject"));
-  // When a question stops the task, the answer is the next step.
-  return el("div", { class: "actions" }, list.next ? [row, note] : [note, row], orderText(order), botRuns ? null : el("p", { class: "result warn" }, "The bot does not run, so it cannot take an order now."));
+  return {
+    note, status: [orderText(order), botRuns ? null : el("p", { class: "warn" }, "The bot does not run, so it cannot take an order now.")],
+    buttons: [button(list.reject, ""), list.repo ? moveChoice(task, waits) : null, many(list.more).map(item => button(item, "")), list.next ? button(list.next, "next") : null],
+  };
 }
 function moveChoice(task, waits) {
   if (repos.length < 2) return null;
@@ -577,8 +556,7 @@ function drawAdd() {
   const order = orders.get("");
   addButton.disabled = !botRuns || Boolean(order && order.waits);
   addButton.textContent = order && order.waits ? "Reads the request" : "New request";
-  addButton.parentElement.querySelectorAll(":scope > .result").forEach(item => item.remove());
-  if (order && !order.waits) addButton.after(orderText(order));
+  document.getElementById("add-result").replaceChildren(...order && !order.waits ? [orderText(order)] : []);
 }
 // The stage of a task: the number of complete stages, and if the current stage failed or stopped.
 function stage(task) {
@@ -591,10 +569,11 @@ function stage(task) {
 function stages(task, style) {
   const { now, failed, stopped } = stage(task);
   const kinds = ["Intake", "Research", "Plan", "Implement", "Push"].map((name, index) =>
-    [name, index < now ? "done" : index > now || stopped ? "" : failed ? "failed" : "now"]);
+    [name, index < now ? "done" : index > now || stopped ? "" : failed ? "failed" : task.column === "working" ? "works" : "now"]);
   if (style === "mini") return el("span", { class: "mini", "aria-hidden": "true" }, kinds.map(([, kind]) => el("i", { class: kind })));
-  return el("ol", { class: "steps" }, kinds.map(([name, kind]) => el("li", kind === "now" || kind === "failed" ? { class: kind, "aria-current": "step" } : { class: kind },
-    kind === "done" ? icon("check") : kind === "failed" ? icon("cross") : null, name + (kind === "failed" ? " did not pass" : ""))));
+  const words = { now: "Your turn", works: "The bot works", failed: "Did not pass" };
+  return el("ol", { class: "steps" }, kinds.map(([name, kind]) => el("li", words[kind] ? { class: kind, "aria-current": "step" } : { class: kind },
+    kind === "done" ? icon("check") : kind === "failed" ? icon("cross") : null, name, words[kind] ? el("small", null, words[kind]) : null)));
 }
 function closedMark(task) {
   const pushed = task.plan_state === "pushed", rejected = /reject/i.test(task.note);
@@ -773,28 +752,28 @@ function needs(task) {
   const missing = many(task.draft && task.draft.missing);
   const questions = task.plan ? many(task.plan.plan && task.plan.plan.questions) : many(task.draft && task.draft.questions).slice(missing.length);
   if (task.column !== "waiting" || !(missing.length || questions.length)) return null;
-  const stops = questions.filter(item => item.blocking), others = questions.filter(item => !item.blocking);
-  return el("div", { class: "ask" }, el("h4", null, "Needs an answer"),
-    stops.length ? el("div", { class: "cards" }, stops.map(item => card("stop", "stops", item.text, "Stops the work"))) : null,
-    others.length || missing.length ? el("div", { class: "cards" }, others.map(item => card("question", "", item.text)), missing.map(label => card("box", "maybe", label, "Empty field"))) : null);
+  const row = item => item.blocking ? card("stop", "stops", item.text, "Stops the work") : card("question", "", item.text);
+  return cards("Needs an answer", [...questions].sort((a, b) => Boolean(b.blocking) - Boolean(a.blocking)).map(row).concat(missing.map(label => card("box", "", label, "Empty field"))));
 }
 function drawDetail(task) {
   const draft = task.draft || {}, body = task.plan, plan = (body && body.plan) || {};
   const open = new Set([...panel.querySelectorAll("details[open] > summary")].map(item => item.textContent));
   const active = document.activeElement, typing = composer && active === composer.box;
   const focused = panel.contains(active) ? [...panel.querySelectorAll("button, summary")].indexOf(active) : -1;
-  const facts = [...task.repo ? [["folder", el("span", { class: "repo" }, task.repo)]] : [], [TYPE_ICONS[task.type] || "box", TYPES[task.type] || "Unknown"], ["clock", "Changed " + when(task.changed)]];
+  const facts = [[TYPE_ICONS[task.type] || "box", TYPES[task.type] || "Unknown"], ["clock", "Changed " + when(task.changed)]];
   if (body) facts.push(["branch", (body.branch || "?") + " from " + (body.base || "?") + " at " + String(body.commit || "").slice(0, 8)], ["file", "Size " + (plan.size || "?")]);
   const warnings = many(body ? body.warnings : draft.warnings);
   const causes = many(body && body.research && body.research.causes).map(cause => { const [mark, style, name] = CAUSES[cause.state] || ["question", "maybe", cause.state]; return card(mark, style, cause.cause, name); });
   if (!body) causes.push(...many(draft.suspects).map(text => card("question", "maybe", text, "Possible. Check it before a repair.")));
   const reason = [lines("Reason", draft.why), marked("Done when", "box", draft.done_when), section("Your notes", (body && body.task && body.task.notes) || draft.notes),
     section("The same request came again", repeated(task))];
-  panel.replaceChildren(...[
-    el("h3", null, el("span", { class: "id" }, task.id), " " + (plan.title || task.title)),
+  const { status, buttons, note } = actions(task);
+  panel.replaceChildren(el("div", { class: "toolbar glass" }, el("p", { class: "where" }, el("strong", null, task.id), task.repo ? el("span", { class: "muted" }, task.repo) : null),
+    el("div", { class: "status" }, status), el("div", { class: "row" }, buttons)), el("div", { class: "sheet" }, [
+    el("h3", null, plan.title || task.title),
     el("p", null, task.note),
     el("div", { class: "facts muted" }, facts.map(([mark, text]) => el("span", null, icon(mark), text))),
-    needs(task), actions(task), stages(task, "full"),
+    stages(task, "full"), needs(task), note,
     ...result(body && body.result),
     body ? planMap(body) : placeMap(task),
     cards("Warnings", warnings.map(text => card("alert", "warning", text))),
@@ -803,7 +782,7 @@ function drawDetail(task) {
       el("div", null, request(draft), body ? null : findings(draft), body ? costs(body) : null),
       el("div", null, body ? [marked("Risks", "alert", plan.risks), marked("Not in scope", "ban", plan.not_in_scope)] : null, reason)),
     body ? planText(task, body) : null,
-  ].flat().filter(Boolean));
+  ]));
   panel.querySelectorAll("details").forEach(item => { item.open = open.has(item.firstChild.textContent); });
   if (typing && panel.contains(active)) active.focus({ preventScroll: true });
   if (focused >= 0 && !changedByOwner) { const again = panel.querySelectorAll("button, summary")[focused]; if (again) again.focus({ preventScroll: true }); }
@@ -815,7 +794,9 @@ function drawDetail(task) {
     if (!matchMedia("(min-width: 900px)").matches) panel.scrollIntoView();
   }
 }
-let turn = 0, shownTask = null;
+let turn = 0, shownTask = null, fresh = "";
+const empty = document.getElementById("empty");
+empty.lastChild.textContent = app ? "Select New request, then paste a chat text or a filled form." : "Send a request in the Matricis app or in Telegram.";
 function redraw() { drawAdd(); drawRepoList(); if (shownTask) drawDetail(shownTask); }
 async function poll() {
   const mine = ++turn;
@@ -841,10 +822,11 @@ async function poll() {
     drawAdd();
     drawInbox(data.bot.inbox);
     message.hidden = true;
-    document.getElementById("updated").textContent = "Updated " + new Date().toLocaleTimeString();
+    empty.hidden = data.tasks.length > 0;
+    fresh = new Date().toLocaleTimeString();
   } catch (error) {
     if (mine !== turn) return;
-    message.textContent = error.message; message.hidden = false;
+    message.textContent = error.message + (fresh ? " The page shows the data of " + fresh + "." : ""); message.hidden = false;
   }
 }
 poll().finally(() => document.dispatchEvent(new Event("matricis-drawn"))); setInterval(poll, 5000);

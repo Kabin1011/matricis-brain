@@ -1,13 +1,51 @@
-/* The daemon puts this text in each dashboard page. The header must be the same on each page:
-   same height, same place, same tabs. A page only fills the part with the class "side". */
-.app-header { display: flex; align-items: center; gap: 24px; height: 53px; padding: 0 24px; border-bottom: 1px solid var(--line); font-size: 14px; line-height: 20px; white-space: nowrap; view-transition-name: app-header; }
-.app-header h1 { margin: 0; font-size: 15px; font-weight: 600; line-height: 20px; }
-.app-header nav { display: flex; align-self: stretch; gap: 20px; }
-.app-header nav a { display: flex; align-items: center; margin-bottom: -1px; padding-top: 2px; border-bottom: 2px solid transparent; color: var(--muted); text-decoration: none; }
-.app-header nav a:hover { color: var(--text); }
-.app-header nav a[aria-current] { border-color: var(--accent); color: var(--text); }
-.app-header .side { display: flex; align-items: center; justify-content: flex-end; gap: 20px; flex: 1; min-width: 0; }
-@media (max-width: 899px) { .app-header { gap: 16px; padding: 0 16px; } }
+/* The daemon puts this text in each dashboard page: the type, the controls and the sidebar that the
+   pages share. The sidebar has the same place, width and tabs on each page, so nothing moves when
+   the reader changes the tab. A page fills the part with the class "side" and the list below it.
+   Four text sizes: 12 caption, 14 text, 17 important text, 26 title. */
+*, ::before, ::after { box-sizing: border-box; scrollbar-width: thin; }
+[hidden] { display: none !important; }
+body { --side: clamp(280px, 24vw, 336px); margin: 0; background: var(--bg); color: var(--text); font: 14px/20px "Segoe UI Variable Text", "Segoe UI", system-ui, sans-serif; scrollbar-color: var(--control) transparent; }
+h1, h2, h3, h4, p { margin: 0; }
+h1, h2, h3, h4 { font-size: 14px; font-weight: 600; }
+a { color: var(--accent); text-underline-offset: 3px; }
+:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; border-radius: 8px; }
+.muted { color: var(--muted); font-size: 12px; line-height: 16px; }
+.good { color: var(--good); }
+.warn { color: var(--warn); }
+.bad { color: var(--bad); }
+.icon { flex: none; width: 16px; height: 16px; fill: none; stroke: currentColor; stroke-width: 1.5; stroke-linecap: round; stroke-linejoin: round; }
+code, pre, .files { font: 12px/18px "Cascadia Mono", Consolas, ui-monospace, monospace; }
+
+/* Glass is only for navigation and controls that content can pass below. Content stays solid. */
+.glass { background: var(--glass); box-shadow: var(--shadow); backdrop-filter: blur(28px) saturate(1.6); }
+
+.button, select, textarea, input[type="search"] { min-height: 32px; border: 1px solid transparent; border-radius: 8px; color: var(--text); font: inherit; }
+.button, select { padding: 5px 12px; background: var(--raised); cursor: pointer; }
+.button:hover:enabled, select:hover:enabled { background: color-mix(in srgb, var(--text) 18%, transparent); }
+.button.next { background: var(--accent); color: var(--on-accent); font-weight: 600; }
+.button.next:hover:enabled { background: color-mix(in srgb, var(--accent) 88%, var(--text)); }
+.button:disabled, select:disabled { opacity: 0.45; cursor: default; }
+option { background: var(--panel); color: var(--text); }
+textarea, input[type="search"] { display: block; width: 100%; padding: 5px 10px; border-color: var(--control); background: var(--bg); }
+textarea { padding-block: 8px; resize: vertical; }
+::placeholder { color: var(--muted); opacity: 1; }
+
+.sidebar { display: flex; flex-direction: column; min-width: 0; min-height: 0; overflow: hidden; border-radius: 14px; }
+.app-header { flex: none; padding: 14px 12px 12px; view-transition-name: app-header; }
+.brand { display: flex; align-items: center; justify-content: space-between; padding: 0 0 12px 8px; }
+.brand h1 { display: flex; align-items: center; gap: 10px; font-size: 17px; line-height: 24px; }
+.brand h1 svg { width: 28px; height: 28px; }
+.brand .button { display: grid; place-items: center; width: 32px; padding: 0; background: none; }
+.app-header nav a { display: flex; align-items: center; gap: 10px; height: 32px; padding: 0 8px; border-radius: 8px; color: var(--text); text-decoration: none; }
+.app-header nav a:hover { background: var(--fill); }
+.app-header nav a[aria-current] { background: var(--raised); font-weight: 600; }
+.app-header .side > * { width: 100%; margin-top: 12px; }
+
+@media (min-width: 900px) {
+  body { display: grid; grid-template-columns: var(--side) minmax(0, 1fr); grid-template-rows: minmax(0, 1fr); height: 100vh; overflow: hidden; }
+  .sidebar { grid-area: 1 / 1; z-index: 1; margin: 8px; }
+}
+@media (max-width: 899px) { .sidebar { border-radius: 0; } }
 
 /* A change of the tab. The header does not move. The old page stays until the new page has its
    content (see header.js), so no empty page shows between them. */
