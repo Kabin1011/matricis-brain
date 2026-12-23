@@ -514,6 +514,9 @@ static DIAGNOSTICS_HTML: &str = include_str!("../ui/diagnostics.html");
 /// Token code that the two pages share.
 static UI_AUTH: &str = include_str!("../ui/auth.js");
 const UI_AUTH_SLOT: &str = "/*AUTH*/";
+/// Color tokens that the pages share.
+static UI_THEME: &str = include_str!("../ui/theme.css");
+const UI_THEME_SLOT: &str = "/*THEME*/";
 const UI_TOKEN_SLOT: &str = r#"<meta name="matricis-token" content="">"#;
 
 /// Return true if the request is a top-level page load that the user started: an address typed
@@ -530,7 +533,9 @@ fn user_page_load(headers: &HeaderMap) -> bool {
 /// cannot be framed, and another site cannot read the response. A local program can read the
 /// token file of the user in any case.
 fn ui_page(html: &str, headers: &HeaderMap, token: &str) -> String {
-    let page = html.replacen(UI_AUTH_SLOT, UI_AUTH, 1);
+    let page = html
+        .replacen(UI_THEME_SLOT, UI_THEME, 1)
+        .replacen(UI_AUTH_SLOT, UI_AUTH, 1);
     if user_page_load(headers) {
         page.replacen(
             UI_TOKEN_SLOT,
@@ -1197,7 +1202,8 @@ fn live_sessions(conn: &Connection, now: chrono::DateTime<Utc>) -> rusqlite::Res
 #[cfg(test)]
 mod tests {
     use super::{
-        ui_page, HeaderMap, DIAGNOSTICS_HTML, TASKS_HTML, UI_AUTH, UI_AUTH_SLOT, UI_TOKEN_SLOT,
+        ui_page, HeaderMap, DIAGNOSTICS_HTML, TASKS_HTML, UI_AUTH, UI_AUTH_SLOT, UI_THEME,
+        UI_THEME_SLOT, UI_TOKEN_SLOT,
     };
 
     /// The dashboard must open from a bookmark or a new tab. Thus the page keeps the token in
@@ -1210,6 +1216,17 @@ mod tests {
         for html in [TASKS_HTML, DIAGNOSTICS_HTML] {
             assert_eq!(html.matches(UI_AUTH_SLOT).count(), 1);
             assert!(ui_page(html, &HeaderMap::new(), "").contains(UI_AUTH));
+        }
+    }
+
+    /// A page must take its base colors from the shared file. The diagnostics page is not in the
+    /// list, because a page with the component changes replaces it.
+    #[test]
+    fn dashboard_pages_share_the_theme() {
+        for html in [TASKS_HTML] {
+            assert_eq!(html.matches(UI_THEME_SLOT).count(), 1);
+            assert!(!html.contains("--bg:"));
+            assert!(ui_page(html, &HeaderMap::new(), "").contains(UI_THEME));
         }
     }
 

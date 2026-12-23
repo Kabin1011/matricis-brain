@@ -1,0 +1,19 @@
+/* The daemon puts this text in each dashboard page. Each color of the app is here and only here.
+   Theme: Warm Espresso and Brass. Colors are flat. Do not use a gradient or a glow. */
+:root {
+  color-scheme: dark;
+  /* Base colors that the owner selected. */
+  --bg: #141210;      /* canvas, Deep Espresso */
+  --panel: #1e1b18;   /* card and surface, Dark Walnut */
+  --line: #302b26;    /* hairline border, Warm Umber */
+  --text: #efece6;    /* primary text, Soft Cream */
+  --muted: #968e84;   /* secondary text, Warm Taupe */
+  --accent: #c89b54;  /* selection, focus and links, Muted Brushed Brass */
+  /* Colors that the base colors need in a working page. */
+  --raised: #282420;  /* a control on a panel */
+  --control: #6e655b; /* border of a control, 3:1 on the canvas */
+  /* State colors. Always show a word or a shape with the color. */
+  --good: #93ad6c;    /* correct, passed; a created component */
+  --warn: #e07f3e;    /* attention; a changed component */
+  --bad: #db6b5e;     /* problem, failed; a deleted component */
+}
