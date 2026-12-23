@@ -26,6 +26,9 @@ The daemon `matricisd` is one process for each user (D-005). It listens on `127.
 | `POST /v0/index` | `{"repo_root":string}` | index results with `indexed` and `skipped` path rows; a single repo also has `repo_id` and `units` |
 | `GET /v0/status` | none | live sessions, claims, open overlaps |
 | `GET /ui` | none | local dashboard HTML; token from the URL fragment, or put in the page for a direct user page load (D-013); the page keeps it in localStorage |
+| `GET /ui/tasks` | none | page with the tasks of the intake bot; same token rules as `/ui`; the page has no action |
+| `GET /v0/ui/tasks` | none | `available` and the newest 200 tasks: `number`, `id`, `title`, `type`, `column` (`waiting`, `working`, `ready`, `closed`), `note`, `changed` (Unix seconds), `cost_usd` |
+| `GET /v0/ui/tasks/{number}` | none | one task: the fields above, `draft`, `plan` (the newest plan and the last build result, or null) and `versions`; 404 if the task does not exist |
 | `GET /v0/ui/graph` | none | graph nodes and edges for live sessions and claims |
 | `GET /v0/ui/metrics` | none | hook latency, route p50/p95, event counts, totals, database size, repository index rows and router evaluation rows |
 | `POST /v0/shutdown` | none | `{"protocol_version":0,"stopping":true}`; starts graceful stop |
@@ -35,6 +38,11 @@ The dashboard routes require a local `Host` header. The value must be `127.0.0.1
 token. The JSON routes need the bearer token. The page reads the token from `#token=...`, stores it
 in session storage, removes it from the address bar, and sends it only in the authorization header.
 The dashboard has no external network dependency.
+
+The task routes read `intake.db` of the intake bot with read-only access. The folder is `.matricis\intake` in the
+user profile, or `intake_dir = 'folder'` in `config.toml`. If the bot holds the file for more than 0.5 s, the reply is
+503 with the code `INTAKE_NOT_READY`. The reply has task text, but no chat messages, quotes or pictures. The daemon
+does not keep or log this text.
 
 Each event row created by a hook stores `dur_us` in its metadata detail. The value is the server-side
 hook handling time in microseconds. It does not contain request text, file content, tool output or a

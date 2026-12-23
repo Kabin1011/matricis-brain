@@ -4,8 +4,9 @@ use crate::config::constant_time_eq;
 use crate::hooks::{self, Engine, HookError, ShellStep};
 use crate::paths;
 use crate::shellwrite::{self, SnapshotStore};
+use crate::tasks;
 use axum::body::Bytes;
-use axum::extract::{DefaultBodyLimit, Request, State};
+use axum::extract::{DefaultBodyLimit, Path as UrlPath, Request, State};
 use axum::http::{header, HeaderMap, HeaderValue, Method, StatusCode};
 use axum::middleware::{self, Next};
 use axum::response::{IntoResponse, Response};
@@ -84,6 +85,8 @@ struct Shared {
     git_timeout_ms: AtomicU64,
     /// Default for route injection when the hook request does not say it.
     route_inject: AtomicBool,
+    /// Data folder of the intake bot. The daemon only reads it.
+    intake_dir: Mutex<PathBuf>,
     port: AtomicU64,
     /// Hook handlers that run now, by id. Only short locks use it, never together with another lock.
     hooks_in_flight: Mutex<HashMap<u64, InFlight>>,
@@ -119,6 +122,7 @@ impl AppState {
             snapshots: Mutex::new(SnapshotStore::new()),
             git_timeout_ms: AtomicU64::new(shellwrite::GIT_TIMEOUT.as_millis() as u64),
             route_inject: AtomicBool::new(false),
+            intake_dir: Mutex::new(PathBuf::new()),
             port: AtomicU64::new(crate::config::DEFAULT_PORT as u64),
             hooks_in_flight: Mutex::new(HashMap::new()),
             next_hook_id: AtomicU64::new(1),
@@ -246,6 +250,11 @@ impl AppState {
         }
     }
 
+    /// Set the data folder of the intake bot.
+    pub fn set_intake_dir(&self, folder: PathBuf) {
+        *lock(&self.0.intake_dir) = folder;
+    }
+
     /// Set the listening port used by the browser route guard.
     pub fn set_port(&self, port: u16) {
         self.0.port.store(port as u64, Ordering::Relaxed);
@@ -361,6 +370,9 @@ pub fn app(state: AppState) -> Router {
         .route("/v0/status", get(status))
         .route("/v0/shutdown", post(shutdown))
         .route("/ui", get(ui))
+        .route("/ui/tasks", get(ui_tasks_page))
+        .route("/v0/ui/tasks", get(ui_tasks))
+        .route("/v0/ui/tasks/{number}", get(ui_task))
         .route("/v0/ui/graph", get(ui_graph))
         .route("/v0/ui/metrics", get(ui_metrics))
         .layer(DefaultBodyLimit::max(MAX_BODY_BYTES))
@@ -394,7 +406,8 @@ fn invalid(pointer: &str, message: &str) -> Response {
 /// Check request origin, host and bearer access.
 async fn guard(State(state): State<AppState>, request: Request, next: Next) -> Response {
     let path = request.uri().path();
-    let browser_route = path == "/ui" || path.starts_with("/v0/ui/");
+    let is_ui = path == "/ui" || path == "/ui/tasks";
+    let browser_route = is_ui || path.starts_with("/v0/ui/");
     if browser_route
         && !local_browser_headers(&request, state.0.port.load(Ordering::Relaxed) as u16)
     {
@@ -414,7 +427,6 @@ async fn guard(State(state): State<AppState>, request: Request, next: Next) -> R
         );
     }
     let is_health = request.method() == Method::GET && request.uri().path() == "/v0/health";
-    let is_ui = path == "/ui";
     if !is_health && !is_ui && !bearer_ok(&request, &state.0.token) {
         return error_response(
             StatusCode::UNAUTHORIZED,
@@ -479,6 +491,10 @@ async fn shutdown(State(state): State<AppState>) -> Json<Value> {
 }
 
 static UI_HTML: &str = include_str!("../ui/index.html");
+static TASKS_HTML: &str = include_str!("../ui/tasks.html");
+/// Token code that the two pages share.
+static UI_AUTH: &str = include_str!("../ui/auth.js");
+const UI_AUTH_SLOT: &str = "/*AUTH*/";
 const UI_TOKEN_SLOT: &str = r#"<meta name="matricis-token" content="">"#;
 
 /// Return true if the request is a top-level page load that the user started: an address typed
@@ -494,20 +510,64 @@ fn user_page_load(headers: &HeaderMap) -> bool {
 /// (D-013). The guard already accepts only a local Host header (no DNS rebinding), the page
 /// cannot be framed, and another site cannot read the response. A local program can read the
 /// token file of the user in any case.
-fn ui_page(headers: &HeaderMap, token: &str) -> String {
+fn ui_page(html: &str, headers: &HeaderMap, token: &str) -> String {
+    let page = html.replacen(UI_AUTH_SLOT, UI_AUTH, 1);
     if user_page_load(headers) {
-        UI_HTML.replacen(
+        page.replacen(
             UI_TOKEN_SLOT,
             &format!(r#"<meta name="matricis-token" content="{token}">"#),
             1,
         )
     } else {
-        UI_HTML.to_owned()
+        page
     }
 }
 
 async fn ui(State(state): State<AppState>, headers: HeaderMap) -> Response {
-    let mut response = Response::new(ui_page(&headers, &state.0.token).into());
+    ui_response(ui_page(UI_HTML, &headers, &state.0.token))
+}
+
+async fn ui_tasks_page(State(state): State<AppState>, headers: HeaderMap) -> Response {
+    ui_response(ui_page(TASKS_HTML, &headers, &state.0.token))
+}
+
+async fn ui_tasks(State(state): State<AppState>) -> Response {
+    read_tasks(state, |folder| tasks::list(folder).map(Some)).await
+}
+
+async fn ui_task(State(state): State<AppState>, UrlPath(number): UrlPath<i64>) -> Response {
+    read_tasks(state, move |folder| tasks::detail(folder, number)).await
+}
+
+/// Read the data of the intake bot. This needs no lock of the daemon, so it cannot delay a hook.
+async fn read_tasks(
+    state: AppState,
+    read: impl FnOnce(&Path) -> Result<Option<Value>, String> + Send + 'static,
+) -> Response {
+    let folder = lock(&state.0.intake_dir).clone();
+    let (status, code, message) = match tokio::task::spawn_blocking(move || read(&folder)).await {
+        Ok(Ok(Some(mut value))) => {
+            value["protocol_version"] = json!(PROTOCOL_VERSION);
+            // The body has private task text. The browser must not keep it on the disk.
+            return ([(header::CACHE_CONTROL, "no-store")], Json(value)).into_response();
+        }
+        Ok(Ok(None)) => (
+            StatusCode::NOT_FOUND,
+            "NOT_FOUND",
+            "This task does not exist.".to_owned(),
+        ),
+        Ok(Err(message)) => (StatusCode::SERVICE_UNAVAILABLE, "INTAKE_NOT_READY", message),
+        Err(_) => (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "INTERNAL",
+            "The task handler failed.".to_owned(),
+        ),
+    };
+    error_response(status, code, &message, None)
+}
+
+fn ui_response(page: String) -> Response {
+    let mut response = Response::new(page.into());
     response.headers_mut().insert(
         header::CONTENT_TYPE,
         HeaderValue::from_static("text/html; charset=utf-8"),
@@ -1079,15 +1139,19 @@ fn live_sessions(conn: &Connection, now: chrono::DateTime<Utc>) -> rusqlite::Res
 
 #[cfg(test)]
 mod tests {
-    use super::{ui_page, HeaderMap, UI_HTML, UI_TOKEN_SLOT};
+    use super::{ui_page, HeaderMap, TASKS_HTML, UI_AUTH, UI_AUTH_SLOT, UI_HTML, UI_TOKEN_SLOT};
 
     /// The dashboard must open from a bookmark or a new tab. Thus the page keeps the token in
     /// localStorage (D-012) and tells the user how to open it when the token is missing.
     #[test]
     fn dashboard_page_keeps_the_token_between_tabs() {
-        assert!(UI_HTML.contains("localStorage.setItem(TOKEN_KEY"));
-        assert!(!UI_HTML.contains("sessionStorage.setItem"));
-        assert!(UI_HTML.contains("run: matricis ui"));
+        assert!(UI_AUTH.contains("localStorage.setItem(TOKEN_KEY"));
+        assert!(!UI_AUTH.contains("sessionStorage.setItem"));
+        assert!(UI_AUTH.contains("run: matricis ui"));
+        for html in [UI_HTML, TASKS_HTML] {
+            assert_eq!(html.matches(UI_AUTH_SLOT).count(), 1);
+            assert!(ui_page(html, &HeaderMap::new(), "").contains(UI_AUTH));
+        }
     }
 
     fn headers(site: &str, dest: &str) -> HeaderMap {
@@ -1100,13 +1164,16 @@ mod tests {
     #[test]
     fn page_has_the_token_only_for_a_user_page_load() {
         let token = "ab".repeat(32);
-        assert_eq!(UI_HTML.matches(UI_TOKEN_SLOT).count(), 1);
-        for site in ["none", "same-origin"] {
-            assert!(ui_page(&headers(site, "document"), &token).contains(&token));
+        for html in [UI_HTML, TASKS_HTML] {
+            let page = |headers: &HeaderMap| ui_page(html, headers, &token);
+            assert_eq!(html.matches(UI_TOKEN_SLOT).count(), 1);
+            for site in ["none", "same-origin"] {
+                assert!(page(&headers(site, "document")).contains(&token));
+            }
+            assert!(!page(&headers("cross-site", "document")).contains(&token));
+            assert!(!page(&headers("same-site", "document")).contains(&token));
+            assert!(!page(&headers("none", "iframe")).contains(&token));
+            assert!(!page(&HeaderMap::new()).contains(&token));
         }
-        assert!(!ui_page(&headers("cross-site", "document"), &token).contains(&token));
-        assert!(!ui_page(&headers("same-site", "document"), &token).contains(&token));
-        assert!(!ui_page(&headers("none", "iframe"), &token).contains(&token));
-        assert!(!ui_page(&HeaderMap::new(), &token).contains(&token));
     }
 }

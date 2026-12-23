@@ -83,6 +83,18 @@ All runs used the same form, so they show that the repairs work. They are not in
 The second version of a plan gets no second review. The owner ran the build step on a sample repository on 23 December 2026. The check passed, and the commit
 has two planned files only. The build step has no live test on a large repository yet.
 
+## Task page in the dashboard
+
+On 23 December 2026 the owner asked to see the process in Matricis, and selected a page that only shows the tasks.
+`/ui/tasks` has four columns: waits for you, works now, ready to push, and pushed or closed. A selected task shows its
+step, the questions, the warnings, the plan, the result of the checks, the time and the cost.
+
+- The daemon reads `intake.db` with read-only access (`crates/matricisd/src/tasks.rs`). It needs no change in the bot.
+- The bot keeps no record of a research or plan step that runs now. Until the plan is ready, the task stays in
+  "waits for you" with the text "No plan yet".
+- A second build of the same plan replaces the first result. The cost then does not include the first build.
+- The page has no overlap warning. That needs the hook events to be reliable first.
+
 ## Live test of the chat steps
 
 The test used two real screenshots and a private repository with about 1,100 files. The model was Sonnet.

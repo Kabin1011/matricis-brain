@@ -5,6 +5,8 @@
 //! - `config.toml` holds the line `port = N`. The default port is 47700.
 //! - `config.toml` can hold the line `git_timeout_ms = N` (20 to 2000). The default is 150.
 //!   It is the time limit of one git call in the shell-write detection.
+//! - `config.toml` can hold the line `intake_dir = 'folder'`: the data folder of the intake bot.
+//!   The default is `.matricis\intake` in the user profile.
 //! - The token file holds 64 lower-case hex characters. The daemon creates it at first start.
 
 use std::fs;
@@ -112,6 +114,28 @@ pub fn read_route_inject(dir: &Path) -> bool {
         .ok()
         .and_then(|text| parse_route_inject(&text))
         .unwrap_or(false)
+}
+
+/// Read `intake_dir = 'folder'` from the text of `config.toml`. The quotation marks are optional.
+/// The value has no escape sequences, so a Windows path needs single backslashes.
+pub fn parse_intake_dir(text: &str) -> Option<PathBuf> {
+    text.lines()
+        .filter_map(|line| line.split('#').next()?.split_once('='))
+        .filter(|(key, _)| key.trim() == "intake_dir")
+        .map(|(_, value)| value.trim().trim_matches(['\'', '"']))
+        .find(|value| !value.is_empty())
+        .map(PathBuf::from)
+}
+
+/// Find the data folder of the intake bot. The bot uses the same default folder.
+pub fn read_intake_dir(dir: &Path) -> Option<PathBuf> {
+    fs::read_to_string(dir.join("config.toml"))
+        .ok()
+        .and_then(|text| parse_intake_dir(&text))
+        .or_else(|| {
+            let profile = std::env::var_os("USERPROFILE").or_else(|| std::env::var_os("HOME"))?;
+            Some(Path::new(&profile).join(".matricis").join("intake"))
+        })
 }
 
 /// Write bytes as lower-case hex text.

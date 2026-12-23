@@ -5,6 +5,7 @@
 //! - `paths`: git roots, linked worktrees and paths from tool input.
 //! - `hooks`: mapping of hook events to coordination events, and the event log.
 //! - `shellwrite`: detection of shell writes with a git snapshot.
+//! - `tasks`: read-only view of the tasks of the intake bot.
 //! - `api`: HTTP router, guard middleware and endpoints.
 
 pub mod api;
@@ -12,6 +13,7 @@ pub mod config;
 pub mod hooks;
 pub mod paths;
 pub mod shellwrite;
+pub mod tasks;
 
 use std::io;
 use std::net::{Ipv4Addr, SocketAddr};
@@ -45,6 +47,9 @@ pub fn init_state(home: &Path) -> Result<api::AppState, String> {
     let state = api::AppState::new(token, home.to_path_buf(), db_path, conn, read_conn);
     state.set_git_timeout(config::read_git_timeout(home));
     state.set_route_inject(config::read_route_inject(home));
+    if let Some(folder) = config::read_intake_dir(home) {
+        state.set_intake_dir(folder);
+    }
     Ok(state)
 }
 

@@ -1,0 +1,223 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="matricis-token" content="">
+<title>Matricis tasks</title>
+<style>
+:root { color-scheme: dark; --bg: #202020; --panel: #282828; --raised: #333; --text: #d8dee9; --muted: #9aa3b2; --line: #444; --accent: #7aa2f7; --good: #9ece6a; --warn: #e0af68; --bad: #f7768e; }
+* { box-sizing: border-box; }
+body { margin: 0; background: var(--bg); color: var(--text); font: 14px/1.5 system-ui, sans-serif; }
+main { max-width: 1280px; margin: 0 auto; padding: 16px 20px 48px; }
+header { display: flex; flex-wrap: wrap; align-items: baseline; gap: 4px 16px; }
+h1 { font-size: 18px; margin: 0; }
+h2 { font-size: 13px; margin: 0; color: #fff; }
+h3 { font-size: 16px; margin: 0; color: #fff; }
+h4 { font-size: 13px; margin: 20px 0 6px; color: #fff; }
+a { color: var(--accent); }
+p { margin: 0 0 6px; }
+.muted { color: var(--muted); font-size: 12px; }
+#message { margin: 12px 0 0; padding: 9px 12px; border: 1px solid var(--bad); border-radius: 6px; color: #ffb5b5; }
+[hidden] { display: none !important; }
+.board { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 12px; margin: 16px 0; align-items: start; }
+.column { min-width: 0; padding: 10px; border-radius: 8px; background: var(--panel); }
+.column h2 { display: flex; justify-content: space-between; margin-bottom: 8px; }
+.column h2 span { color: var(--muted); font-weight: 400; }
+.task { display: block; width: 100%; margin-top: 8px; padding: 9px 10px; border: 1px solid var(--line); border-radius: 6px; background: var(--raised); color: var(--text); font: inherit; text-align: left; cursor: pointer; overflow-wrap: anywhere; }
+.task:hover { border-color: var(--muted); }
+.task:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+.task[aria-pressed="true"] { border-color: var(--accent); }
+.task strong { display: block; color: #fff; font-weight: 600; }
+.more { margin-top: 8px; padding: 0; border: 0; background: none; color: var(--accent); font: inherit; font-size: 12px; cursor: pointer; }
+#detail { padding: 16px; border-radius: 8px; background: var(--panel); overflow-wrap: anywhere; }
+.facts { display: flex; flex-wrap: wrap; gap: 2px 20px; margin-top: 4px; }
+.facts b { color: var(--text); font-weight: 500; }
+.steps { display: grid; grid-template-columns: repeat(5, minmax(0, 1fr)); margin: 18px 0 4px; padding: 0; list-style: none; text-align: center; font-size: 12px; color: var(--muted); }
+.steps li { position: relative; padding-top: 22px; }
+.steps li::before { content: ""; position: absolute; top: 2px; left: 50%; width: 14px; height: 14px; margin-left: -7px; border: 2px solid var(--line); border-radius: 50%; background: var(--panel); z-index: 1; }
+.steps li + li::after { content: ""; position: absolute; top: 8px; right: 50%; width: 100%; height: 2px; background: var(--line); }
+.steps .done { color: var(--text); }
+.steps .done::before { border-color: var(--good); background: var(--good); }
+.steps .now { color: #fff; font-weight: 600; }
+.steps .now::before { border-color: var(--accent); background: var(--accent); }
+.steps .failed { color: #fff; font-weight: 600; }
+.steps .failed::before { border-color: var(--bad); background: var(--bad); }
+.box { margin-top: 16px; padding: 10px 12px; border: 1px solid var(--warn); border-radius: 6px; }
+.box h4 { margin-top: 0; }
+#detail .columns ul, #detail .columns ol, .box ul { margin: 0; padding-left: 20px; }
+.columns li + li, .box li + li { margin-top: 4px; }
+p.files { margin-top: 12px; }
+.text { white-space: pre-wrap; }
+.files { color: var(--muted); font: 12px/1.6 ui-monospace, Consolas, monospace; }
+.good { color: var(--good); }
+.bad { color: var(--bad); }
+.warn { color: var(--warn); }
+.columns { display: grid; grid-template-columns: minmax(0, 3fr) minmax(0, 2fr); gap: 0 32px; }
+pre { max-height: 320px; margin: 6px 0 0; padding: 10px; overflow: auto; border-radius: 6px; background: var(--bg); font: 12px/1.5 ui-monospace, Consolas, monospace; white-space: pre-wrap; }
+summary { cursor: pointer; }
+table { border-collapse: collapse; font-size: 13px; }
+td, th { padding: 4px 16px 4px 0; border-bottom: 1px solid var(--line); text-align: left; font-weight: 400; }
+th { color: var(--muted); }
+td.number, th.number { text-align: right; font-variant-numeric: tabular-nums; }
+@media (max-width: 900px) { .board { grid-template-columns: repeat(2, minmax(0, 1fr)); } .columns { grid-template-columns: minmax(0, 1fr); } }
+@media (max-width: 520px) { .board { grid-template-columns: minmax(0, 1fr); } main { padding: 12px; } }
+</style>
+</head>
+<body>
+<main>
+<header><h1>Matricis tasks</h1><a href="/ui">Sessions and files</a><span class="muted">This page only shows the tasks. Approve, answer and push in Telegram.</span><span id="updated" class="muted"></span></header>
+<div id="message" role="alert" hidden></div>
+<div id="board" class="board"></div>
+<section id="detail" aria-label="Selected task" hidden></section>
+</main>
+<script>
+(() => { "use strict";
+/*AUTH*/
+const COLUMNS = [["waiting", "Waits for you"], ["working", "Works now"], ["ready", "Ready to push"], ["closed", "Pushed or closed"]];
+const TYPES = { bug: "Bug", change: "Change", investigate: "Investigation", question: "Question" };
+const CAUSES = { proven_by_code: "Proven by the code", possible: "Possible", ruled_out: "Ruled out" };
+const STEP_NAMES = { research: "Research", plan: "Plan", review: "Review", "plan again": "Second plan", build: "Implement" };
+const CLOSED_LIMIT = 6;
+const board = document.getElementById("board"), panel = document.getElementById("detail"), message = document.getElementById("message");
+let selected = Number(new URLSearchParams(location.search).get("task")) || null, showAll = false, lastList = "", lastDetail = "";
+
+// All text goes to the page as a text node. The task text comes from other people.
+function el(name, attributes, ...children) {
+  const item = document.createElement(name);
+  for (const [key, value] of Object.entries(attributes || {})) {
+    if (key === "onclick") item.addEventListener("click", value); else item.setAttribute(key, value);
+  }
+  item.append(...children.flat().filter(child => child !== null && child !== undefined && child !== ""));
+  return item;
+}
+const many = value => Array.isArray(value) ? value : [];
+const money = value => Number(value || 0).toFixed(2) + " USD";
+const when = seconds => new Date(seconds * 1000).toLocaleString([], { dateStyle: "medium", timeStyle: "short" });
+const list = (items, name = "ul") => el(name, null, items.map(item => el("li", null, item)));
+function section(title, items) { return many(items).length ? [el("h4", null, title), list(items)] : []; }
+function lines(title, text) { return text ? [el("h4", null, title), el("p", { class: "text" }, text)] : []; }
+const files = paths => many(paths).length ? el("div", { class: "files" }, paths.join(", ")) : null;
+
+function drawBoard(data) {
+  if (!data.available) { board.replaceChildren(el("p", { class: "muted" }, "The intake bot has no data on this computer yet.")); return; }
+  board.replaceChildren(...COLUMNS.map(([key, title]) => {
+    const tasks = data.tasks.filter(task => task.column === key);
+    const shown = key === "closed" && !showAll ? tasks.slice(0, CLOSED_LIMIT) : tasks;
+    return el("section", { class: "column" },
+      el("h2", null, title, el("span", null, String(tasks.length))),
+      tasks.length ? null : el("p", { class: "muted" }, "No task."),
+      shown.map(task => el("button", { class: "task", type: "button", "data-task": task.number, "aria-pressed": String(task.number === selected), onclick: () => choose(task.number) },
+        el("strong", null, task.id + " " + task.title), el("span", { class: "muted" }, task.note))),
+      shown.length < tasks.length ? el("button", { class: "more", type: "button", onclick: () => { showAll = true; drawBoard(data); } }, "Show all " + tasks.length) : null);
+  }));
+}
+function choose(number) {
+  selected = number;
+  history.replaceState(null, "", "?task=" + number);
+  board.querySelectorAll(".task").forEach(item => item.setAttribute("aria-pressed", String(Number(item.dataset.task) === number)));
+  poll();
+}
+function timeline(task) {
+  const state = task.versions.length ? task.versions[task.versions.length - 1].state : null;
+  const failed = state === "waiting" && task.plan.result;
+  const now = failed ? 3 : { waiting: 2, running: 3, built: 4, pushed: 5, rejected: 3 }[state] ?? (task.column === "closed" ? 1 : 0);
+  const stopped = state === "rejected" || (!state && task.column === "closed");
+  return el("ol", { class: "steps" }, ["Intake", "Research", "Plan", "Implement", "Push"].map((name, index) =>
+    index < now ? el("li", { class: "done" }, name) : index > now || stopped ? el("li", null, name)
+      : el("li", { class: failed ? "failed" : "now", "aria-current": "step" }, name + (failed ? " did not pass" : ""))));
+}
+function result(data) {
+  if (!data) return [];
+  const report = data.report || {}, changed = many(data.files);
+  const states = { A: "new", M: "changed", D: "deleted" };
+  return [
+    el("h4", null, "Result of the last build"),
+    el("p", { class: data.passed ? "good" : "bad" }, data.passed ? "All checks pass." : changed.length ? "The build did not pass." : "The build changed no file."),
+    report.summary ? el("p", null, report.summary) : null,
+    many(data.checks).length ? list(data.checks.map(check => {
+      const line = [el("span", { class: check.passed ? "good" : "bad" }, check.passed ? "Pass: " : "Fail: "), el("code", null, check.command)];
+      return check.passed || !check.output ? line : [el("details", null, el("summary", null, ...line), el("pre", null, check.output))];
+    }).map(parts => el("span", null, parts))) : null,
+    section("Changed files", changed.map(([state, path]) => path + " (" + (states[state] || state) + ")")),
+    section("Files outside the plan", data.outside_plan),
+    section("Planned files without a change", data.not_touched),
+    section("Differences from the plan", report.differences),
+    section("Not checked by a test", report.not_checked),
+    data.folder ? el("p", { class: "files" }, "Folder: " + data.folder) : null,
+  ];
+}
+function planParts(body) {
+  const plan = body.plan || {}, research = body.research || {};
+  return [
+    lines("Approach", plan.approach),
+    section("Causes", many(research.causes).map(cause => (CAUSES[cause.state] || cause.state) + ": " + cause.cause)),
+    section("Requirements", many(plan.requirements).map(item => item.id + ": " + item.text)),
+    many(plan.steps).length ? [el("h4", null, "Steps"), list(plan.steps.map(step => el("span", null, step.title, files(step.files))), "ol")] : null,
+    section("Tests", many(plan.tests).map(test => el("span", null, test.requirement + ": " + test.check, files([test.file])))),
+    section("Not in scope", plan.not_in_scope),
+    section("Risks", plan.risks),
+    section("Problems that the review found in the first version", many(body.review).filter(item => item.effect !== "minor").map(item => item.problem)),
+  ];
+}
+function costs(body) {
+  const steps = [...many(body.stats), ...many(body.result && body.result.stats)];
+  if (!steps.length) return [];
+  return [el("h4", null, "Time and cost"), el("table", null,
+    el("tr", null, el("th", null, "Step"), el("th", { class: "number" }, "Seconds"), el("th", { class: "number" }, "Cost")),
+    steps.map(step => el("tr", null, el("td", null, STEP_NAMES[step.step] || step.step), el("td", { class: "number" }, Number(step.seconds || 0).toFixed(0)), el("td", { class: "number" }, money(step.cost_usd))))),
+    el("p", { class: "muted" }, "Cost at API prices. A Claude plan pays with its usage limits.")];
+}
+function needs(task) {
+  const missing = many(task.draft && task.draft.missing);
+  const questions = task.plan ? many(task.plan.plan && task.plan.plan.questions) : many(task.draft && task.draft.questions).slice(missing.length);
+  if (task.column !== "waiting" || !(missing.length || questions.length)) return null;
+  return el("div", { class: "box" }, el("h4", null, "Needs an answer. Reply to the card in Telegram."),
+    list([...missing.map(label => "Empty field: " + label), ...questions.map(item => item.text + (item.blocking ? " (stops the work)" : ""))]));
+}
+function drawDetail(task) {
+  const draft = task.draft || {}, body = task.plan;
+  const open = new Set([...panel.querySelectorAll("details[open] > summary")].map(item => item.textContent));
+  const facts = [["Type", TYPES[task.type] || "Unknown"], ["Changed", when(task.changed)]];
+  if (body) facts.push(["Size", (body.plan || {}).size || "?"], ["Branch", body.branch || "?"], ["From", (body.base || "?") + " at " + String(body.commit || "").slice(0, 8)], ["Cost", money(task.cost_usd)]);
+  const warnings = body ? body.warnings : draft.warnings;
+  panel.replaceChildren(
+    el("h3", null, task.id + " " + ((body && body.plan && body.plan.title) || task.title)),
+    el("p", null, task.note),
+    el("div", { class: "facts muted" }, facts.map(([name, value]) => el("span", null, name + ": ", el("b", null, value)))),
+    timeline(task), ...[needs(task)].filter(Boolean),
+    el("div", { class: "columns" },
+      el("div", null, body ? [result(body.result), planParts(body)].flat(3) : null, body ? null : lines("Task", draft.what), body ? null : section("Found in the code", draft.findings)),
+      el("div", null,
+        section("Warnings", many(warnings).map(text => el("span", { class: "warn" }, text))),
+        body ? lines("Task", draft.what) : null, lines("Reason", draft.why), section("Done when", draft.done_when), section("Your notes", (body && body.task && body.task.notes) || draft.notes),
+        body ? costs(body) : null,
+        task.versions.length > 1 ? section("Plan versions", task.versions.map((version, index) => "Version " + (index + 1) + ": " + version.state + ", " + when(version.changed))) : null)));
+  panel.querySelectorAll("details").forEach(item => { item.open = open.has(item.firstChild.textContent); });
+  panel.hidden = false;
+}
+let turn = 0;
+async function poll() {
+  const mine = ++turn;
+  try {
+    const data = await get("/v0/ui/tasks");
+    if (selected && !data.tasks.some(task => task.number === selected)) selected = null;
+    if (!selected && data.tasks.length) selected = (COLUMNS.map(([key]) => data.tasks.find(task => task.column === key)).find(Boolean) || {}).number || null;
+    const task = selected ? await get("/v0/ui/tasks/" + selected) : null;
+    if (mine !== turn) return;
+    // Draw only after a change, so that the focus and the scroll position stay.
+    const newList = JSON.stringify([data, selected]), newDetail = JSON.stringify(task);
+    if (newList !== lastList) { drawBoard(data); lastList = newList; }
+    if (newDetail !== lastDetail) { if (task) drawDetail(task); else panel.hidden = true; lastDetail = newDetail; }
+    message.hidden = true;
+    document.getElementById("updated").textContent = "Updated " + new Date().toLocaleTimeString();
+  } catch (error) {
+    if (mine !== turn) return;
+    message.textContent = error.message; message.hidden = false;
+  }
+}
+poll(); setInterval(poll, 5000);
+})();
+</script>
+</body>
+</html>
