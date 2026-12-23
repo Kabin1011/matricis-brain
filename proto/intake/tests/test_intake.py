@@ -733,11 +733,11 @@ class BotBase(Base):
         self.now, self.log = 1000.0, []
         self.ask = FakeClaude(extraction())
         self.api = telegram.Api("SECRET", f"http://127.0.0.1:{self.server.server_port}")
+        self.configs = [pipeline.Config()]
         self.bot = self.make_bot()
 
     def make_bot(self):
-        return telegram.Bot(self.api, self.store, pipeline.Config(), OWNER, clock=lambda: self.now, say=self.log.append,
-                            run=lambda store, config: pipeline.run(store, config, self.ask),
+        return telegram.Bot(self.api, self.store, self.configs, OWNER, clock=lambda: self.now, say=self.log.append,
                             revise=lambda *args: pipeline.revise(*args, self.ask), ask=self.ask)
 
     def push(self, sender=OWNER, **content):
@@ -993,6 +993,104 @@ class BotRepeatTests(BotBase):
         self.assertEqual(self.texts()[-1], cards.NO_REPEATS)
 
 
+class ManyRepoTests(BotBase):
+    """With more than one repository, the bot asks where the messages belong before it reads them."""
+
+    def setUp(self):
+        super().setUp()
+        self.ask.results = []
+        path = self.make_repo()
+        self.configs = [pipeline.Config(path, "main", name="web"), pipeline.Config(path, "main", name="server")]
+        self.bot = self.make_bot()
+
+    def step(self, data=""):
+        if data:
+            self.press(data)
+        self.bot.step()
+
+    def send(self, text=BUG_FORM, answer="inbox:web"):
+        self.push(text=text)
+        self.step()
+        self.now += telegram.QUIET_SECONDS
+        self.step()
+        if answer:
+            self.step(answer)
+
+    def keys(self):
+        return [json.dumps(body.get("reply_markup")) for name, body in self.state["sent"] if name == "sendMessage"][-1]
+
+    def test_question_comes_before_the_reading(self):
+        self.send(answer="")
+        self.assertIn("thuộc repo nào", self.texts()[-1])
+        self.assertIn("inbox:server", self.keys())
+        self.assertEqual((self.store.drafts(), self.store.get("inbox")), ([], "1"))
+        count = len(self.texts())
+        self.bot = self.make_bot()
+        self.now += 1000
+        self.step()
+        self.assertEqual(len(self.texts()), count, "one question for the same messages")
+        self.step("inbox:other")
+        self.assertEqual(self.store.drafts(), [])
+        self.step("inbox:server")
+        self.assertEqual(self.store.draft(1)["draft"]["repo"], "server")
+        self.assertIn("· server", self.texts()[-1])
+        self.assertEqual(self.store.get("inbox"), "")
+
+    def test_question_comes_back_after_an_error(self):
+        self.ask.results = [claude_cli.ClaudeError("No quota.")]
+        self.send("chat")
+        self.assertIn("No quota.", self.texts()[-2])
+        self.assertIn("inbox:web", self.keys())
+        self.assertEqual(self.store.get("inbox"), "1")
+
+    def test_tasks_of_different_repositories_are_not_compared(self):
+        self.send()
+        self.send(answer="inbox:server")
+        self.assertEqual(self.ask.compared, [])
+        self.ask.same = [match("N1", "T-0001")]
+        self.send()
+        self.assertEqual([item["key"] for item in self.ask.compared[0]["requests"]], ["T-0001", "N1"])
+        self.assertEqual(self.store.draft(3)["state"], "duplicate")
+
+    def test_owner_moves_a_task(self):
+        self.ask.results = [extraction(), grounding(0, 1, line=1)]
+        self.send("chat")
+        self.assertTrue(self.store.draft(1)["draft"]["where"])
+        self.step("repo:1")
+        self.assertIn("move:1:server", self.keys())
+        self.ask.results = [grounding(0, line=2)]
+        self.step("move:1:server")
+        new = self.store.draft(3)
+        self.assertEqual((new["draft"]["repo"], new["draft"]["where"][0]["line"]), ("server", 2))
+        self.assertEqual(self.store.draft(1)["state"], "replaced")
+        self.step("move:3:server")
+        self.assertEqual(len(self.store.drafts()), 3)
+
+    def test_plan_uses_the_repository_of_the_task(self):
+        self.configs[1].ref = "does-not-exist"
+        self.bot = self.make_bot()
+        self.send(answer="inbox:server")
+        self.step("plan:1")
+        self.assertIn("rev-parse", self.texts()[-1])
+        self.configs.pop()
+        self.bot = self.make_bot()
+        self.step("plan:1")
+        self.assertIn("no repository with the name server", self.texts()[-1])
+
+    def test_app_gives_the_repository_with_the_request(self):
+        self.store.add_item("from the phone", None)
+        for repo, result in (("other", "no_repo"), ("server", "done")):
+            self.bot.order(json.dumps({"id": "k", "do": "add", "note": BUG_FORM, "repo": repo}))
+            self.assertEqual(json.loads(self.store.get("replies"))[-1]["result"], result)
+        self.assertEqual([row["draft"]["repo"] for row in self.store.drafts()], ["server"])
+        self.assertEqual([row["text"] for row in self.store.waiting()], ["from the phone"])
+
+    def test_tasks_of_an_older_version_get_the_first_repository(self):
+        self.store.add_batch([], "", [], [], [], [(draft("A"), []), (dict(draft("B"), repo="server"), [])])
+        self.make_bot()
+        self.assertEqual([row["draft"]["repo"] for row in self.store.drafts()], ["web", "server"])
+
+
 class BotPlanTests(BotBase):
     """The bot must not change code before the owner presses the button under the plan."""
 
@@ -1005,7 +1103,7 @@ class BotPlanTests(BotBase):
         self.bot = self.make_plan_bot()
 
     def make_plan_bot(self):
-        return telegram.Bot(self.api, self.store, self.config, OWNER, clock=lambda: self.now, say=self.log.append,
+        return telegram.Bot(self.api, self.store, [self.config], OWNER, clock=lambda: self.now, say=self.log.append,
                             ask=self.ask)
 
     def send_form(self):
@@ -1171,7 +1269,9 @@ class CommandLineTests(Base):
     def test_service_never_asks_and_says_what_is_missing(self):
         self.assertEqual(self.service()[0], intake.NOT_READY)
         for settings, words in [({"repo": "/does/not/exist"}, "repo is not a folder"), ({"token": "x"}, "unknown name"),
-                                ({"repo": ".", "check": "npm test"}, "list of texts")]:
+                                ({"repo": ".", "check": "npm test"}, "list of texts"),
+                                ({"repos": {}}, "an object for each"), ({"repos": {"a:b": {"repo": "."}}}, "only letters"),
+                                ({"repos": {"a": {"repo": "/no"}}}, "repo is not a folder")]:
             code, error = self.service(settings)
             self.assertEqual(code, intake.NOT_READY)
             self.assertIn(words, error)
@@ -1182,8 +1282,10 @@ class CommandLineTests(Base):
         with mock.patch.object(telegram, "Bot") as bot, mock.patch.object(intake.threading, "Thread"):
             bot.return_value.forever.side_effect = ValueError("private text")
             with self.assertRaises(ValueError):
-                self.service({**example, "repo": ".", "form_url": "https://x", "check": ["npm test"]})
-        config = bot.call_args.args[2]
+                one = {**example["repos"]["my-repository"], "repo": ".", "check": ["npm test"]}
+                self.service({**example, "repos": {"web": one, "server": {"repo": "."}}, "form_url": "https://x"})
+        config, other = bot.call_args.args[2]
+        self.assertEqual((config.name, other.name, other.checks), ("web", "server", ()))
         self.assertEqual((config.checks, config.ref, bot.call_args.kwargs["form_url"]),
                          (("npm test",), "origin/main", "https://x"))
         self.assertIn("ValueError", self.store.get("error"))

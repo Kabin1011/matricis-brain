@@ -48,7 +48,11 @@ JOIN_CLOSED = "Một trong hai task đã được xử lý trước đó, nên k
 BOTH_STARTED = ("{key} và {first} có vẻ trùng nhau, nhưng cả hai đã có plan nên tôi không gộp.\nVì sao: {reason}\n"
                 "Nếu đúng là trùng, bấm Bỏ trên thẻ plan của một trong hai.")
 SPLIT = "Đã tách ra thành task riêng."
-REFUSED = {"closed": CLOSED, "missing": MISSING, "answer_first": ANSWER_FIRST, "join_closed": JOIN_CLOSED}
+ASK_REPO = "{n} tin này thuộc repo nào? Tôi đọc sau khi bạn chọn."
+MOVE_REPO = "{id} thuộc repo nào?"
+MOVING = "{id}: đang chuyển sang {repo} và đọc lại code ở đó."
+NO_REPO = "Không có repo này trong file bot.json."
+REFUSED = {"no_repo": NO_REPO, "closed": CLOSED, "missing": MISSING, "answer_first": ANSWER_FIRST, "join_closed": JOIN_CLOSED}
 
 
 def _cut(text: str, size: int) -> str:
@@ -69,9 +73,13 @@ def card(row: dict) -> str:
     return _fit(lambda scale: _card(row, scale))
 
 
+def _repo(source: dict) -> str:
+    return f" · {escape(source['repo'])}" if source.get("repo") else ""
+
+
 def _card(row: dict, scale: float) -> str:
     draft = row["draft"]
-    head = f"<b>{row['id']} · {TYPE[draft['type']]} · cỡ {draft.get('size', '?')}</b>"
+    head = f"<b>{row['id']} · {TYPE[draft['type']]} · cỡ {draft.get('size', '?')}{_repo(draft)}</b>"
     if row["state"] in STATE:
         head = f"<b>[{STATE[row['state']]}]</b> {head}"
     where = [f"{place['path']}{':' + str(place['line']) if place['line'] else ''}" for place in draft.get("where", [])]
@@ -130,10 +138,18 @@ def buttons(row: dict) -> dict:
         keys.insert(0, [_button("Làm theo RPI: nghiên cứu và lập plan", "plan", number)])
     if "same" in row["draft"]:
         keys.insert(0, [_button(f"Gộp vào {task_id(row['draft']['same']['number'])}", "join", number)])
+    if row.get("can_move"):
+        keys[-1].append(_button("Đổi repo", "repo", number))
     return {"inline_keyboard": keys}
 
 
-def _button(text: str, action: str, number: int) -> dict:
+def repo_buttons(action: str, names: list[str]) -> dict:
+    """Return one button for each repository. `action` is "inbox", or "move" with the number of a draft."""
+    keys = [_button(name, action, name) for name in names]
+    return {"inline_keyboard": [keys[start:start + 2] for start in range(0, len(keys), 2)]}
+
+
+def _button(text: str, action: str, number: int | str) -> dict:
     return {"text": text, "callback_data": f"{action}:{number}"}
 
 
@@ -158,7 +174,7 @@ def plan_card(row: dict) -> str:
     state = f"[{PLAN_STATE[row['state']]}] " if row["state"] in PLAN_STATE else ""
 
     def make(scale: float) -> str:
-        lines = [f"<b>{state}{row['id']} · Plan · cỡ {plan['size']}</b>", f"<b>{escape(_cut(plan['title'], 120))}</b>",
+        lines = [f"<b>{state}{row['id']} · Plan · cỡ {plan['size']}{_repo(row)}</b>", f"<b>{escape(_cut(plan['title'], 120))}</b>",
                  f"Branch mới: {escape(row['branch'])}", f"Từ: {escape(row['base'])} ({row['commit'][:8]})", "",
                  escape(_cut(plan["approach"], int(500 * scale)))]
         for title, items, count, size in [

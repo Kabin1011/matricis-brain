@@ -84,10 +84,11 @@ class Config:
     setup: tuple[str, ...] = ()  # Commands that prepare the folder of the build step, for example "npm ci".
     generate: tuple[str, ...] = ()  # Commands that write generated files. The commit includes these files.
     checks: tuple[str, ...] = ()  # Commands that must pass after the build step.
+    name: str = ""  # Name of the repository for the owner. Each task has one.
 
 
 def _ground(drafts: list[dict], facts: dict[str, str], folder: Path, config: Config, ask, note: str = ""):
-    public = [{"index": index, **{key: value for key, value in draft.items() if key not in ("warnings", "where", "same", "not_same")}}
+    public = [{"index": index, **{key: value for key, value in draft.items() if key not in ("warnings", "where", "same", "not_same", "repo", "commit")}}
               for index, draft in enumerate(drafts)]
     text = json.dumps({"drafts": public, "facts_from_git": list(facts.values())}, ensure_ascii=False, indent=1)
     if note:
@@ -135,12 +136,12 @@ def _extract(items, config: Config, ask) -> tuple[list[dict], list[dict], list[s
     return result["messages"], result["drafts"], warnings, dict(stats, step="extract")
 
 
-def run(store: Store, config: Config, ask=claude_cli.ask) -> tuple[list[int], list[str]]:
+def run(store: Store, config: Config, ask=claude_cli.ask, only: int = 0) -> tuple[list[int], list[str]]:
     """Turn all messages in the inbox into drafts. Return the draft numbers and the warnings.
 
-    When a step fails, the messages stay in the inbox.
+    When a step fails, the messages stay in the inbox. With `only`, read this one message.
     """
-    items = store.waiting()
+    items = [item for item in store.waiting() if not only or item["id"] == only]
     if not items:
         return [], []
     filled, chat, notes = _sort_items(items)
@@ -154,7 +155,7 @@ def run(store: Store, config: Config, ask=claude_cli.ask) -> tuple[list[int], li
         messages.append({"id": f"f{number}", "sender": "requester", "text": form["text"], "picture": "", "cut": False})
         draft = forms.draft({"kind": form["kind"], "values": form["values"]}, f"f{number}")
         form_drafts.append(dict(draft, pictures=[item["id"] for item in form["pictures"]]))
-    found, stats, more = repeats.compare_new(store, drafts + form_drafts, messages, ask, config.model)
+    found, stats, more = repeats.compare_new(store, drafts + form_drafts, messages, ask, config.model, config.name)
     all_stats += stats
     warnings += more
     joined = {int(key[1:]) - 1 for key, item in found.items() if item["certain"]}
@@ -172,6 +173,9 @@ def run(store: Store, config: Config, ask=claude_cli.ask) -> tuple[list[int], li
         for draft in drafts + form_drafts:
             source = "\n".join(model.quotes(draft, messages))
             draft["findings"] = [fact for name, fact in facts.items() if name in source] + draft.get("findings", [])
+    if config.name:
+        for draft in drafts + form_drafts:
+            draft["repo"] = config.name
     numbers = store.add_batch([item["id"] for item in items], commit, messages, warnings, all_stats,
                               [(draft, model.quotes(draft, messages)) for draft in drafts + form_drafts])
     for key, item in found.items():
@@ -214,8 +218,23 @@ def revise(store: Store, config: Config, number: int, note: str, ask=claude_cli.
     result, _ = ask(EXTRACT_PROMPT, text, [], model.EXTRACT_SCHEMA, model=config.model)
     if not result["drafts"]:
         raise claude_cli.ClaudeError("The new version has no draft.")
-    kept = {key: row["draft"][key] for key in ("evidence", "same", "not_same") if key in row["draft"]}
+    kept = {key: row["draft"][key] for key in ("evidence", "same", "not_same", "repo", "commit") if key in row["draft"]}
     return store.replace(number, {**result["drafts"][0], **kept})
+
+
+def move(store: Store, config: Config, number: int, ask=claude_cli.ask) -> int | None:
+    """Give a draft to a different repository. The code step runs again there. Return the number of the new version."""
+    row = store.draft(number)
+    if row is None or row["state"] != "draft" or row["draft"].get("repo") == config.name:
+        return None
+    # These fields came from the code of the old repository, or from a compare with its tasks.
+    old = ("where", "findings", "suspects", "size", "warnings", "same", "not_same", "commit")
+    draft = {key: value for key, value in row["draft"].items() if key not in old}
+    draft["repo"] = config.name
+    if config.repo and "form" not in draft:
+        draft["commit"], folder = repository.export(config.repo, config.ref, store.folder / "source", config.skip)
+        [draft], _ = _ground([draft], {}, folder, config, ask)
+    return store.replace(number, draft)
 
 
 def approve(store: Store, number: int) -> Path | None:

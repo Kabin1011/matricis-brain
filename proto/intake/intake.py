@@ -34,6 +34,7 @@ import getpass
 import json
 import os
 import queue
+import re
 import secrets
 import sqlite3
 import sys
@@ -119,28 +120,51 @@ class SettingsError(Exception):
     """The settings file is not usable. The text goes to the owner."""
 
 
-def read_settings(path: Path) -> tuple[pipeline.Config, str]:
-    """Return the options of the service and the link to the forms."""
+REPO_NAME = re.compile(r"[A-Za-z0-9_.-]{1,30}")  # It must fit in a button of Telegram.
+REPO_KEYS = {"repo": str, "ref": str, "skip": list, "setup": list, "generate": list, "check": list}
+SHARED_KEYS = {"model": str, "form_url": str}
+
+
+def _check_values(values, allowed: dict, place: str) -> None:
+    if not isinstance(values, dict):
+        raise SettingsError(f"{place} must hold one JSON object.")
+    for key, value in values.items():
+        if key not in allowed:
+            raise SettingsError(f"{place} has an unknown name: {key}")
+        texts = value if isinstance(value, list) else [value]
+        if not isinstance(value, allowed[key]) or not all(isinstance(text, str) for text in texts):
+            kind = "a text" if allowed[key] is str else "a list of texts"
+            raise SettingsError(f"In {place}, {key} must be {kind}.")
+
+
+def read_settings(path: Path) -> tuple[list[pipeline.Config], str]:
+    """Return the options for each repository, and the link to the forms.
+
+    "repos" holds an object for each repository. A file with one repository can have its options at the top.
+    """
     try:
         values = json.loads(path.read_text(encoding="utf-8-sig"))
     except (OSError, ValueError) as error:
         raise SettingsError(f"Cannot read bot.json: {error}") from error
-    allowed = {"repo": str, "ref": str, "model": str, "form_url": str,
-               "skip": list, "setup": list, "generate": list, "check": list}
-    if not isinstance(values, dict):
-        raise SettingsError("bot.json must hold one JSON object.")
-    for key, value in values.items():
-        if key not in allowed:
-            raise SettingsError(f"bot.json has an unknown name: {key}")
-        texts = value if isinstance(value, list) else [value]
-        if not isinstance(value, allowed[key]) or not all(isinstance(text, str) for text in texts):
-            raise SettingsError(f"In bot.json, {key} must be {'a text' if allowed[key] is str else 'a list of texts'}.")
-    repo = values.get("repo", "")
-    if not repo or not Path(repo).is_dir():
-        raise SettingsError(f"In bot.json, repo is not a folder: {repo or '(empty)'}")
-    lists = [tuple(values.get(key, ())) for key in ("skip", "setup", "generate", "check")]
-    config = pipeline.Config(Path(repo), values.get("ref", "origin/main"), values.get("model", "sonnet"), *lists)
-    return config, values.get("form_url", "")
+    repos = values.pop("repos", None) if isinstance(values, dict) else None
+    _check_values(values, SHARED_KEYS if repos is not None else {**SHARED_KEYS, **REPO_KEYS}, "bot.json")
+    if repos is None:
+        name = re.sub(r"[^A-Za-z0-9_.-]", "-", Path(values.get("repo", "")).name)[:30]
+        repos = {name or "repo": {key: value for key, value in values.items() if key in REPO_KEYS}}
+    if not isinstance(repos, dict) or not repos:
+        raise SettingsError("In bot.json, repos must hold an object for each repository.")
+    configs = []
+    for name, own in repos.items():
+        if not REPO_NAME.fullmatch(name):
+            raise SettingsError(f"In bot.json, use only letters, digits, hyphens and dots in the name of a repository: {name}")
+        _check_values(own, REPO_KEYS, f"bot.json, {name}")
+        folder = own.get("repo", "")
+        if not folder or not Path(folder).is_dir():
+            raise SettingsError(f"In bot.json, repo is not a folder: {folder or '(empty)'}")
+        lists = [tuple(own.get(key, ())) for key in ("skip", "setup", "generate", "check")]
+        configs.append(pipeline.Config(Path(folder), own.get("ref", "origin/main"), values.get("model", "sonnet"), *lists,
+                                       name=name))
+    return configs, values.get("form_url", "")
 
 
 def _beat(folder: Path) -> None:
@@ -177,7 +201,7 @@ def app_orders() -> queue.Queue:
 def service(store: Store, folder: Path, events: queue.Queue | None = None) -> int:
     """Run the bot without a window. Return NOT_READY when the owner must do something first."""
     try:
-        config, form_url = read_settings(folder / "bot.json")
+        configs, form_url = read_settings(folder / "bot.json")
     except SettingsError as error:
         store.set("error", str(error))
         print(f"ERROR: {error}", file=sys.stderr)
@@ -190,10 +214,10 @@ def service(store: Store, folder: Path, events: queue.Queue | None = None) -> in
         if not paired():
             # The app can give orders already. The bot uses Telegram as soon as the owner connects it.
             store.set("telegram", "off")
-            telegram.Bot(None, store, config, 0, form_url=form_url).forever(events, until=paired)
+            telegram.Bot(None, store, configs, 0, form_url=form_url).forever(events, until=paired)
         store.set("telegram", "on")
         api, owner = connect(folder)
-        telegram.Bot(api, store, config, owner, form_url=form_url).forever(events)
+        telegram.Bot(api, store, configs, owner, form_url=form_url).forever(events)
     except Exception as error:
         # The text of an unknown error can hold task text. The app shows the type only.
         store.set("error", f"The bot stopped: {type(error).__name__}. The file bot.log has the details.")
@@ -241,7 +265,7 @@ def main(argv: list[str] | None = None) -> int:
         elif args.command == "bot":
             api, owner = connect(args.data)
             print("The bot is running. Keep this window open. Press Ctrl+C to stop.", flush=True)
-            telegram.Bot(api, store, config, owner, form_url=args.form_url).forever()
+            telegram.Bot(api, store, [config], owner, form_url=args.form_url).forever()
         elif args.command == "plan":
             number = rpi.make_plan(store, config, args.number)
             if number is None:

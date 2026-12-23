@@ -26,6 +26,7 @@ Store app. The installer stops the old version, copies the programs and the bot,
 - The menu of the icon has: open, pause the bot, connect Telegram, bot settings, bot log, quit.
 - The bot needs Python 3 and the Claude Code CLI. The window needs WebView2, which is a part of Windows 11.
 - Settings of the bot: `%USERPROFILE%\.matricis\intake\bot.json` (template: `proto/intake/bot.example.json`).
+  `repos` holds one entry for each repository. The bot asks which repository a new message is for.
 
 ## Use the router from an agent
 

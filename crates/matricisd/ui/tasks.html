@@ -61,6 +61,7 @@ a { color: var(--accent); text-underline-offset: 3px; }
 .task .icon { display: block; margin-top: 4px; color: var(--muted); }
 .task strong { display: block; }
 .task[aria-pressed="true"] :is(.id, .icon) { color: var(--accent); }
+.repo { color: var(--text); font-weight: 600; }
 .closed .task strong { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .closed .task { grid-template-columns: 52px minmax(0, 1fr) 16px; padding-block: 7px; }
 .closed .task .icon { margin-top: 3px; }
@@ -120,6 +121,11 @@ dialog { width: min(640px, calc(100vw - 32px)); padding: 24px; border: 1px solid
 dialog::backdrop { background: color-mix(in srgb, var(--bg) 75%, transparent); }
 dialog textarea { margin: 12px 0; }
 dialog .row { justify-content: flex-end; margin-top: 12px; }
+dialog .repos { justify-content: flex-start; }
+.repos label { display: inline-flex; align-items: center; gap: 6px; cursor: pointer; }
+.repos input { margin: 0; accent-color: var(--accent); }
+.inbox { margin: 0 0 20px 12px; padding: 12px; border: 1px solid var(--warn); border-radius: 6px; }
+.inbox .row { margin-top: 8px; }
 #add { width: calc(100% - 12px); margin: 0 0 20px 12px; }
 .check > summary, .check > div { display: flex; align-items: center; gap: 10px; padding: 10px 12px; }
 .check > summary { list-style: none; }
@@ -223,7 +229,8 @@ summary { cursor: pointer; }
   .column h2 { padding-inline: 0; }
   .task { padding-inline: 8px; }
   #board { padding: 20px 0 24px; }
-  #add { width: 100%; margin-left: 0; }
+  #add { width: 100%; }
+  #add, .inbox { margin-left: 0; }
   #detail { padding: 20px 16px 28px; }
 }
 @media (max-width: 760px) {
@@ -246,7 +253,7 @@ summary { cursor: pointer; }
 <div id="message" role="alert" hidden></div>
 <div id="states" class="states" role="status"></div>
 <div class="work">
-<div id="board"><button id="add" class="button" type="button" hidden>New request</button><div id="columns"></div></div>
+<div id="board"><button id="add" class="button" type="button" hidden>New request</button><div id="inbox" hidden></div><div id="columns"></div></div>
 <section id="detail" aria-label="Selected task" tabindex="0" hidden></section>
 </div>
 <dialog id="request" aria-labelledby="request-title">
@@ -254,6 +261,7 @@ summary { cursor: pointer; }
 <h2 id="request-title">New request</h2>
 <p class="muted">Paste the chat text or a filled form. Claude reads it and makes the tasks. Send pictures in Telegram.</p>
 <textarea id="request-text" rows="10" maxlength="20000" aria-label="Text of the request"></textarea>
+<div id="request-repos" class="row repos" role="radiogroup" aria-label="Repository"></div>
 <div class="row"><button class="button" value="">Cancel</button><button class="button next" value="add">Read the request</button></div>
 </form>
 </dialog>
@@ -275,6 +283,8 @@ const states = document.getElementById("states");
 // Only the window of the app has this connection. A page in a browser shows the tasks and has no button.
 const app = window.ipc && typeof window.ipc.postMessage === "function" ? window.ipc : null;
 const addButton = document.getElementById("add"), dialog = document.getElementById("request"), requestText = document.getElementById("request-text");
+const inbox = document.getElementById("inbox"), repoChoice = document.getElementById("request-repos");
+let repos = [], lastInbox = "";
 let lastStates = "", botRuns = false, botBusy = false;
 let changedByOwner = false, traced = null;
 let selected = Number(new URLSearchParams(location.search).get("task")) || null, showAll = false, lastList = "", lastDetail = "";
@@ -368,7 +378,7 @@ function drawBoard(data) {
       el("h2", null, title, el("span", null, String(tasks.length))),
       shown.map(task => el("button", { class: "task", type: "button", "data-task": task.number, "aria-pressed": String(task.number === selected), onclick: () => choose(task.number) },
         el("span", { class: "id" }, task.id, key === "closed" ? null : icon(TYPE_ICONS[task.type] || "box")),
-        el("span", null, el("strong", { title: task.title }, task.title), key === "closed" ? null : [stages(task, "mini"), el("span", { class: "muted" }, task.note)]),
+        el("span", null, el("strong", { title: (task.repo ? task.repo + ": " : "") + task.title }, task.title), key === "closed" ? null : [stages(task, "mini"), el("span", { class: "muted" }, task.repo ? [el("span", { class: "repo" }, task.repo), ". "] : null, task.note)]),
         key === "closed" ? closedMark(task) : null)),
       shown.length < tasks.length ? el("button", { class: "more", type: "button", onclick: () => { showAll = true; drawBoard(data); } }, "Show all " + tasks.length) : null);
   }));
@@ -386,16 +396,17 @@ function choose(number) {
 const RESULTS = {
   closed: "The bot did nothing, because this task or plan changed before.", missing: "A field is empty. Write \"name of the field: text\" in the box.",
   answer_first: "Answer the question that stops the plan first.", join_closed: "One of the two tasks is closed, so the bot did not join them.",
+  no_repo: "The file bot.json has no repository with this name.",
   nothing: "The bot found no task in this text.", error: "The bot could not do this: ",
 };
 const LOST_MS = 30000;
 const orders = new Map();   // Key of a task: the last order and its result.
 let composer = null;        // The text box stays the same element, so a redraw does not remove the text.
 const orderKey = task => task ? task.id : "";
-function give(task, action, number, note = "", name = orderKey(task)) {
+function give(task, action, number, { note = "", name = orderKey(task), repo = "" } = {}) {
   const id = crypto.randomUUID();
   orders.set(orderKey(task), { id, action, at: Date.now(), text: "Sent to the bot.", waits: true });
-  app.postMessage(JSON.stringify({ id, do: action, number, task: name, note }));
+  app.postMessage(JSON.stringify({ id, do: action, number, task: name, note, repo }));
   redraw();
   setTimeout(poll, 700);
 }
@@ -438,7 +449,7 @@ function choices(task) {
   const empty = many(draft.missing).length > 0;
   return {
     number: task.number, next: empty ? null : ["plan", "Research and plan"], reject: ["reject", "Reject"],
-    more: [draft.same ? ["join", "Join to T-" + String(draft.same.number).padStart(4, "0")] : null, empty ? null : ["approve", "Save as a task file only"]].filter(Boolean),
+    repo: true, more: [draft.same ? ["join", "Join to T-" + String(draft.same.number).padStart(4, "0")] : null, empty ? null : ["approve", "Save as a task file only"]].filter(Boolean),
     note: ["correct", empty ? draft.missing[0] + ": ..." : "Say what to change in this task", "Send"],
   };
 }
@@ -450,7 +461,7 @@ function actions(task) {
   const button = ([action, text], style, note) => {
     const item = el("button", { class: "button " + style, type: "button", onclick: () => {
       if (note && !note.value.trim()) { note.focus(); return; }
-      give(task, action, list.number, note ? note.value.trim() : "");
+      give(task, action, list.number, { note: note ? note.value.trim() : "" });
       if (note) orders.get(orderKey(task)).note = note;
     } }, text);
     item.disabled = waits;
@@ -464,15 +475,22 @@ function actions(task) {
     composer.box.setAttribute("aria-label", list.note[1]);
     note = el("div", { class: "note" }, composer.box, button([list.note[0], list.note[2]], list.next ? "" : "next", composer.box));
   }
-  const row = el("div", { class: "row" }, list.next ? button(list.next, "next") : null, many(list.more).map(item => button(item, "")), button(list.reject, "reject"));
+  const row = el("div", { class: "row" }, list.next ? button(list.next, "next") : null, many(list.more).map(item => button(item, "")), list.repo ? moveChoice(task, waits) : null, button(list.reject, "reject"));
   // When a question stops the task, the answer is the next step.
   return el("div", { class: "actions" }, list.next ? [row, note] : [note, row], orderText(order), botRuns ? null : el("p", { class: "result warn" }, "The bot does not run, so it cannot take an order now."));
+}
+function moveChoice(task, waits) {
+  if (repos.length < 2) return null;
+  const item = el("select", { class: "button", "aria-label": "Move to a different repository" }, el("option", { value: "" }, "Change repository"), repos.filter(name => name !== task.repo).map(name => el("option", { value: name }, name)));
+  item.disabled = waits;
+  item.addEventListener("change", () => { if (item.value) give(task, "move", task.number, { repo: item.value }); });
+  return item;
 }
 function repeated(task) {
   return many(task.repeats).map(item => {
     const text = item.id + ": " + (many(item.adds).join("; ") || "no new facts");
     if (!app || task.column === "closed") return text;
-    const split = el("button", { class: "button", type: "button", onclick: () => give(task, "split", Number(item.id.slice(2)), "", item.id) }, "Split");
+    const split = el("button", { class: "button", type: "button", onclick: () => give(task, "split", Number(item.id.slice(2)), { name: item.id }) }, "Split");
     split.disabled = !botRuns;
     return el("span", { class: "again" }, el("span", null, text), split);
   });
@@ -482,8 +500,27 @@ if (app) {
   addButton.addEventListener("click", () => { dialog.returnValue = ""; dialog.showModal(); requestText.focus(); });
   dialog.addEventListener("close", () => {
     const text = requestText.value.trim();
-    if (dialog.returnValue === "add" && text) { give(null, "add", 0, text); orders.get("").note = requestText; }
+    const repo = repos.length > 1 ? repoChoice.querySelector("input:checked")?.value || "" : repos[0] || "";
+    if (dialog.returnValue === "add" && text) { give(null, "add", 0, { note: text, repo }); orders.get("").note = requestText; }
   });
+}
+// The owner must select a repository each time. A wrong default gives a plan for the wrong code.
+function drawRepos() {
+  repoChoice.hidden = repos.length < 2;
+  repoChoice.replaceChildren(el("span", { class: "muted" }, "Repository"), ...repos.map(name => el("label", null, el("input", { type: "radio", name: "repo", value: name, required: "" }), name)));
+}
+function drawInbox(count) {
+  const text = JSON.stringify([count, repos, botRuns, orders.has("")]);
+  if (text === lastInbox) return;
+  lastInbox = text;
+  inbox.hidden = !count;
+  inbox.className = "inbox";
+  inbox.replaceChildren(el("p", null, count === 1 ? "1 message waits. Which repository is it for?" : count + " messages wait. Which repository are they for?"),
+    app ? el("div", { class: "row" }, repos.map(name => {
+      const item = el("button", { class: "button", type: "button", onclick: () => give(null, "read", 0, { repo: name }) }, name);
+      item.disabled = !botRuns || orders.has("");
+      return item;
+    })) : el("p", { class: "muted" }, "Answer in the Matricis app or in Telegram."));
 }
 function drawAdd() {
   const order = orders.get("");
@@ -695,7 +732,7 @@ function drawDetail(task) {
   const open = new Set([...panel.querySelectorAll("details[open] > summary")].map(item => item.textContent));
   const active = document.activeElement, typing = composer && active === composer.box;
   const focused = panel.contains(active) ? [...panel.querySelectorAll("button, summary")].indexOf(active) : -1;
-  const facts = [[TYPE_ICONS[task.type] || "box", TYPES[task.type] || "Unknown"], ["clock", "Changed " + when(task.changed)]];
+  const facts = [...task.repo ? [["folder", el("span", { class: "repo" }, task.repo)]] : [], [TYPE_ICONS[task.type] || "box", TYPES[task.type] || "Unknown"], ["clock", "Changed " + when(task.changed)]];
   if (body) facts.push(["branch", (body.branch || "?") + " from " + (body.base || "?") + " at " + String(body.commit || "").slice(0, 8)], ["file", "Size " + (plan.size || "?")]);
   const warnings = many(body ? body.warnings : draft.warnings);
   const causes = many(body && body.research && body.research.causes).map(cause => { const [mark, style, name] = CAUSES[cause.state] || ["question", "maybe", cause.state]; return card(mark, style, cause.cause, name); });
@@ -737,6 +774,7 @@ async function poll() {
     const ran = botRuns;
     botRuns = data.bot.state === "running";
     botBusy = Boolean(data.bot.work);
+    if (JSON.stringify(many(data.bot.repos)) !== JSON.stringify(repos)) { repos = many(data.bot.repos); drawRepos(); lastDetail = ""; }
     if (readReplies(data) || ran !== botRuns || [...orders.values()].some(order => order.waits)) lastDetail = "";
     if (selected && !data.tasks.some(task => task.number === selected)) selected = null;
     if (!selected && data.tasks.length) selected = (COLUMNS.map(([key]) => data.tasks.find(task => task.column === key)).find(Boolean) || {}).number || null;
@@ -748,6 +786,7 @@ async function poll() {
     if (newList !== lastList) { drawBoard(data); lastList = newList; }
     if (newDetail !== lastDetail) { shownTask = task; if (task) drawDetail(task); else panel.hidden = true; lastDetail = newDetail; }
     drawAdd();
+    drawInbox(data.bot.inbox);
     message.hidden = true;
     document.getElementById("updated").textContent = "Updated " + new Date().toLocaleTimeString();
   } catch (error) {

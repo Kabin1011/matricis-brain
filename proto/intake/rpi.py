@@ -227,7 +227,7 @@ def make_plan(store: Store, config: Config, number: int, ask=claude_cli.ask, say
     say("plan")
     text = _json(task=task, research=research, commands_of_the_program=_commands(config))
     plan, problems, stats = _write_plan(config, folder, ask, say, text, task, pictures)
-    body = {"task": task, "base": base, "commit": commit, "branch": branch_name(row, plan["title"]),
+    body = {"task": task, "repo": config.name, "base": base, "commit": commit, "branch": branch_name(row, plan["title"]),
             "research": research, "research_warnings": warnings, "plan": plan, "review": problems,
             "warnings": warnings + check_plan(plan, task, folder), "stats": [dict(first, step="research"), *stats]}
     if pipeline.approve(store, number) is None:
@@ -257,7 +257,7 @@ def revise_plan(store: Store, config: Config, number: int, note: str, ask=claude
     # A later version must also know this answer.
     task = dict(row["task"], notes=row["task"].get("notes", []) + [note])
     plan, problems, stats = _write_plan(config, folder, ask, say, text, task, [])
-    return _keep(store, row["draft"], {**{key: row[key] for key in keep}, "task": task, "plan": plan, "review": problems,
+    return _keep(store, row["draft"], {**{key: row[key] for key in keep}, "repo": config.name, "task": task, "plan": plan, "review": problems,
                                        "warnings": row["research_warnings"] + check_plan(plan, task, folder),
                                        "stats": row["stats"] + stats})
 

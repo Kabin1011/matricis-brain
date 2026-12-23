@@ -1,9 +1,13 @@
 {
-  "repo": "",
-  "ref": "origin/main",
-  "skip": [],
   "form_url": "",
-  "setup": [],
-  "generate": [],
-  "check": []
+  "repos": {
+    "my-repository": {
+      "repo": "",
+      "ref": "origin/main",
+      "skip": [],
+      "setup": [],
+      "generate": [],
+      "check": []
+    }
+  }
 }

@@ -55,6 +55,9 @@ class Store:
                 (update_id, text, picture, time.time()))
         return done.rowcount == 1
 
+    def newest_item(self) -> int:
+        return self.db.execute("SELECT coalesce(max(id),0) FROM item").fetchone()[0]
+
     def waiting(self) -> list[sqlite3.Row]:
         return self.db.execute("SELECT * FROM item WHERE batch IS NULL ORDER BY id").fetchall()
 
@@ -90,6 +93,12 @@ class Store:
             "SELECT 1 FROM plan WHERE plan.draft=draft.id AND plan.state IN ('waiting','running','built'))) "
             "ORDER BY draft.id")
         return [self._draft(row) for row in rows]
+
+    def name_repo(self, name: str) -> None:
+        """Give a repository to the drafts of an older version, which knew one repository only."""
+        with self.db:
+            self.db.execute("UPDATE draft SET body=json_set(body,'$.repo',?) WHERE coalesce(json_extract(body,'$.repo'),'')=''",
+                            (name,))
 
     # Repeated requests. "same" in the body names the first task. With the state "duplicate" the draft is
     # joined to it. With the state "draft" it is only a possible repeat.
@@ -157,7 +166,8 @@ class Store:
     def _draft(row: sqlite3.Row) -> dict:
         return {"number": row["id"], "id": f"T-{row['id']:04d}", "batch": row["batch"], "state": row["state"],
                 "draft": json.loads(row["body"]), "quotes": json.loads(row["quotes"]), "card": row["card"],
-                "commit": row["commit_id"]}
+                # A draft that the owner moved to a different repository has a commit of its own.
+                "commit": json.loads(row["body"]).get("commit") or row["commit_id"]}
 
     def batch(self, number: int) -> dict:
         row = self.db.execute("SELECT * FROM batch WHERE id=?", (number,)).fetchone()

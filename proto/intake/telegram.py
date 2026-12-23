@@ -33,7 +33,7 @@ COMPARE_AGAIN_SECONDS = 1800  # After an error, for example a usage limit.
 IDLE_SECONDS = 5
 KEPT_REPLIES = 20
 SLOW = ("plan", "build", "push")
-DRAFT_ORDERS = ("plan", "approve", "reject", "join", "split", "correct")
+DRAFT_ORDERS = ("plan", "approve", "reject", "join", "split", "correct", "move")
 PLAN_ORDERS = ("build", "push", "drop", "answer")
 
 
@@ -98,14 +98,20 @@ def pair(api: Api, code: str, timeout: int = POLL_SECONDS) -> dict:
 
 
 class Bot:
-    def __init__(self, api: Api | None, store: Store, config: pipeline.Config, owner: int, *,
+    def __init__(self, api: Api | None, store: Store, configs: list[pipeline.Config], owner: int, *,
                  run=pipeline.run, revise=pipeline.revise, clock=time.time, say=print, ask=claude_ask,
                  form_url: str = ""):
-        self.api, self.store, self.config, self.owner = api, store, config, owner
+        self.api, self.store, self.owner = api, store, owner
+        self.configs = {config.name: config for config in configs}  # One for each repository.
         self._run, self._revise, self._clock, self._say = run, revise, clock, say
         self._form_url, self._ask = form_url, ask
-        self._last_item = clock() if store.waiting() else None
+        waiting = len(store.waiting())
+        # The owner can still answer the question about the repository after a restart. Do not ask again.
+        self._last_item = clock() if waiting and store.get("inbox") != str(waiting) else None
         self._next_compare = 0.0
+        if configs[0].name:
+            store.name_repo(configs[0].name)
+        store.set("repos", json.dumps(list(self.configs)))
         self._error, self._made = "", 0  # Of the last action: the error, and the number of the new draft.
 
     # Output. Without a connection, the messages stay in the store in their order until the connection is good again.
@@ -174,7 +180,14 @@ class Bot:
         self._post("text", text, extra)
 
     def _row(self, number: int) -> dict:
-        return dict(self.store.draft(number), repeats=self.store.repeats(number))
+        return dict(self.store.draft(number), repeats=self.store.repeats(number), can_move=len(self.configs) > 1)
+
+    def _config(self, draft: int) -> pipeline.Config:
+        """Return the settings of the repository of a draft."""
+        name = self.store.draft(draft)["draft"].get("repo", "")
+        if name not in self.configs:
+            raise RepoError(f"The file bot.json has no repository with the name {name}.")
+        return self.configs[name]
 
     def _send_card(self, number: int) -> None:
         self._post("card", number)
@@ -252,7 +265,8 @@ class Bot:
     def _idle(self) -> None:
         """Read the inbox when the owner stopped sending. Compare the tasks that are new."""
         if self._last_item and self._clock() - self._last_item >= QUIET_SECONDS:
-            self.read_inbox()
+            self._last_item = None
+            self._read_or_ask()
         if not self._last_item and self._clock() >= self._next_compare and self.store.not_compared():
             self._find_repeats(asked=False)
 
@@ -274,7 +288,8 @@ class Bot:
         if text in ("/start", "/help"):
             self._send(cards.HELP)
         elif text == "/xong":
-            self.read_inbox()
+            self._last_item = None
+            self._read_or_ask()
         elif text == "/mau":
             self._send(cards.FORM_LINK.format(url=self._form_url) if self._form_url else cards.FORM_TEXT)
             for kind in forms.FIELDS:
@@ -307,18 +322,35 @@ class Bot:
         return None
 
     # Work
-    def read_inbox(self) -> str:
-        self._last_item = None
+    def _read_or_ask(self) -> None:
+        """Read the inbox. With more than one repository, ask the owner for the repository first."""
         count = len(self.store.waiting())
+        if len(self.configs) == 1:
+            self._read(next(iter(self.configs)))
+        elif count:
+            self.store.set("inbox", str(count))
+            self._send(cards.ASK_REPO.format(n=count), reply_markup=cards.repo_buttons("inbox", list(self.configs)))
+
+    def _read(self, repo: str, only: int = 0) -> str:
+        """Read the messages of the inbox as tasks for one repository."""
+        self._error, self._made = "", 0
+        if repo not in self.configs:
+            return "no_repo"
+        count = 1 if only else len(self.store.waiting())
+        if not only:
+            self._last_item = None
+            self.store.set("inbox", "")
         if not count:
             return ""
         self._send(cards.READING.format(n=count))
         try:
             with self._working("", "read"):
-                numbers, warnings = self._run(self.store, self.config)
+                numbers, warnings = self._run(self.store, self.configs[repo], self._ask, only)
         except (ClaudeError, RepoError) as error:
             self._error = str(error)
             self._send(cards.FAILED.format(error=error))
+            if len(self.configs) > 1:
+                self._read_or_ask()  # The messages are still in the inbox. The owner tries again with a button.
             return "error"
         if not numbers:
             self._send(cards.NOTHING)
@@ -338,7 +370,7 @@ class Bot:
             self._send(cards.COMPARING)
         try:
             with self._working("", "compare"):
-                found = repeats.compare_open(self.store, self.config.model, self._ask)
+                found = repeats.compare_open(self.store, next(iter(self.configs.values())).model, self._ask)
         except ClaudeError as error:
             self._next_compare = self._clock() + COMPARE_AGAIN_SECONDS
             if asked:
@@ -387,13 +419,24 @@ class Bot:
 
     def _button(self, query: dict) -> None:
         action, _, value = query.get("data", "").partition(":")
+        if action in ("inbox", "move"):
+            self.api.call("answerCallbackQuery", callback_query_id=query["id"])
+            if action == "inbox":
+                self._read(value)
+            else:
+                number, _, name = value.partition(":")
+                self._note("move", int(number), name)
+            return
         number, answer = int(value), ""
         if action in SLOW:
             # Answer first. Telegram shows an error on the phone when the answer comes late.
             self.api.call("answerCallbackQuery", callback_query_id=query["id"])
             self._start(action, number)
             return
-        if action == "ask":
+        if action == "repo":
+            text = cards.MOVE_REPO.format(id=self._name(action, number))
+            self._send(text, reply_markup=cards.repo_buttons(f"move:{number}", list(self.configs)))
+        elif action == "ask":
             found = pipeline.questions(self.store, number)
             self._send("\n".join([cards.ASK_BOSS, "", *found]) if found else cards.NO_QUESTIONS)
         else:
@@ -406,16 +449,18 @@ class Bot:
         try:
             order = json.loads(line)
             key, action, number = str(order["id"]), order["do"], int(order.get("number", 0))
-            note, name = str(order.get("note", "")).strip(), order.get("task", "")
+            note, name, repo = str(order.get("note", "")).strip(), order.get("task", ""), str(order.get("repo", ""))
         except (ValueError, TypeError, KeyError):
             self._say("Ignored an order of the app that has an error.")
             return
         if action == "add":
-            refused = self._add(note)
+            refused = self._add(note, repo)
+        elif action == "read":
+            refused = self._read(repo)
         elif action not in DRAFT_ORDERS + PLAN_ORDERS or self._name(action, number) != name:
             refused = "closed"  # The owner approved a different task than the number says.
-        elif action in ("correct", "answer"):
-            refused = self._note(action, number, note)
+        elif action in ("correct", "answer", "move"):
+            refused = self._note(action, number, repo if action == "move" else note)
         else:
             refused = self._start(action, number) if action in SLOW else self._act(action, number)
         reply = {"id": key, "result": refused or "done", "detail": self._error if refused == "error" else "",
@@ -423,14 +468,32 @@ class Bot:
         replies = json.loads(self.store.get("replies", "[]"))
         self.store.set("replies", json.dumps((replies + [reply])[-KEPT_REPLIES:]))
 
-    def _add(self, text: str) -> str:
-        """Read a request that the owner wrote in the app."""
+    def _add(self, text: str, repo: str) -> str:
+        """Read a request that the owner wrote in the app. Messages from the phone stay in the inbox."""
         self._error, self._made = "", 0
         if not text:
             return "nothing"
+        if repo not in self.configs:
+            return "no_repo"
         self.store.add_item(text, None)
-        # When messages arrive from the phone at this time, read all of them together a little later.
-        return "" if self._last_item else self.read_inbox()
+        return self._read(repo, self.store.newest_item())
+
+    def _move(self, number: int, repo: str) -> str:
+        """Give a draft to a different repository."""
+        row = self.store.draft(number)
+        if repo not in self.configs:
+            return "no_repo"
+        if row["state"] != "draft" or row["draft"].get("repo") == repo:
+            return "closed"
+        self._send(cards.MOVING.format(id=row["id"], repo=repo))
+        with self._working(row["id"], "revise"):
+            new = pipeline.move(self.store, self.configs[repo], number, self._ask)
+        if not new:
+            return "closed"
+        self._made = new
+        self._refresh_card(number)
+        self._send_card(new)
+        return ""
 
     def _approve(self, number: int) -> str:
         row = self.store.draft(number)
@@ -470,7 +533,7 @@ class Bot:
             return "closed"
         self._send(cards.REVISING.format(id=row["id"]))
         with self._working(row["id"], "revise"):
-            new = self._revise(self.store, self.config, number, note)
+            new = self._revise(self.store, self._config(number), number, note)
         if not new:
             return "closed"
         self._made = new
@@ -484,7 +547,7 @@ class Bot:
             return "closed"
         with self._working(row["id"], "plan"):
             self._progress(row["id"])("plan")
-            new = rpi.revise_plan(self.store, self.config, number, note, self._ask, self._progress(row["id"]))
+            new = rpi.revise_plan(self.store, self._config(row["draft"]), number, note, self._ask, self._progress(row["id"]))
         if not new:
             return "closed"
         self._refresh_plan(number)
@@ -497,7 +560,7 @@ class Bot:
         if row is None:
             return "closed"
         with self._working(row["id"], "research"):
-            plan = rpi.make_plan(self.store, self.config, number, self._ask, self._progress(row["id"]))
+            plan = rpi.make_plan(self.store, self._config(number), number, self._ask, self._progress(row["id"]))
         if plan is None:
             return "missing" if row["draft"].get("missing") else "closed"
         self._refresh_card(number)
@@ -510,7 +573,7 @@ class Bot:
         if row is None:
             return "closed"
         with self._working(row["id"], "build"):
-            result = rpi.build(self.store, self.config, number, self._ask, self._progress(row["id"]))
+            result = rpi.build(self.store, self._config(row["draft"]), number, self._ask, self._progress(row["id"]))
         if result is None:
             return "answer_first" if rpi.blocked(row) and row["state"] == "waiting" else "closed"
         self._send(cards.result_card(self.store.plan(number)), parse_mode="HTML")

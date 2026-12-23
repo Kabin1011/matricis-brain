@@ -133,7 +133,7 @@ def task_markdown(row: dict, repeats: list[dict] = ()) -> str:
              for place in draft.get("where", [])]
     ask = [f"{'(blocking) ' if item['blocking'] else ''}{item['text']}" for item in draft["questions"]]
     lines = [
-        f"# {row['id']} {draft['title']}", "",
+        f"# {row['id']} {draft['title']}", "", *([f"Repository: {draft['repo']}."] if draft.get("repo") else []),
         f"Type: {draft['type']}. Size: {draft.get('size', 'not known')}. State: {row['state']}.",
         f"Repository commit that was read: {row.get('commit') or 'none'}.", "",
         "## What", draft["what"], "", "## Why", draft["why"], "",

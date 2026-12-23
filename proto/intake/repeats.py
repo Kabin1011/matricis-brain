@@ -99,19 +99,22 @@ def find(tasks: list[dict], new: list[str], ask, model_name: str) -> tuple[dict[
     return found, [dict(stats, step="compare")]
 
 
-def open_entries(store: Store) -> tuple[list[dict], dict[str, dict]]:
-    """Return the open tasks for `find`, and their rows. A task with a plan is before all others: it must stay."""
-    rows = store.open_drafts()[-MAX_TASKS:]
+def open_entries(store: Store, repo: str) -> tuple[list[dict], dict[str, dict]]:
+    """Return the open tasks of one repository for `find`, and their rows.
+
+    A task with a plan is before all others: it must stay.
+    """
+    rows = [row for row in store.open_drafts() if row["draft"].get("repo", "") == repo][-MAX_TASKS:]
     rows.sort(key=lambda row: (row["state"] == "draft", row["number"]))
     return [_entry(row["id"], row["batch"], row["draft"], row["quotes"]) for row in rows], {row["id"]: row for row in rows}
 
 
-def compare_new(store: Store, drafts: list[dict], messages: list[dict], ask, model_name: str):
+def compare_new(store: Store, drafts: list[dict], messages: list[dict], ask, model_name: str, repo: str):
     """Compare new drafts with the open tasks and with each other. The key of a new draft is N1, N2 and so on.
 
     A failure must not stop the new drafts. Return the matches, the statistics and the warnings.
     """
-    tasks, _ = open_entries(store)
+    tasks, _ = open_entries(store, repo)
     if not tasks and not any("form" in draft for draft in drafts):
         return {}, [], []  # All drafts come from one chat, and the first step separated them already.
     new = [_entry(f"N{number}", 0, draft, model.quotes(draft, messages)) for number, draft in enumerate(drafts, 1)]
@@ -131,11 +134,18 @@ class Found:
 
 
 def compare_open(store: Store, model_name: str, ask=claude_cli.ask) -> Found:
-    """Compare all open tasks with each other, and join the certain repeats."""
-    tasks, rows = open_entries(store)
-    everything = [row["number"] for row in store.open_drafts()]
-    pairs, _ = find(tasks, list(rows), ask, model_name)
+    """Compare the open tasks of each repository with each other, and join the certain repeats."""
     result = Found()
+    everything = store.open_drafts()
+    for repo in sorted({row["draft"].get("repo", "") for row in everything}):
+        _compare_repo(store, repo, model_name, ask, result)
+    store.set_compared([row["number"] for row in everything])
+    return result
+
+
+def _compare_repo(store: Store, repo: str, model_name: str, ask, result: Found) -> None:
+    tasks, rows = open_entries(store, repo)
+    pairs, _ = find(tasks, list(rows), ask, model_name)
     for key, item in pairs.items():
         row, first = rows[key], rows[item["same_as"]]
         if first["number"] in row["draft"].get("not_same", []) or row["number"] in first["draft"].get("not_same", []):
@@ -149,8 +159,6 @@ def compare_open(store: Store, model_name: str, ask=claude_cli.ask) -> Found:
             result.joined.append(row["number"])
         else:
             (result.known if known else result.possible).append(row["number"])
-    store.set_compared(everything)
-    return result
 
 
 def same(number: int, item: dict) -> dict:

@@ -160,6 +160,9 @@ fn bot(folder: &Path, conn: Option<&Connection>) -> Result<Value, String> {
         "work": work,
         "telegram": read("telegram")? != "off",
         "replies": parse(read("replies")?),
+        "repos": parse(read("repos")?),
+        // Number of messages for which the bot does not know the repository.
+        "inbox": read("inbox")?.parse().unwrap_or(0),
     }))
 }
 
@@ -262,6 +265,7 @@ fn summary(draft: &Draft, plans: &[Plan], bot: &Value) -> Value {
         "step": step,
         "title": draft.body["title"].as_str().unwrap_or("This task cannot be read"),
         "type": draft.body["type"],
+        "repo": draft.body["repo"],
         "column": column,
         "note": note,
         "plan_state": plan.map(|p| p.state.as_str()),

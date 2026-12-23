@@ -272,7 +272,7 @@ async fn the_state_of_the_bot_is_visible() {
         .duration_since(std::time::UNIX_EPOCH)
         .unwrap()
         .as_secs();
-    add_draft(&conn, 1, "draft", json!({"title": "A"}));
+    add_draft(&conn, 1, "draft", json!({"title": "A", "repo": "web"}));
     std::fs::write(app.home.path.join("bot.json"), "{}").unwrap();
     set(
         "work",
@@ -289,6 +289,7 @@ async fn the_state_of_the_bot_is_visible() {
     let running = app.get("/v0/ui/tasks").await;
     assert_eq!(running["bot"]["state"], "running");
     assert_eq!(running["tasks"][0]["column"], "working");
+    assert_eq!(running["tasks"][0]["repo"], "web");
     assert_eq!(app.get("/v0/ui/tasks/1").await["step"], "research");
     assert_eq!(
         running["bot"]["telegram"], true,
@@ -300,7 +301,11 @@ async fn the_state_of_the_bot_is_visible() {
         "replies",
         json!([{"id": "a", "result": "done"}]).to_string(),
     );
+    set("repos", json!(["web", "server"]).to_string());
+    set("inbox", "3".to_owned());
     let bot = &app.get("/v0/ui/tasks").await["bot"];
+    assert_eq!(bot["repos"][1], "server");
+    assert_eq!(bot["inbox"], 3);
     assert_eq!(bot["telegram"], false);
     assert_eq!(bot["replies"][0]["result"], "done");
 }

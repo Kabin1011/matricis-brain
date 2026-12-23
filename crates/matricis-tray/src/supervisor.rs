@@ -82,6 +82,7 @@ pub fn page_order(text: &str) -> Option<PageOrder> {
     let number = order["number"].as_i64().unwrap_or(0);
     let task = order["task"].as_str().unwrap_or("");
     let note = order["note"].as_str().unwrap_or("");
+    let repo = order["repo"].as_str().unwrap_or("");
     let known_task = task
         .strip_prefix("T-")
         .is_some_and(|digits| !digits.is_empty() && digits.bytes().all(|b| b.is_ascii_digit()));
@@ -93,18 +94,23 @@ pub fn page_order(text: &str) -> Option<PageOrder> {
             "Do you want to push the branch of {task} to the remote repository?\n\nThis makes no pull request and no merge."
         )),
         "plan" | "approve" | "reject" | "join" | "split" | "correct" | "drop" | "answer" => None,
-        "add" => None,
+        "add" | "read" | "move" => None,
         _ => return None,
     };
     if id.is_empty()
         || id.len() > 40
         || !id.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-')
         || note.chars().count() > LONGEST_NOTE
-        || (action != "add" && !known_task)
+        || (!matches!(action, "add" | "read") && !known_task)
+        || repo.len() > 30
+        || !repo
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b"_.-".contains(&b))
     {
         return None;
     }
-    let line = json!({"id": id, "do": action, "number": number, "task": task, "note": note});
+    let line =
+        json!({"id": id, "do": action, "number": number, "task": task, "note": note, "repo": repo});
     Some(PageOrder {
         id: id.to_owned(),
         line: line.to_string(),
@@ -595,6 +601,10 @@ mod tests {
             assert_eq!(order(action, task, id), None, "{action} {task} {id}");
         }
         assert_eq!(page_order("x"), None);
+        let read =
+            |repo: &str| page_order(&json!({"id": "a", "do": "read", "repo": repo}).to_string());
+        assert!(read("web").unwrap().line.contains("\"repo\":\"web\""));
+        assert_eq!(read("a b"), None);
         let long = json!({"id": "a", "do": "add", "note": "x".repeat(LONGEST_NOTE + 1)});
         assert_eq!(page_order(&long.to_string()), None);
     }
