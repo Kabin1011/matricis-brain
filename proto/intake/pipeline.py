@@ -80,6 +80,7 @@ class Config:
     model: str = "sonnet"
     skip: tuple[str, ...] = ()  # Paths that the code step must not see, for example build output.
     setup: tuple[str, ...] = ()  # Commands that prepare the folder of the build step, for example "npm ci".
+    generate: tuple[str, ...] = ()  # Commands that write generated files. The commit includes these files.
     checks: tuple[str, ...] = ()  # Commands that must pass after the build step.
 
 

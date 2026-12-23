@@ -6,9 +6,9 @@
   python proto/intake/intake.py show|approve|reject <number>
   python proto/intake/intake.py edit <number> "<note>"
   python proto/intake/intake.py bot [--repo <path>] [--ref origin/main] [--skip <path>] [--form-url <link>]
-         [--setup <command>] [--check <command>]
+         [--setup <command>] [--generate <command>] --check <command>
   python proto/intake/intake.py plan <draft number> --repo <path> [...]
-  python proto/intake/intake.py build <plan number> --repo <path> [--setup <command>] [--check <command>]
+  python proto/intake/intake.py build <plan number> --repo <path> [--setup <command>] [--generate <command>] --check <command>
   python proto/intake/intake.py form <file.html>
 
 The command "plan" does the research and writes the plan. It changes no code.
@@ -57,9 +57,11 @@ def parser() -> argparse.ArgumentParser:
             command.add_argument("pictures", nargs="*", type=Path)
         if name == "bot":
             command.add_argument("--form-url", default="", help="Link to the page with the two forms.")
-        if name in ("bot", "build"):
+        if name in ("bot", "plan", "build"):
             command.add_argument("--setup", action="append", default=[], metavar="COMMAND",
                                  help="Command that prepares the folder of a build, for example \"npm ci\".")
+            command.add_argument("--generate", action="append", default=[], metavar="COMMAND",
+                                 help="Command that writes generated files. The commit includes these files.")
             command.add_argument("--check", action="append", default=[], metavar="COMMAND",
                                  help="Command that must pass after a build, for example \"npm test\".")
         if name in ("edit", "plan", "build"):
@@ -111,7 +113,8 @@ def main(argv: list[str] | None = None) -> int:
     try:
         if args.command in ("read", "bot", "edit", "plan", "build"):
             config = pipeline.Config(args.repo, args.ref, args.model, tuple(args.skip),
-                                     tuple(getattr(args, "setup", ())), tuple(getattr(args, "check", ())))
+                                     tuple(getattr(args, "setup", ())), tuple(getattr(args, "generate", ())),
+                                     tuple(getattr(args, "check", ())))
         if args.command == "read":
             if args.text:
                 store.add_item(args.text.read_text(encoding="utf-8-sig"), None)

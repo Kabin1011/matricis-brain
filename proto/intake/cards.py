@@ -161,10 +161,11 @@ def result_card(row: dict) -> str:
         lines = [f"<b>{row['id']} · {head}</b>", f"Branch: {escape(row['branch'])} ({result['commit'][:8] or 'không có commit'})",
                  "", escape(_cut(result["report"]["summary"], int(600 * scale)))]
         for title, items, count, size in [
-            ("Kiểm tra", checks or ["Chưa có lệnh kiểm tra nào được cấu hình, nên chưa có bằng chứng là code chạy đúng."], 6, 500),
+            ("Kiểm tra", checks or ["Chưa chạy lệnh kiểm tra nào."], 8, 500),
             ("Bước chưa xong", steps, 6, 250), ("Khác với plan", result["report"]["differences"], 5, 250),
             ("File ngoài plan", result["outside_plan"], 8, 150),
             ("Có trong plan nhưng chưa sửa", result["not_touched"], 8, 150), ("File bị xoá", result["deleted"], 8, 150),
+            ("Lệnh kiểm tra làm đổi, đã trả lại như cũ", result["changed_by_checks"], 5, 150),
             ("File đã đổi", [f"{state} {path}" for state, path in result["files"]], 12, 150),
             ("Chưa được kiểm tra", result["report"]["not_checked"], 4, 200),
         ]:

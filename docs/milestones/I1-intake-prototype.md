@@ -55,7 +55,10 @@ The owner asked for this sequence on 23 December 2026, with one condition: the b
 
 - A blocking question in the plan removes the approval button. The owner replies to the card, and the bot makes a new plan.
 - The program checks that each requirement has a step and a test, and that each path of the research exists.
-- The model cannot run commands. The program runs the commands from `--setup` and `--check`. The owner sets them.
+- The program also checks that each requirement quotes true words of the task, and that a step names files and not folders.
+- The model cannot run commands. The program runs the commands from `--setup`, `--generate` and `--check`. The owner
+  sets them. The commit includes files from `--generate`. It does not include files that a setup or a check makes.
+  A build without a check command does not start.
   When a check fails, the model gets the output and repairs the code, two times or fewer.
 - The report comes from git and from the checks: files outside the plan, planned files without a change, deleted files,
   and failed checks. The push button appears only when all checks pass.
@@ -65,7 +68,13 @@ The owner asked for this sequence on 23 December 2026, with one condition: the b
 Limits: a check runs code that the model wrote, with the rights of the owner's account. The bot does one job at a time.
 The steps for simulated user behaviour and for a drift report after the merge do not exist yet.
 
-## Live test
+Live test, 23 December 2026: a filled bug form about a private repository. The research and the plan needed 77 seconds
+and 0.24 USD at API prices. The main cause was correct. Four faults were in the plan: a missing generated file, a folder
+in place of a file name, an invented quote, and a rule conflict without a blocking question. The program now finds the
+second and the third fault. The instructions of the model now cover the first and the fourth.
+The build step has no live test with a real model yet.
+
+## Live test of the chat steps
 
 The test used two real screenshots and a private repository with about 1,100 files. The model was Sonnet.
 The author wrote 15 expected results before the first run.

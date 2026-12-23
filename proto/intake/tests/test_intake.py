@@ -420,10 +420,12 @@ class RpiTests(Base):
 
     def test_plan_warnings(self):
         bad = plan()
-        bad["steps"][0]["requirements"], bad["tests"] = ["R9"], []
+        bad["steps"][0].update(requirements=["R9"], files=["src"])
+        bad["requirements"][0]["source"], bad["tests"] = "Giờ mới (và nhanh hơn)", []
         rpi.make_plan(self.store, self.config, 1, FakeClaude(research("ghost.py"), bad))
         text = " ".join(self.store.plan(1)["warnings"])
-        for part in ("ghost.py", "R1 has no step", "R1 has no test", "R9"):
+        for part in ("ghost.py", "R1 has no step", "R1 has no test", "R9", "one file: src",
+                     "words that are not in the task: Giờ mới (và"):
             self.assertIn(part, text)
 
     def test_task_that_names_a_branch_starts_from_it(self):
@@ -478,12 +480,37 @@ class RpiTests(Base):
         self.assertFalse(rpi.push(self.store, 1))
         self.assertIn("CHƯA ĐẠT", cards.result_card(self.store.plan(1)))
 
+    def test_commit_has_generated_files_but_not_the_waste_of_a_check(self):
+        rpi.make_plan(self.store, self.config, 1, FakeClaude(research(), plan()))
+        write = f'"{sys.executable}" -c "open(\'{{}}\', \'w\').write(\'x\')"'
+        config = pipeline.Config(self.clone, setup=(write.format("cache 1.tmp"),), generate=(write.format("made.sql"),),
+                                 checks=(PASSES, write.format("waste.tmp"), write.format("other.txt")))
+        (self.origin / "other.txt").write_text("keep")
+        git(self.origin, "add", ".")
+        git(self.origin, "commit", "-qm", "second")
+        git(self.clone, "pull", "-q")
+        self.store.move_plan(1, "waiting", "replaced")
+        self.store.db.execute("UPDATE draft SET state='draft'")
+        rpi.make_plan(self.store, config, 1, FakeClaude(research(), plan()))
+        result = rpi.build(self.store, config, 2, FakeClaude(edit()))
+        self.assertTrue(result["passed"], result["checks"])
+        self.assertEqual([path for _, path in result["files"]], ["made.sql", "src/clock.py"])
+        self.assertEqual(result["changed_by_checks"], ["other.txt"])
+        shown = repo.git(Path(result["folder"]), "show", "--name-only", "--format=", "HEAD").split()
+        self.assertEqual(shown, ["made.sql", "src/clock.py"])
+
+    def test_build_without_a_check_is_refused(self):
+        rpi.make_plan(self.store, self.config, 1, FakeClaude(research(), plan()))
+        with self.assertRaisesRegex(repo.RepoError, "--check"):
+            rpi.build(self.store, pipeline.Config(self.clone), 1, FakeClaude())
+        self.assertEqual(self.store.plan(1)["state"], "waiting")
+
     def test_error_in_a_build_leaves_the_plan_open(self):
         rpi.make_plan(self.store, self.config, 1, FakeClaude(research(), plan()))
         with self.assertRaises(claude_cli.ClaudeError):
             rpi.build(self.store, self.config, 1, FakeClaude(claude_cli.ClaudeError("limit")))
         with self.assertRaises(repo.RepoError):
-            rpi.build(self.store, pipeline.Config(self.clone, setup=("exit 3",)), 1, FakeClaude())
+            rpi.build(self.store, pipeline.Config(self.clone, setup=("exit 3",), checks=(PASSES,)), 1, FakeClaude())
         self.assertEqual(self.store.plan(1)["state"], "waiting")
 
 

@@ -140,16 +140,31 @@ def workspace(repo: Path, commit: str, branch: str, folder: Path) -> None:
     git(folder, "checkout", "-q", "-b", branch, commit, timeout=300)
 
 
+def ignore_new_files(folder: Path) -> None:
+    """Keep the files that a command made out of the commit, for example a cache."""
+    names = [name for name in git(folder, "ls-files", "--others", "--exclude-standard", "-z").split("\0") if name]
+    with (folder / ".git" / "info" / "exclude").open("a", encoding="utf-8", newline="\n") as file:
+        file.writelines("/" + re.sub(r"([\\*?\[\]#! ])", r"\\\1", name) + "\n" for name in names)
+
+
 def changes(folder: Path, commit: str) -> list[tuple[str, str]]:
-    """Return the state letter and the path of each file that differs from `commit`."""
+    """Stage all changes. Return the state letter and the path of each file that differs from `commit`."""
     git(folder, "add", "-A", timeout=300)
     lines = git(folder, "diff", "--cached", "--name-status", "--no-renames", "-z", commit).split("\0")
     return list(zip(lines[::2], lines[1::2]))
 
 
+def undo_unstaged(folder: Path) -> list[str]:
+    """Put back the files that a check changed after `changes`. Return their paths."""
+    names = [name for name in git(folder, "diff", "--name-only", "-z").split("\0") if name]
+    if names:
+        git(folder, "checkout", "-q", "--", ".", timeout=300)
+    ignore_new_files(folder)
+    return names
+
+
 def save(folder: Path, message: str) -> str:
-    """Commit all changes. Return the commit."""
-    git(folder, "add", "-A", timeout=300)
+    """Commit the staged changes. Return the commit."""
     git(folder, "commit", "-q", "-m", message, timeout=300)
     return git(folder, "rev-parse", "HEAD")
 
