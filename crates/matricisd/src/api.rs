@@ -1223,11 +1223,9 @@ mod tests {
     /// list, because a page with the component changes replaces it.
     #[test]
     fn dashboard_pages_share_the_theme() {
-        for html in [TASKS_HTML] {
-            assert_eq!(html.matches(UI_THEME_SLOT).count(), 1);
-            assert!(!html.contains("--bg:"));
-            assert!(ui_page(html, &HeaderMap::new(), "").contains(UI_THEME));
-        }
+        assert_eq!(TASKS_HTML.matches(UI_THEME_SLOT).count(), 1);
+        assert!(!TASKS_HTML.contains("--bg:"));
+        assert!(ui_page(TASKS_HTML, &HeaderMap::new(), "").contains(UI_THEME));
     }
 
     fn headers(site: &str, dest: &str) -> HeaderMap {
