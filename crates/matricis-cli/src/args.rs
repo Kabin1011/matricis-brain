@@ -30,6 +30,8 @@ pub enum Command {
     DaemonStatus,
     Install {
         dry_run: bool,
+        /// Stop the bot also when it works on a task.
+        force: bool,
     },
     Uninstall {
         dry_run: bool,
@@ -51,7 +53,7 @@ Usage:
   matricis import-behaviour <jsonl>         Import behaviour text from JSONL.
   matricis ui [--print-url]                Open the local dashboard.
   matricis daemon start|stop|status        Control the daemon (matricisd).
-  matricis install [--dry-run]             Copy the programs, add the hooks and the autostart entry.
+  matricis install [--dry-run] [--force]   Install this version and start it. MatricisSetup.exe does this.
   matricis uninstall [--dry-run]           Remove the hooks and the autostart entry.
   matricis mcp                             Run the MCP server on stdio (tool matricis_route).
   matricis --help | --version
@@ -113,15 +115,16 @@ fn parse_route(args: &[String]) -> Result<Command, String> {
     Ok(Command::Route { query, repo, k })
 }
 
-fn parse_flags_dry_run(args: &[String], name: &str) -> Result<bool, String> {
-    let mut dry_run = false;
-    for arg in args {
-        match arg.as_str() {
-            "--dry-run" => dry_run = true,
-            other => return Err(format!("Unknown argument for {name}: {other}")),
-        }
+/// Read arguments that are flags only. Return for each known flag if it is present.
+fn parse_flags<const N: usize>(
+    args: &[String],
+    command: &str,
+    known: [&str; N],
+) -> Result<[bool; N], String> {
+    if let Some(other) = args.iter().find(|arg| !known.contains(&arg.as_str())) {
+        return Err(format!("Unknown argument for {command}: {other}"));
     }
-    Ok(dry_run)
+    Ok(known.map(|flag| args.iter().any(|arg| arg == flag)))
 }
 
 fn parse_summarize(args: &[String]) -> Result<Command, String> {
@@ -215,12 +218,14 @@ pub fn parse(args: &[String]) -> Result<Command, String> {
             [word] if word == "status" => Ok(Command::DaemonStatus),
             _ => Err("Use: matricis daemon start|stop|status".into()),
         },
-        "install" => Ok(Command::Install {
-            dry_run: parse_flags_dry_run(rest, "install")?,
-        }),
-        "uninstall" => Ok(Command::Uninstall {
-            dry_run: parse_flags_dry_run(rest, "uninstall")?,
-        }),
+        "install" => {
+            let [dry_run, force] = parse_flags(rest, "install", ["--dry-run", "--force"])?;
+            Ok(Command::Install { dry_run, force })
+        }
+        "uninstall" => {
+            let [dry_run] = parse_flags(rest, "uninstall", ["--dry-run"])?;
+            Ok(Command::Uninstall { dry_run })
+        }
         other => Err(format!("Unknown command: {other}. Run: matricis --help")),
     }
 }
@@ -279,10 +284,14 @@ mod tests {
         assert!(p(&["daemon", "x"]).is_err());
         assert_eq!(
             p(&["install", "--dry-run"]),
-            Ok(Command::Install { dry_run: true })
+            Ok(Command::Install {
+                dry_run: true,
+                force: false
+            })
         );
         assert_eq!(p(&["uninstall"]), Ok(Command::Uninstall { dry_run: false }));
-        assert!(p(&["install", "--force"]).is_err());
+        assert!(p(&["install", "--forced"]).is_err());
+        assert!(p(&["uninstall", "--force"]).is_err());
         assert_eq!(p(&["ui"]), Ok(Command::Ui { print_url: false }));
         assert_eq!(
             p(&["ui", "--print-url"]),

@@ -855,17 +855,18 @@ checksum = "47e1ffaa40ddd1f3ed91f717a33c8c0ee23fff369e3aa8772b9605cc1d22f4c3"
 
 [[package]]
 name = "matricis-cli"
-version = "0.0.1"
+version = "0.1.0"
 dependencies = [
  "chrono",
  "matricis-core",
  "matricisd",
  "serde_json",
+ "sha2",
 ]
 
 [[package]]
 name = "matricis-core"
-version = "0.0.1"
+version = "0.1.0"
 dependencies = [
  "chrono",
  "hex",
@@ -877,14 +878,22 @@ dependencies = [
 
 [[package]]
 name = "matricis-hook"
-version = "0.0.1"
+version = "0.1.0"
 dependencies = [
  "serde_json",
 ]
 
 [[package]]
+name = "matricis-setup"
+version = "0.1.0"
+dependencies = [
+ "matricis-cli",
+ "winresource",
+]
+
+[[package]]
 name = "matricis-tray"
-version = "0.0.1"
+version = "0.1.0"
 dependencies = [
  "matricis-cli",
  "matricisd",
@@ -896,7 +905,7 @@ dependencies = [
 
 [[package]]
 name = "matricisd"
-version = "0.0.1"
+version = "0.1.0"
 dependencies = [
  "axum",
  "chrono",

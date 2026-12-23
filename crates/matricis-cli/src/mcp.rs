@@ -44,7 +44,7 @@ pub fn handle_line(
             json!({
                 "protocolVersion": version,
                 "capabilities": {"tools": {}},
-                "serverInfo": {"name": "matricis", "version": env!("CARGO_PKG_VERSION")},
+                "serverInfo": {"name": "matricis", "version": matricis_core::VERSION},
                 "instructions": "Call matricis_route with the task text before you search the repository. It returns the relevant subfolders."
             })
         }

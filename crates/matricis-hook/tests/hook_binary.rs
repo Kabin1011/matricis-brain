@@ -1,7 +1,8 @@
 //! Integration tests: run the built binary against a fake daemon on 127.0.0.1.
+use std::fs::File;
 use std::io::{Read, Write};
 use std::net::{TcpListener, TcpStream};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{mpsc, Mutex};
@@ -13,19 +14,47 @@ static COUNTER: AtomicUsize = AtomicUsize::new(0);
 static RUN_LOCK: Mutex<()> = Mutex::new(());
 const TOKEN: &str = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
 
-/// Make a fresh temp folder with `config.toml` and `token`.
-fn temp_home(port: u16) -> PathBuf {
-    let n = COUNTER.fetch_add(1, Ordering::SeqCst);
-    let dir = std::env::temp_dir().join(format!("matricis-hook-test-{}-{n}", std::process::id()));
-    std::fs::create_dir_all(&dir).unwrap();
-    std::fs::write(dir.join("config.toml"), format!("port = {port}\n")).unwrap();
-    std::fs::write(dir.join("token"), format!("{TOKEN}\n")).unwrap();
-    hold_lock(&dir);
-    dir
+/// A temp folder of the daemon. The drop deletes it.
+struct Home {
+    dir: PathBuf,
+    lock: Option<File>,
 }
 
-/// Act like a running daemon: hold daemon.lock open with no sharing until the test process stops.
-fn hold_lock(dir: &std::path::Path) {
+impl Home {
+    /// Make a folder with `config.toml` and `token`, but no running daemon.
+    fn without_daemon(port: u16) -> Self {
+        let n = COUNTER.fetch_add(1, Ordering::SeqCst);
+        let dir =
+            std::env::temp_dir().join(format!("matricis-hook-test-{}-{n}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("config.toml"), format!("port = {port}\n")).unwrap();
+        std::fs::write(dir.join("token"), format!("{TOKEN}\n")).unwrap();
+        Self { dir, lock: None }
+    }
+}
+
+impl std::ops::Deref for Home {
+    type Target = Path;
+    fn deref(&self) -> &Path {
+        &self.dir
+    }
+}
+
+impl Drop for Home {
+    fn drop(&mut self) {
+        self.lock = None;
+        let _ = std::fs::remove_dir_all(&self.dir);
+    }
+}
+
+fn temp_home(port: u16) -> Home {
+    let mut home = Home::without_daemon(port);
+    home.lock = Some(hold_lock(&home));
+    home
+}
+
+/// Act like a running daemon: hold daemon.lock open with no sharing.
+fn hold_lock(dir: &Path) -> File {
     let mut options = std::fs::OpenOptions::new();
     options.read(true).write(true).create(true).truncate(false);
     #[cfg(windows)]
@@ -33,8 +62,7 @@ fn hold_lock(dir: &std::path::Path) {
         use std::os::windows::fs::OpenOptionsExt;
         options.share_mode(0);
     }
-    let file = options.open(dir.join("daemon.lock")).unwrap();
-    Box::leak(Box::new(file));
+    options.open(dir.join("daemon.lock")).unwrap()
 }
 
 /// Read one HTTP request (head and body) from the stream.
@@ -90,7 +118,7 @@ fn fake_daemon(reply_body: String, delay: Duration) -> (u16, mpsc::Receiver<Stri
 }
 
 /// Run the binary. Return stdout, exit code and elapsed time.
-fn run_hook(home: &PathBuf, tool: &str, stdin: &str) -> (String, Option<i32>, Duration) {
+fn run_hook(home: &Path, tool: &str, stdin: &str) -> (String, Option<i32>, Duration) {
     let _guard = RUN_LOCK.lock().unwrap_or_else(|e| e.into_inner());
     let start = Instant::now();
     let mut child = Command::new(env!("CARGO_BIN_EXE_matricis-hook"))
@@ -170,31 +198,14 @@ fn none_path() {
     assert!(stdout.is_empty());
 }
 
+/// Only Windows has the check of `daemon.lock`.
+#[cfg(windows)]
 #[test]
 fn no_daemon_lock_fails_open_fast() {
     // A port that listens but never answers: the hook must not wait for the TCP budget.
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();
     let port = listener.local_addr().unwrap().port();
-    let n = COUNTER.fetch_add(1, Ordering::SeqCst);
-    let home =
-        std::env::temp_dir().join(format!("matricis-hook-nolock-{}-{n}", std::process::id()));
-    std::fs::create_dir_all(&home).unwrap();
-    std::fs::write(
-        home.join("config.toml"),
-        format!(
-            "port = {port}
-"
-        ),
-    )
-    .unwrap();
-    std::fs::write(
-        home.join("token"),
-        format!(
-            "{TOKEN}
-"
-        ),
-    )
-    .unwrap();
+    let home = Home::without_daemon(port);
     let (stdout, code, elapsed) = run_hook(&home, "claude_code", PRE_TOOL);
     assert_eq!(code, Some(0));
     assert!(stdout.is_empty());
@@ -241,7 +252,7 @@ fn missing_token_fails_open() {
 fn missing_argument_fails_open() {
     let home = temp_home(1);
     let output = Command::new(env!("CARGO_BIN_EXE_matricis-hook"))
-        .env("MATRICIS_HOME", &home)
+        .env("MATRICIS_HOME", &home.dir)
         .stdin(Stdio::null())
         .output()
         .unwrap();

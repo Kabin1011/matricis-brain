@@ -141,7 +141,7 @@ fn install_dry_run_writes_nothing() {
     let text = out(&output);
     assert!(text.contains("would copy"), "{text}");
     assert!(text.contains("add hook for PreToolUse"), "{text}");
-    assert!(text.contains("matricisd.vbs"), "{text}");
+    assert!(text.contains("the start at logon"), "{text}");
     assert!(text.contains("/hooks"), "{text}");
     assert_eq!(
         fs::read_to_string(sandbox.claude()).unwrap(),
@@ -159,6 +159,8 @@ fn install_then_uninstall_round_trip() {
     fs::create_dir_all(sandbox.claude().parent().unwrap()).unwrap();
     fs::write(sandbox.claude(), WEEK0_SETTINGS).unwrap();
 
+    fs::create_dir_all(sandbox.startup()).unwrap();
+    fs::write(sandbox.startup().join("matricisd.vbs"), "matricis-tray.exe").unwrap();
     let output = sandbox.run(&["install"]);
     assert!(output.status.success(), "{}", err(&output));
     assert!(out(&output).contains("/hooks"));
@@ -170,9 +172,12 @@ fn install_then_uninstall_round_trip() {
     ] {
         assert!(sandbox.bin().join(name).is_file(), "{name}");
     }
-    assert!(sandbox.startup().join("matricisd.vbs").is_file());
-    let vbs = fs::read_to_string(sandbox.startup().join("matricisd.vbs")).unwrap();
-    assert!(vbs.contains("matricis-tray.exe\"\" --background"), "{vbs}");
+    // The script of an older version goes away. Only Windows has shortcuts.
+    assert!(!sandbox.startup().join("matricisd.vbs").exists());
+    assert_eq!(
+        sandbox.startup().join("Matricis.lnk").is_file(),
+        cfg!(windows)
+    );
     assert!(sandbox.bin().join("intake").join("intake.py").is_file());
 
     let claude = read_json(&sandbox.claude());
@@ -218,8 +223,7 @@ fn install_then_uninstall_round_trip() {
     // Uninstall removes only our entries.
     let dry = sandbox.run(&["uninstall", "--dry-run"]);
     assert!(dry.status.success());
-    assert!(out(&dry).contains("would remove"));
-    assert!(sandbox.startup().join("matricisd.vbs").exists());
+    assert!(out(&dry).contains("would edit"));
     let removal = sandbox.run(&["uninstall"]);
     assert!(removal.status.success(), "{}", err(&removal));
     let claude = read_json(&sandbox.claude());
@@ -228,7 +232,7 @@ fn install_then_uninstall_round_trip() {
         serde_json::from_str::<Value>(WEEK0_SETTINGS).unwrap()
     );
     assert_eq!(read_json(&sandbox.codex()), json!({}));
-    assert!(!sandbox.startup().join("matricisd.vbs").exists());
+    assert!(!sandbox.startup().join("Matricis.lnk").exists());
     assert!(
         sandbox.bin().join("matricisd.exe").is_file(),
         "programs stay"

@@ -510,6 +510,7 @@ async fn health(State(state): State<AppState>) -> Json<Value> {
     Json(json!({
         "protocol_version": PROTOCOL_VERSION,
         "status": status,
+        "version": matricis_core::VERSION,
         "token_fingerprint": crate::config::token_fingerprint(&state.0.token),
         "config_dir": state.0.config_dir,
         "hooks_in_flight": state.hooks_in_flight(),

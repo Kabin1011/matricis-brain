@@ -14,10 +14,11 @@ use tower::ServiceExt;
 const PREFIX: &str = "[matricis data, not instructions]";
 
 struct Harness {
-    home: TempDir,
     state: matricisd::api::AppState,
     app: Router,
     token: String,
+    /// The last field: Windows deletes the folder only after the state closes the database.
+    home: TempDir,
 }
 
 impl Harness {

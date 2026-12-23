@@ -115,7 +115,7 @@ pub async fn run() -> i32 {
     state.set_port(port);
     eprintln!(
         "matricisd {} (protocol v{}) listens on 127.0.0.1:{port}. Folder: {}",
-        env!("CARGO_PKG_VERSION"),
+        matricis_core::VERSION,
         matricis_core::PROTOCOL_VERSION,
         PathBuf::from(&home).display()
     );

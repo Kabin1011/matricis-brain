@@ -1,0 +1,17 @@
+[package]
+name = "matricis-setup"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+description = "MatricisSetup.exe: one file that installs or updates Matricis."
+
+[[bin]]
+name = "MatricisSetup"
+path = "src/main.rs"
+
+[dependencies]
+matricis-cli = { path = "../matricis-cli" }
+
+[build-dependencies]
+winresource = "0.1.34"
