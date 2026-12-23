@@ -255,6 +255,11 @@ function withNewest(view, newest) {
   for (const link of [...(newest ? newest.links : []), ...view.links]) if (known.has(link.from) && known.has(link.to)) links.set(link.from + "\n" + link.to, link);
   return { components, links: [...links.values()] };
 }
+/** Draw a line through the points, with round corners. */
+function rounded(points) {
+  const toward = (from, to) => { const length = Math.hypot(to[0] - from[0], to[1] - from[1]) || 1, step = Math.min(7, length / 2); return (from[0] + (to[0] - from[0]) / length * step) + " " + (from[1] + (to[1] - from[1]) / length * step); };
+  return `M${points[0].join(" ")}` + points.slice(1, -1).map((point, index) => `L${toward(point, points[index])}Q${point.join(" ")} ${toward(point, points[index + 2])}`).join("") + `L${points[points.length - 1].join(" ")}`;
+}
 function layout(view, newest) {
   const all = withNewest(view, newest), tests = new Set(all.components.filter(isTest).map(item => item.id));
   const links = all.links.filter(link => !tests.has(link.from) && !tests.has(link.to));
@@ -345,10 +350,18 @@ function layout(view, newest) {
     return { from: link.from, to: link.to, path, start: mutual(link) };
   });
   const shown = new Set(lines.map(line => line.from + "\n" + line.to));
+  // The other arrows go around the rows: down from the box, along the free side, and into the next box from above.
+  const sides = { left: 0, right: 0 };
   lines.unshift(...links.filter(link => !shown.has(link.from + "\n" + link.to)).map(link => {
-    const a = boxes.get(link.from), b = boxes.get(link.to), below = b.y > a.y;
-    const x1 = a.x + BOX.width / 2, x2 = b.x + BOX.width / 2, y1 = below ? a.y + BOX.height : a.y, y2 = below ? b.y - 3 : b.y + BOX.height + 3, middle = (y1 + y2) / 2;
-    return { from: link.from, to: link.to, path: `M${x1} ${y1}C${x1} ${middle} ${x2} ${middle} ${x2} ${y2}`, chained: true };
+    const a = place.get(link.from), b = place.get(link.to), y1 = top(a.row) + BOX.height, y2 = top(b.row) - 3;
+    const x1 = a.x + BOX.width / 4, x2 = b.x + BOX.width / 4;
+    if (b.row === a.row + 1) return { from: link.from, to: link.to, path: `M${x1} ${y1}C${x1} ${(y1 + y2) / 2} ${x2} ${(y1 + y2) / 2} ${x2} ${y2}`, chained: true };
+    const passed = rows.slice(Math.min(a.row + 1, b.row), Math.max(a.row + 1, b.row)).flat();
+    const right = Math.max(...passed.map(node => node.x + node.width / 2)), left = Math.min(...passed.map(node => node.x - node.width / 2));
+    const side = Math.abs(right - x1) + Math.abs(right - x2) <= Math.abs(left - x1) + Math.abs(left - x2) ? "right" : "left";
+    const lane = sides[side]++ % 6, x = side === "right" ? right + 14 + lane * 6 : left - 14 - lane * 6;
+    const corners = [[x1, y1], [x1, y1 + 14 + lane * 4], [x, y1 + 14 + lane * 4], [x, y2 - 20 - lane * 4], [x2, y2 - 20 - lane * 4], [x2, y2]];
+    return { from: link.from, to: link.to, path: rounded(corners), chained: true };
   }));
   const xs = [...boxes.values()].flatMap(box => [box.x, box.x + BOX.width]);
   return { boxes, lines, shelves, bounds: { x: Math.min(0, ...xs), y: 0, width: Math.max(1, Math.max(...xs) - Math.min(0, ...xs)), height: Math.max(1, y - 20) } };
