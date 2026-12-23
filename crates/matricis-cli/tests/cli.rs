@@ -172,8 +172,8 @@ fn install_then_uninstall_round_trip() {
     }
     assert!(sandbox.startup().join("matricisd.vbs").is_file());
     let vbs = fs::read_to_string(sandbox.startup().join("matricisd.vbs")).unwrap();
-    assert!(vbs.contains("matricisd.exe"));
-    assert!(vbs.contains(", 0, False"));
+    assert!(vbs.contains("matricis-tray.exe\"\" --background"), "{vbs}");
+    assert!(sandbox.bin().join("intake").join("intake.py").is_file());
 
     let claude = read_json(&sandbox.claude());
     assert_eq!(claude["model"], "opus");

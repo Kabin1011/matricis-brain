@@ -8,7 +8,7 @@ fn main() {
     std::panic::set_hook(Box::new(|_| {}));
     let dir = matricis_hook::config_dir(
         std::env::var("MATRICIS_HOME").ok().as_deref(),
-        std::env::var("APPDATA").ok().as_deref(),
+        std::env::var("USERPROFILE").ok().as_deref(),
     );
     let stdin = matricis_hook::read_stdin_capped(std::io::stdin());
     let payload = matricis_hook::parse_payload(&stdin);

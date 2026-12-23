@@ -6,7 +6,9 @@
 //! - `daemon`: connection to the daemon, start, stop and status.
 //! - `settings`: merge of hooks into the JSON files of Claude Code and Codex.
 //! - `install`: install and uninstall.
+//! - `app_files`: the bot, the Start Menu entry and the data folder of the installed app.
 
+pub mod app_files;
 pub mod args;
 pub mod daemon;
 pub mod http;
@@ -88,6 +90,10 @@ fn run_install(dry_run: bool) -> Result<(), String> {
     if dry_run {
         return install::install(&paths, &source, true);
     }
+    let folders = app_files::data_folders(&|name| std::env::var(name).ok());
+    if folders.is_some() && app_files::has_private_appdata() {
+        return Err("This terminal belongs to a Store app, and Windows hides its changes from the other programs. Start the install from Explorer.".into());
+    }
     // A running daemon or tray locks its program file. Stop them before the copy.
     // Stop the tray first: its watchdog starts the daemon again when the daemon is off.
     let tray_was_running = install::stop_tray(&paths);
@@ -108,7 +114,7 @@ fn run_install(dry_run: bool) -> Result<(), String> {
             install::stop_processes_at(&paths.installed_daemon(), Duration::from_secs(5));
     }
     let result = if daemon_stopped {
-        install::install(&paths, &source, false)
+        install_with_data(&paths, &source, folders)
     } else {
         Err("Cannot stop the running daemon. Run \"matricis daemon stop\" and try again.".into())
     };
@@ -116,10 +122,38 @@ fn run_install(dry_run: bool) -> Result<(), String> {
         println!("start the daemon again");
         daemon::start(target, Some(paths.installed_daemon()));
     }
-    if tray_was_running {
-        println!("start the tray again");
+    // A test sets this variable. It must not open a window.
+    let first_start = result.is_ok() && std::env::var_os("MATRICIS_SKIP_PATH").is_none();
+    if tray_was_running || first_start {
+        println!("open Matricis");
         if let Err(error) = ProcessCommand::new(paths.installed_tray()).spawn() {
-            eprintln!("Cannot start the tray: {error}");
+            eprintln!("Cannot open Matricis: {error}");
+        }
+    }
+    result
+}
+
+/// Move the data, then install. If the install fails, the old programs stay, so move the data back.
+fn install_with_data(
+    paths: &install::Paths,
+    source: &Path,
+    folders: Option<(PathBuf, PathBuf)>,
+) -> Result<(), String> {
+    let mut moved = None;
+    if let Some((old, new)) = folders {
+        if app_files::move_data(&old, &new)? {
+            println!("move the data {} -> {}", old.display(), new.display());
+            moved = Some((old, new));
+        }
+    }
+    let result = install::install(paths, source, false);
+    if let (Err(_), Some((old, new))) = (&result, moved) {
+        println!("move the data back to {}", old.display());
+        if let Err(error) = fs::rename(&new, &old) {
+            eprintln!(
+                "Cannot move the data back: {error}. It is in {}.",
+                new.display()
+            );
         }
     }
     result

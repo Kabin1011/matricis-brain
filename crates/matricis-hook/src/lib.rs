@@ -31,14 +31,16 @@ pub struct Response {
 }
 
 /// Find the folder of the Matricis configuration.
-/// `MATRICIS_HOME` has priority. Otherwise the folder is `%APPDATA%\matricis`.
-pub fn config_dir(matricis_home: Option<&str>, appdata: Option<&str>) -> Option<PathBuf> {
+/// `MATRICIS_HOME` has priority. Otherwise the folder is `.matricis\app` in the user profile.
+/// The folder is not in AppData: Windows gives each Store app (the Claude desktop app is one) a
+/// private copy of AppData, and the hooks in that app then read an old token.
+pub fn config_dir(matricis_home: Option<&str>, profile: Option<&str>) -> Option<PathBuf> {
     if let Some(home) = matricis_home.filter(|h| !h.is_empty()) {
         return Some(PathBuf::from(home));
     }
-    appdata
-        .filter(|a| !a.is_empty())
-        .map(|a| Path::new(a).join("matricis"))
+    profile
+        .filter(|p| !p.is_empty())
+        .map(|p| Path::new(p).join(".matricis").join("app"))
 }
 
 /// Read the port from the text of `config.toml`.
@@ -411,11 +413,11 @@ mod tests {
         );
         assert_eq!(
             config_dir(None, Some("C:\\a")),
-            Some(Path::new("C:\\a").join("matricis"))
+            Some(Path::new("C:\\a").join(".matricis").join("app"))
         );
         assert_eq!(
             config_dir(Some(""), Some("C:\\a")),
-            Some(Path::new("C:\\a").join("matricis"))
+            Some(Path::new("C:\\a").join(".matricis").join("app"))
         );
         assert_eq!(config_dir(None, None), None);
     }

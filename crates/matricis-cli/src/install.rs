@@ -2,6 +2,7 @@
 //!
 //! The functions plan all changes first. A malformed hook file stops the run before any write.
 
+use crate::app_files;
 use crate::settings::{self, Tool};
 use std::fs;
 use std::io::Write;
@@ -86,6 +87,18 @@ impl Paths {
 
     pub fn installed_tray(&self) -> PathBuf {
         self.bin_dir.join("matricis-tray.exe")
+    }
+
+    /// Start Menu entry of the app, one folder above the Startup folder.
+    pub fn shortcut(&self) -> PathBuf {
+        self.startup_dir
+            .parent()
+            .unwrap_or(&self.startup_dir)
+            .join(app_files::SHORTCUT)
+    }
+
+    pub fn bot_dir(&self) -> PathBuf {
+        self.bin_dir.join("intake")
     }
 }
 
@@ -378,14 +391,13 @@ pub fn apply_edit(edit: &FileEdit) -> Result<Option<PathBuf>, String> {
     Ok(backup)
 }
 
-/// Build the bytes of the autostart file. It starts the daemon with a hidden window.
+/// Build the bytes of the autostart file. It starts the app without a window. The app starts the
+/// daemon and the bot.
 /// A path with non-ASCII characters needs UTF-16 with a byte order mark.
-pub fn startup_script(daemon_exe: &Path) -> Vec<u8> {
-    let exe = daemon_exe.to_string_lossy();
-    let tray = daemon_exe.with_file_name("matricis-tray.exe");
+pub fn startup_script(app: &Path) -> Vec<u8> {
     let text = format!(
-        "{VBS_TITLE}\r\nSet shell = CreateObject(\"WScript.Shell\")\r\nshell.Run \"\"\"{exe}\"\"\", 0, False\r\nshell.Run \"\"\"{}\"\"\", 0, False\r\n",
-        tray.display()
+        "{VBS_TITLE}\r\nSet shell = CreateObject(\"WScript.Shell\")\r\nshell.Run \"\"\"{}\"\" --background\", 1, False\r\n",
+        app.display()
     );
     if text.is_ascii() {
         text.into_bytes()
@@ -545,7 +557,7 @@ pub fn install(paths: &Paths, source_dir: &Path, dry_run: bool) -> Result<(), St
             &codex_command,
         ),
     ];
-    let script = startup_script(&paths.installed_daemon());
+    let script = startup_script(&paths.installed_tray());
     let startup = paths.startup_file();
     let startup_current = fs::read(&startup).ok();
 
@@ -579,6 +591,20 @@ pub fn install(paths: &Paths, source_dir: &Path, dry_run: bool) -> Result<(), St
         if !failures.is_empty() {
             return Err(format!("{}\nNo hook file is changed.", failures.join("\n")));
         }
+    }
+    println!(
+        "{} the bot in {}",
+        verb("write", "would write"),
+        paths.bot_dir().display()
+    );
+    println!(
+        "{} the Start Menu entry {}",
+        verb("write", "would write"),
+        paths.shortcut().display()
+    );
+    if !dry_run {
+        app_files::write_bot(&paths.bot_dir())?;
+        app_files::write_shortcut(&paths.shortcut(), &paths.installed_tray())?;
     }
 
     // (b) Hooks.
@@ -618,10 +644,10 @@ pub fn install(paths: &Paths, source_dir: &Path, dry_run: bool) -> Result<(), St
         println!("keep {} (already correct)", startup.display());
     } else {
         println!(
-            "{} {} (starts {} hidden at logon)",
+            "{} {} (starts {} at logon)",
             verb("write", "would write"),
             startup.display(),
-            paths.installed_daemon().display()
+            paths.installed_tray().display()
         );
         if !dry_run {
             write_atomic(&startup, &script)?;
@@ -687,6 +713,14 @@ pub fn uninstall(paths: &Paths, dry_run: bool) -> Result<(), String> {
             Err(_) => println!("keep {} (no autostart file found)", startup.display()),
         }
     }
+    let shortcut = paths.shortcut();
+    if shortcut.is_file() {
+        println!("{} {}", verb("remove", "would remove"), shortcut.display());
+        if !dry_run {
+            fs::remove_file(&shortcut)
+                .map_err(|e| format!("{}: cannot remove: {e}", shortcut.display()))?;
+        }
+    }
     if std::env::var_os("MATRICIS_SKIP_PATH").is_some() {
         println!("keep user PATH (MATRICIS_SKIP_PATH is set)");
     } else {
@@ -703,7 +737,7 @@ pub fn uninstall(paths: &Paths, dry_run: bool) -> Result<(), String> {
         println!("Dry run: no file is changed.");
     }
     println!(
-        "The programs in {} and the configuration folder are kept. Run \"matricis daemon stop\" to stop the daemon.",
+        "The programs in {} and the data folder are kept. Quit Matricis in the menu of its icon.",
         paths.bin_dir.display()
     );
     Ok(())
@@ -819,12 +853,14 @@ mod tests {
     }
 
     #[test]
-    fn startup_script_runs_hidden() {
-        let bytes = startup_script(Path::new("C:\\Users\\x\\bin\\matricisd.exe"));
+    fn startup_script_starts_the_app_without_a_window() {
+        let bytes = startup_script(Path::new("C:\\Users\\x\\bin\\matricis-tray.exe"));
         let text = String::from_utf8(bytes.clone()).unwrap();
-        assert!(text.contains("shell.Run \"\"\"C:\\Users\\x\\bin\\matricisd.exe\"\"\", 0, False"));
+        assert!(text.contains(
+            "shell.Run \"\"\"C:\\Users\\x\\bin\\matricis-tray.exe\"\" --background\", 1, False"
+        ));
         assert!(is_our_startup_file(&bytes));
-        let wide = startup_script(Path::new("C:\\Users\\\u{e9}\\matricisd.exe"));
+        let wide = startup_script(Path::new("C:\\Users\\\u{e9}\\matricis-tray.exe"));
         assert_eq!(&wide[..2], &[0xff, 0xfe]);
         assert!(is_our_startup_file(&wide));
         assert!(!is_our_startup_file(b"MsgBox 1"));
@@ -861,9 +897,12 @@ mod tests {
         std::env::set_var("MATRICIS_SKIP_PATH", "1");
         install(&paths, &source, false).unwrap();
         assert!(bin.join("matricis-tray.exe").is_file());
+        assert!(bin.join("intake").join("intake.py").is_file());
+        assert_eq!(paths.shortcut().is_file(), cfg!(windows));
         assert!(startup.join(STARTUP_FILE).is_file());
         uninstall(&paths, false).unwrap();
         assert!(!startup.join(STARTUP_FILE).exists());
+        assert!(!paths.shortcut().exists());
         std::env::remove_var("MATRICIS_SKIP_PATH");
     }
 }

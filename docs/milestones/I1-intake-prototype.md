@@ -86,7 +86,7 @@ has two planned files only. The build step has no live test on a large repositor
 ## Task page in the dashboard
 
 On 23 December 2026 the owner asked to see the process in Matricis, and selected a page that only shows the tasks.
-`/ui/tasks` has four columns: waits for you, works now, ready to push, and pushed or closed. A selected task shows its
+`/ui` has four columns: waits for you, works now, ready to push, and pushed or closed. A selected task shows its
 step, the questions, the warnings, the plan, the result of the checks, the time and the cost.
 
 - The daemon reads `intake.db` with read-only access (`crates/matricisd/src/tasks.rs`). It needs no change in the bot.
@@ -132,4 +132,5 @@ and it sent four cards 65 seconds after the last picture.
     python proto/intake/intake.py bot --repo <path> --skip <build output> --form-url <link to the page> \
         --setup "npm ci" --check "npm test"
 
-The first start of the bot asks for the token and pairs one Telegram account with a code.
+The command `connect` asks for the token and pairs one Telegram account with a code. In the app, it is "Connect Telegram" in
+the menu of the icon. The app then runs the command `service`, which reads `bot.json` in the data folder.

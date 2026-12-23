@@ -4,11 +4,11 @@ The daemon `matricisd` is one process for each user (D-005). It listens on `127.
 
 ## Configuration
 
-- Folder: `%APPDATA%\matricis\` (env `MATRICIS_HOME` overrides it; tests use it).
+- Folder: `%USERPROFILE%\.matricis\app\` (D-020; env `MATRICIS_HOME` overrides it; tests use it).
 - `config.toml`: `port = 47700` (default if the file or key is missing).
 - `config.toml` can also hold `git_timeout_ms = 150` (20 to 2000). It is the time limit of one git call in the shell-write detection.
 - `token`: one line, 64 lower-case hex characters. The daemon creates it at first start. Only the current user can read it.
-- Database: `%APPDATA%\matricis\matricis.db`.
+- Database: `matricis.db` in this folder.
 
 ## Rules for each request
 
@@ -25,9 +25,10 @@ The daemon `matricisd` is one process for each user (D-005). It listens on `127.
 | `POST /v0/route` | `{"query":string,"repo_id"?:string,"cwd"?:string,"k"?:1..10}` | RouteResult (spec/schemas/route_result.v0). Without `repo_id`, `cwd` gives the repo (a worktree maps to its main repo). |
 | `POST /v0/index` | `{"repo_root":string}` | index results with `indexed` and `skipped` path rows; a single repo also has `repo_id` and `units` |
 | `GET /v0/status` | none | live sessions, claims, open overlaps |
-| `GET /ui` | none | local dashboard HTML; token from the URL fragment, or put in the page for a direct user page load (D-013); the page keeps it in localStorage |
-| `GET /ui/tasks` | none | page with the tasks of the intake bot; same token rules as `/ui`; the page has no action |
-| `GET /v0/ui/tasks` | none | `available` and the newest 200 tasks: `number`, `id`, `title`, `type`, `column` (`waiting`, `working`, `ready`, `closed`), `note`, `changed` (Unix seconds), `cost_usd` |
+| `GET /ui` | none | main page: tasks of the intake bot, state of the bot, session events and file conflicts; the page has no action; token from the URL fragment, or put in the page for a direct user page load (D-013); the page keeps it in localStorage |
+| `GET /ui/diagnostics` | none | page with the session graph, latency and counts; same token rules as `/ui` |
+| `GET /v0/ui/state` | none | `recording` (`missing`, `last_event`, `last_session`), `hook_errors_24h`, `sessions`, `overlaps`; `missing` is true when a Claude Code session file is more than 15 minutes newer than the last hook event |
+| `GET /v0/ui/tasks` | none | `available`, `bot` (`state`: `running`, `stopped` or `not_set_up`; `error`; `work`) and the newest 200 tasks: `number`, `id`, `title`, `type`, `column` (`waiting`, `working`, `ready`, `closed`), `note`, `changed` (Unix seconds), `cost_usd`, `step` (only for the task that the bot works on) |
 | `GET /v0/ui/tasks/{number}` | none | one task: the fields above, `draft`, `plan` (the newest plan and the last build result, or null) and `versions`; 404 if the task does not exist |
 | `GET /v0/ui/graph` | none | graph nodes and edges for live sessions and claims |
 | `GET /v0/ui/metrics` | none | hook latency, route p50/p95, event counts, totals, database size, repository index rows and router evaluation rows |

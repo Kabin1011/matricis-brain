@@ -34,7 +34,7 @@ impl Target {
     /// Find the folder and the port from the environment and `config.toml`.
     pub fn from_env() -> Result<Self, String> {
         let dir = matricisd::config::config_dir_from_env().ok_or(
-            "Cannot find the configuration folder. Set MATRICIS_HOME or APPDATA.".to_owned(),
+            "Cannot find the configuration folder. Set MATRICIS_HOME or USERPROFILE.".to_owned(),
         )?;
         let port = matricisd::config::read_port(&dir);
         Ok(Self { dir, port })

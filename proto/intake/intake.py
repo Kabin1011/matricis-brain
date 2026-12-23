@@ -201,7 +201,12 @@ def main(argv: list[str] | None = None) -> int:
         elif args.command == "service":
             return service(store, args.data)
         elif args.command == "connect":
-            connect(args.data)
+            try:
+                connect(args.data)
+            finally:
+                if sys.stdin and sys.stdin.isatty():
+                    # The app opens a new console for this command. Keep the last text on the screen.
+                    input("Close this window, or press Enter.")
         elif args.command == "bot":
             api, owner = connect(args.data)
             print("The bot is running. Keep this window open. Press Ctrl+C to stop.", flush=True)

@@ -21,10 +21,11 @@ p { margin: 0 0 6px; }
 #message { margin: 12px 0 0; padding: 9px 12px; border: 1px solid var(--bad); border-radius: 6px; color: #ffb5b5; }
 [hidden] { display: none !important; }
 .states { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 12px; margin: 16px 0 0; }
-.state { min-width: 0; padding: 10px 12px; border-radius: 8px; border-left: 4px solid var(--line); background: var(--panel); overflow-wrap: anywhere; }
-.state.ok { border-color: var(--good); }
-.state.attention { border-color: var(--warn); }
-.state.problem { border-color: var(--bad); }
+.state { min-width: 0; padding: 10px 12px; border-radius: 8px; background: var(--panel); overflow-wrap: anywhere; }
+.state h2::before { content: ""; display: inline-block; width: 9px; height: 9px; margin-right: 7px; border-radius: 50%; background: var(--muted); }
+.state.ok h2::before { background: var(--good); }
+.state.attention h2::before { background: var(--warn); }
+.state.problem h2::before { background: var(--bad); }
 .state p { margin: 2px 0 0; }
 .board { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 12px; margin: 16px 0; align-items: start; }
 .column { min-width: 0; padding: 10px; border-radius: 8px; background: var(--panel); }
@@ -116,16 +117,16 @@ function ago(seconds) {
 const DOING = { read: "Reads new messages", revise: "Changes a task", research: "Reads the code", plan: "Writes a plan", review: "Looks for faults in a plan", build: "Changes the code", check: "Runs the checks" };
 function botState(bot) {
   if (bot.state === "not_set_up") return ["attention", "The bot has no settings", "In the menu of the Matricis icon beside the clock, select Bot settings."];
-  if (bot.state === "stopped") return ["problem", "Does not run", bot.error || "The Matricis app starts the bot. Is the Matricis icon beside the clock?"];
+  if (bot.state === "stopped") return ["problem", "Does not run", bot.error || "Start the bot in the menu of the Matricis icon beside the clock."];
   if (bot.error) return ["problem", "Has no connection", bot.error + " The bot tries again."];
-  if (bot.work) return ["ok", (DOING[bot.work.step] || "Works") + (bot.work.id ? " for " + bot.work.id : ""), "Since " + ago(bot.work.since) + ". New messages wait until this step ends."];
+  if (bot.work) return ["ok", (DOING[bot.work.step] || "Works") + (bot.work.id ? " for " + bot.work.id : ""), "For " + ago(bot.work.since) + ". New messages wait until this step ends."];
   return ["ok", "Waits for messages", ""];
 }
 function recordingState(state) {
   const { missing, last_event: event, last_session: session } = state.recording;
   if (missing) return ["problem", "Events are missing", "A Claude Code session ran " + ago(session) + " ago, but the last event is " + (event ? "from " + when(event) : "not there") + ". File conflicts are not reliable now."];
   const late = state.hook_errors_24h ? state.hook_errors_24h + " hook errors in 24 h. See Diagnostics." : "";
-  return ["ok", event ? "Last event " + ago(event) + " ago" : "No event yet", late];
+  return [event ? "ok" : "none", event ? "Last event " + ago(event) + " ago" : "No event yet", late];
 }
 function conflictState(state) {
   const seen = new Set(), rows = [];

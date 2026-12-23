@@ -71,7 +71,9 @@ fn hold_daemon_lock(home: &std::path::Path) -> io::Result<std::fs::File> {
 
 pub async fn run() -> i32 {
     let Some(home) = config::config_dir_from_env() else {
-        eprintln!("matricisd: cannot find the configuration folder. Set MATRICIS_HOME or APPDATA.");
+        eprintln!(
+            "matricisd: cannot find the configuration folder. Set MATRICIS_HOME or USERPROFILE."
+        );
         return 1;
     };
     let port = config::read_port(&home);

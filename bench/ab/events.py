@@ -3,7 +3,7 @@ import os
 import sqlite3
 import sys
 
-db = os.path.join(os.environ["APPDATA"], "matricis", "matricis.db")
+db = os.path.join(os.environ["USERPROFILE"], ".matricis", "app", "matricis.db")
 since = sys.argv[1] if len(sys.argv) > 1 else "2026-12-04T15:00"
 conn = sqlite3.connect(f"file:{db}?mode=ro", uri=True)
 cols = [r[1] for r in conn.execute("PRAGMA table_info(event)")]

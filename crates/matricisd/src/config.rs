@@ -1,7 +1,8 @@
 //! Configuration of the daemon: folder, port and token.
 //!
 //! Rules:
-//! - `MATRICIS_HOME` overrides the folder. The default is `%APPDATA%\matricis`.
+//! - `MATRICIS_HOME` overrides the folder. The default is
+//!   `.matricis\app` in the user profile.
 //! - `config.toml` holds the line `port = N`. The default port is 47700.
 //! - `config.toml` can hold the line `git_timeout_ms = N` (20 to 2000). The default is 150.
 //!   It is the time limit of one git call in the shell-write detection.
@@ -20,20 +21,22 @@ pub const DEFAULT_PORT: u16 = 47700;
 pub const TOKEN_BYTES: usize = 32;
 
 /// Find the configuration folder. `MATRICIS_HOME` has priority.
-pub fn config_dir(matricis_home: Option<&str>, appdata: Option<&str>) -> Option<PathBuf> {
+/// The folder is not in AppData: Windows gives each Store app (the Claude desktop app is one) a
+/// private copy of AppData, and the hooks in that app then read an old token.
+pub fn config_dir(matricis_home: Option<&str>, profile: Option<&str>) -> Option<PathBuf> {
     if let Some(home) = matricis_home.filter(|value| !value.is_empty()) {
         return Some(PathBuf::from(home));
     }
-    appdata
+    profile
         .filter(|value| !value.is_empty())
-        .map(|value| Path::new(value).join("matricis"))
+        .map(|value| Path::new(value).join(".matricis").join("app"))
 }
 
 /// Find the configuration folder from the process environment.
 pub fn config_dir_from_env() -> Option<PathBuf> {
     config_dir(
         std::env::var("MATRICIS_HOME").ok().as_deref(),
-        std::env::var("APPDATA").ok().as_deref(),
+        std::env::var("USERPROFILE").ok().as_deref(),
     )
 }
 
@@ -246,8 +249,8 @@ pub fn load_or_create_token(dir: &Path) -> io::Result<String> {
     Ok(token)
 }
 
-/// Write a file that only the current user can read. On Windows, the folder
-/// under `%APPDATA%` already has user-only access rules.
+/// Write a file that only the current user can read. On Windows, the user profile
+/// already has user-only access rules.
 fn write_private(path: &Path, text: &str) -> io::Result<()> {
     let mut options = fs::OpenOptions::new();
     options.write(true).create(true).truncate(true);
@@ -312,7 +315,7 @@ git_timeout_ms=40 # note"
         );
         assert_eq!(
             config_dir(None, Some("C:\\a")),
-            Some(Path::new("C:\\a").join("matricis"))
+            Some(Path::new("C:\\a").join(".matricis").join("app"))
         );
         assert_eq!(config_dir(Some(""), None), None);
     }
