@@ -576,6 +576,12 @@ class RepeatTests(Base):
         self.read("y", extraction(), same=[match("N1", "T-0009"), match("T-0002", "T-0001"), match("N1", "N2")])
         self.assertEqual(self.states(), ["draft"] * 4)
 
+    def test_new_facts_are_words_of_the_repeat_only(self):
+        self.read("x", extraction())
+        self.read(BUG_FORM, same=[match("N1", "T-0001", adds=("Ghi chú:  Bấm hai lần", "đồng hồ bị trễ", "Giờ cũ",
+                                                             "The clock is correct."))])
+        self.assertEqual(self.store.draft(3)["draft"]["same"]["adds"], ["Ghi chú:  Bấm hai lần"])
+
     def test_chain_goes_to_the_first_task(self):
         self.read("x", extraction())
         self.read("y", extraction(), same=[match("N2", "N1"), match("N1", "T-0001")])
