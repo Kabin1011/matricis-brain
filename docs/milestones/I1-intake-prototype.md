@@ -80,7 +80,8 @@ A separate session compared each plan with the code. It did not run the product.
 
 The review step also got the plan of run 2 alone. It found the broken button. It also reported one false problem.
 All runs used the same form, so they show that the repairs work. They are not independent tests.
-The second version of a plan gets no second review. The build step has no live test with a real model yet.
+The second version of a plan gets no second review. The owner ran the build step on a sample repository on 23 December 2026. The check passed, and the commit
+has two planned files only. The build step has no live test on a large repository yet.
 
 ## Live test of the chat steps
 
