@@ -23,7 +23,17 @@ STEP = {
     "review": "{id}: đang phản biện plan để tìm lỗi. Chưa sửa gì.",
     "build": "{id}: đang làm theo plan trên branch riêng.",
     "check": "{id}: đang chạy các lệnh kiểm tra.",
+    "verify": "{id}: đang cho agent khác đối chiếu code với từng yêu cầu.",
+    "browser": "{id}: đang dùng thử phần vừa sửa trên trình duyệt.",
+    "report": "{id}: đang viết báo cáo.",
 }
+STEP_NAMES = {"intake": "đọc tin", "research": "nghiên cứu", "plan": "viết plan", "review": "phản biện plan",
+              "build": "sửa code", "verify": "đối chiếu yêu cầu", "browser": "thử trình duyệt",
+              "report": "viết báo cáo"}
+INBOX = "Tin mới"
+HELD = ("{name}: tạm dừng ở bước {step} vì các agent của bước này đều hết hạn mức. "
+        "Các bước đã xong được giữ lại. Dự kiến có hạn mức lại lúc {time}, tôi sẽ báo để bạn bấm chạy tiếp.")
+QUOTA_BACK = "{name}: có thể đã có hạn mức lại. Bấm để chạy tiếp từ bước đang dở."
 FAILED_STEP = "{id}: chưa xong vì lỗi: {error}\nBấm lại nút trên thẻ để thử lại."
 STOPPED = "{id}: lần làm trước bị ngắt giữa chừng. Bấm lại nút trên thẻ nếu muốn làm lại."
 ANSWER_FIRST = "Plan này còn câu hỏi chặn việc. Trả lời (reply) vào thẻ trước."
@@ -154,6 +164,19 @@ def repo_buttons(action: str, names: list[str]) -> dict:
     return {"inline_keyboard": [keys[start:start + 2] for start in range(0, len(keys), 2)]}
 
 
+def go_button(key: str) -> dict:
+    return {"inline_keyboard": [[_button("Chạy tiếp", "go", key)]]}
+
+
+def agents(stats: list[dict]) -> str:
+    """Return the agent of each step, in the order of the first call."""
+    names: dict[str, list[str]] = {}
+    for item in stats:
+        if item.get("agent"):
+            names.setdefault(STEP_NAMES.get(item["step"].partition(" ")[0], item["step"]), []).append(item["agent"])
+    return ", ".join(f"{step}: {' và '.join(dict.fromkeys(who))}" for step, who in names.items())
+
+
 def mark(commands: str) -> str:
     """Return a short mark of a text. A button has no room for the text itself."""
     return hashlib.sha256(commands.encode()).hexdigest()[:8]
@@ -211,7 +234,8 @@ def plan_card(row: dict) -> str:
 
     def make(scale: float) -> str:
         lines = [f"<b>{state}{row['id']} · Plan · cỡ {plan['size']}{_repo(row)}</b>", f"<b>{escape(_cut(plan['title'], 120))}</b>",
-                 f"Branch mới: {escape(row['branch'])}", f"Từ: {escape(row['base'])} ({row['commit'][:8]})", "",
+                 f"Branch mới: {escape(row['branch'])}", f"Từ: {escape(row['base'])} ({row['commit'][:8]})",
+                 *([escape(agents(row["stats"]))] if agents(row["stats"]) else []), "",
                  escape(_cut(plan["approach"], int(500 * scale)))]
         for title, items, count, size in [
             ("Cần bạn trả lời", ask, 5, 300), ("Nguyên nhân", causes, 3, 220),
@@ -239,6 +263,19 @@ def plan_buttons(row: dict) -> dict:
     return {"inline_keyboard": keys}
 
 
+USED = {"works": "Chạy đúng", "fails": "KHÔNG CHẠY ĐÚNG", "cannot_tell": "Chưa thử được"}
+
+
+def pictures(row: dict) -> list[tuple[str, str]]:
+    """Return the pictures that show the results in the browser, with a caption."""
+    used, found = row["result"].get("browser") or {}, {}
+    for item in used.get("results", []):
+        if item["state"] != "cannot_tell":
+            found.setdefault(item["picture"], []).append(f"{USED[item['state']]}: {item['id']}. {item['evidence']}")
+    return [(f"{used['folder']}/{int(number)}.png", f"{row['id']}\n" + "\n".join(lines))
+            for number, lines in list(found.items())[:4]]
+
+
 def result_card(row: dict) -> str:
     """Return the report of a build. The facts come from git and from the checks, not from the model."""
     result = row["result"]
@@ -246,13 +283,27 @@ def result_card(row: dict) -> str:
               + ("" if item["passed"] else "\n" + item["output"][-400:]) for item in result["checks"]]
     steps = [f"Bước {item['number']}: {'làm một phần' if item['state'] == 'partly' else 'chưa làm'}. {item['note']}"
              for item in result["report"]["steps"] if item["state"] != "done"]
+    verdict, summary = result.get("verification"), result.get("summary")
+    states = {"met": "Đạt", "not_met": "KHÔNG ĐẠT", "cannot_tell": "Chưa rõ"}
+    needs = [f"{states[item['state']]}: {item['id']}. {item['evidence']}" for item in (verdict or {}).get("requirements", [])]
+    faults = [item["problem"] for item in (verdict or {}).get("problems", []) if item["effect"] != "minor"]
+    used = result.get("browser")
+    tried = [f"{USED[item['state']]}: {item['id']}. {item['evidence']}" for item in (used or {}).get("results", [])]
+    tried += (["Chưa thử được: " + used["error"]] if used["error"] else used["problems"]) if used else []
     head = "đã làm xong" if result["passed"] else "làm rồi nhưng CHƯA ĐẠT"
 
     def make(scale: float) -> str:
         lines = [f"<b>{row['id']} · {head}</b>", f"Branch: {escape(row['branch'])} ({result['commit'][:8] or 'không có commit'})",
-                 "", escape(_cut(result["report"]["summary"], int(600 * scale)))]
+                 *([escape(agents(result["stats"]))] if agents(result["stats"]) else []),
+                 "", escape(_cut((summary or {}).get("result") or result["report"]["summary"], int(600 * scale)))]
         for title, items, count, size in [
+            ("Bằng chứng", (summary or {}).get("proof", []), 6, 250),
+            ("Bạn cần tự xem", (summary or {}).get("look_at", []), 5, 300),
             ("Kiểm tra", checks or ["Chưa chạy lệnh kiểm tra nào."], 8, 500),
+            ("Agent khác đối chiếu", needs or ["Chưa đối chiếu với yêu cầu."], 8, 200),
+            ("Thử trên trình duyệt", tried, 8, 200),
+            ("Lỗi agent khác tìm thấy", faults, 5, 250),
+            ("Việc nên giao tiếp", (summary or {}).get("new_tasks", []), 4, 250),
             ("Bước chưa xong", steps, 6, 250), ("Khác với plan", result["report"]["differences"], 5, 250),
             ("File ngoài plan", result["outside_plan"], 8, 150),
             ("Có trong plan nhưng chưa sửa", result["not_touched"], 8, 150), ("File bị xoá", result["deleted"], 8, 150),

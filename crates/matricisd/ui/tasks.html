@@ -97,6 +97,7 @@
 .card small { grid-column: 2; color: var(--muted); font-size: 12px; line-height: 16px; }
 .card.out { color: var(--muted); }
 .card.warning .icon { color: var(--warn); }
+.card.fail > .icon { color: var(--bad); }
 .card.stops { padding-block: 14px; font-size: 17px; line-height: 24px; }
 .card.stops .icon { margin-top: 4px; color: var(--accent); }
 .check { display: block; padding: 0; }
@@ -267,7 +268,7 @@ const CAUSES = { proven_by_code: ["check", "", "Proven by the code"], possible: 
 const FILE_STATES = { A: "New", M: "Changed", D: "Deleted" };
 const STEP_STATES = { done: ["good", "check", "Done"], partly: ["warn", "part", "Partly done"], not_done: ["bad", "cross", "Not done"] };
 const EXTRA_FILES = 8;
-const STEP_NAMES = { research: "Research", plan: "Plan", review: "Review", "plan again": "Second plan", build: "Implement" };
+const STEP_NAMES = { research: "Research", plan: "Plan", review: "Review", "plan again": "Second plan", build: "Implement", verify: "Verify", browser: "Browser", report: "Report" };
 const CLOSED_LIMIT = 6;
 const board = document.getElementById("columns"), panel = document.getElementById("detail"), message = document.getElementById("message");
 const states = document.getElementById("states");
@@ -324,7 +325,7 @@ function ago(seconds) {
   const minutes = Math.max(0, Math.round(Date.now() / 60000 - seconds / 60));
   return minutes < 1 ? "less than 1 min" : minutes < 90 ? minutes + " min" : minutes < 48 * 60 ? Math.round(minutes / 60) + " h" : Math.round(minutes / 1440) + " days";
 }
-const DOING = { read: "Reads new messages", compare: "Looks for repeated tasks", revise: "Changes a task", research: "Reads the code", plan: "Writes a plan", review: "Looks for faults in a plan", build: "Changes the code", check: "Runs the checks" };
+const DOING = { read: "Reads new messages", compare: "Looks for repeated tasks", revise: "Changes a task", research: "Reads the code", plan: "Writes a plan", review: "Looks for faults in a plan", build: "Changes the code", check: "Runs the checks", verify: "Compares the code with the requirements", browser: "Uses the changed part in a browser", report: "Writes the report" };
 function botState(bot) {
   if (bot.state === "not_set_up") return ["attention", "The bot has no settings", "In the menu of the Matricis icon beside the clock, select Bot settings."];
   if (bot.state === "stopped") return ["problem", "Does not run", bot.error || "Start the bot in the menu of the Matricis icon beside the clock."];
@@ -401,6 +402,9 @@ const RESULTS = {
 const LOST_MS = 30000;
 const orders = new Map();   // Key of a task: the last order and its result.
 let composer = null;        // The text box stays the same element, so a redraw does not remove the text.
+// Work that has no quota. The bot keeps the finished steps, and the owner starts it again.
+const HELD_STEPS = { intake: "reading", research: "research", plan: "plan", review: "review of the plan", build: "implementation", verify: "verification", browser: "browser test" };
+const quota = held => held.until * 1000 > Date.now() ? "No agent has quota for the " + (HELD_STEPS[held.step] || held.step) + ". Expected again: " + when(held.until) + ". The finished steps stay." : "Quota can be back. Continue when you want.";
 const orderKey = task => task ? task.id : "";
 function give(task, action, number, { note = "", name = orderKey(task), repo = "" } = {}) {
   const id = crypto.randomUUID();
@@ -428,7 +432,8 @@ function readReplies(data) {
       continue;
     }
     changed = true;
-    if (reply.result === "done") orders.delete(key);
+    // For "held", the task or the inbox box shows the time and the button to continue.
+    if (reply.result === "done" || reply.result === "held") orders.delete(key);
     else Object.assign(order, { waits: false, text: reply.result === "error" ? RESULTS.error + reply.detail : RESULTS[reply.result] || reply.result });
     if (reply.result === "commands") openRepos();
     if (reply.result === "done" && order.note) order.note.value = "";
@@ -444,15 +449,16 @@ function orderText(order) {
 function choices(task) {
   if (task.step) return null;
   const draft = task.draft || {}, version = many(task.versions).at(-1), plan = task.plan && task.plan.plan;
+  const go = task.held && /^(answer|correct|move):/.test(task.held.id);
   if (task.column === "ready") return { number: version.number, next: ["push", "Push the branch"], reject: ["drop", "Reject the result"] };
   if (task.column !== "waiting") return null;
   if (version) return {
-    number: version.number, next: many(plan && plan.questions).some(item => item.blocking) ? null : ["build", task.built ? "Approve and build again" : "Approve and build"],
+    number: version.number, next: many(plan && plan.questions).some(item => item.blocking) ? null : go ? ["go", "Continue"] : ["build", task.held ? "Continue the build" : task.built ? "Approve and build again" : "Approve and build"],
     reject: ["drop", "Reject the plan"], note: ["answer", "Answer a question, or say what to change in the plan", "Send, and write the plan again"],
   };
   const empty = many(draft.missing).length > 0;
   return {
-    number: task.number, next: empty ? null : ["plan", "Research and plan"], reject: ["reject", "Reject"],
+    number: task.number, next: go ? ["go", "Continue"] : empty ? null : ["plan", task.held ? "Continue the plan" : "Research and plan"], reject: ["reject", "Reject"],
     repo: true, more: [draft.same ? ["join", "Join to T-" + String(draft.same.number).padStart(4, "0")] : null, empty ? null : ["approve", "Save as a task file only"]].filter(Boolean),
     note: ["correct", empty ? "Fill in an empty field" : "Say what to change in this task", "Send", empty ? draft.missing[0] + ": ..." : ""],
   };
@@ -466,7 +472,7 @@ function actions(task) {
   const button = ([action, text], style, note) => {
     const item = el("button", { class: "button " + style, type: "button", onclick: () => {
       if (note && !note.value.trim()) { note.focus(); return; }
-      give(task, action, list.number, { note: note ? note.value.trim() : "" });
+      give(task, action, list.number, { note: action === "go" ? task.held.id : note ? note.value.trim() : "" });
       if (note) orders.get(orderKey(task)).note = note;
     } }, text);
     item.disabled = waits;
@@ -480,7 +486,7 @@ function actions(task) {
     note = el("div", { class: "note" }, el("label", { for: "note" }, list.note[1]), composer.box, button([list.note[0], list.note[2]], list.next ? "" : "next", composer.box));
   }
   return {
-    note, status: [orderText(order), botRuns ? null : el("p", { class: "warn" }, "The bot does not run, so it cannot take an order now.")],
+    note, status: [task.held && !order ? el("p", { class: "warn" }, quota(task.held)) : null, orderText(order), botRuns ? null : el("p", { class: "warn" }, "The bot does not run, so it cannot take an order now.")],
     buttons: [button(list.reject, ""), list.repo ? moveChoice(task, waits) : null, many(list.more).map(item => button(item, "")), list.next ? button(list.next, "next") : null],
   };
 }
@@ -514,12 +520,18 @@ function drawRepos() {
   repoChoice.hidden = repos.length < 2;
   repoChoice.replaceChildren(el("span", { class: "muted" }, "Repository"), ...repos.map(name => el("label", null, el("input", { type: "radio", name: "repo", value: name, required: "" }), name)));
 }
-function drawInbox(count) {
-  const text = JSON.stringify([count, repos, botRuns, orders.has("")]);
+function drawInbox(count, held) {
+  const text = JSON.stringify([count, repos, botRuns, orders.has(""), held, held && held.until * 1000 > Date.now()]);
   if (text === lastInbox) return;
   lastInbox = text;
-  inbox.hidden = !count;
+  inbox.hidden = !count && !held;
   inbox.className = "inbox";
+  if (held && !count) {
+    const item = el("button", { class: "button", type: "button", onclick: () => give(null, "go", 0, { note: held.id }) }, "Continue");
+    item.disabled = !botRuns || orders.has("");
+    inbox.replaceChildren(el("p", null, "New messages wait. " + quota(held)), app ? el("div", { class: "row" }, item) : "");
+    return;
+  }
   inbox.replaceChildren(el("p", null, count === 1 ? "1 message waits. Which repository is it for?" : count + " messages wait. Which repository are they for?"),
     app ? el("div", { class: "row" }, repos.map(name => {
       const item = el("button", { class: "button", type: "button", onclick: () => give(null, "read", 0, { repo: name }) }, name);
@@ -562,7 +574,7 @@ function drawAdd() {
 function stage(task) {
   const state = task.plan_state;
   const failed = !task.step && state === "waiting" && task.built;
-  const working = { research: 1, plan: 2, review: 2, build: 3, check: 3 }[task.step];
+  const working = { research: 1, plan: 2, review: 2, build: 3, check: 3, verify: 3, browser: 3, report: 3 }[task.step];
   const now = working ?? (failed ? 3 : { waiting: 2, running: 3, built: 4, pushed: 5, rejected: 3 }[state] ?? (task.column === "closed" ? 1 : 0));
   return { now, failed, stopped: state === "rejected" || (!state && task.column === "closed") };
 }
@@ -695,16 +707,25 @@ function drawMap(graph, title, names, start) {
   show();
   return figure;
 }
+const VERIFIED = { met: ["check", ""], not_met: ["cross", "fail"], cannot_tell: ["question", "maybe"] };
 function result(data) {
   if (!data) return [];
-  const report = data.report || {}, changed = many(data.files);
+  const report = data.report || {}, told = data.summary || {}, used = data.browser, changed = many(data.files);
   return [
     el("p", { class: "verdict " + (data.passed ? "good" : "bad") }, icon(data.passed ? "check" : "cross"), data.passed ? "All checks pass." : changed.length ? "The build did not pass." : "The build changed no file."),
-    report.summary ? el("p", null, "Report of the model: " + report.summary) : null,
-    many(data.checks).length ? el("div", { class: "cards" }, data.checks.map(check => {
+    told.result || report.summary ? el("p", null, told.result || "Report of the model: " + report.summary) : null,
+    cards("Look at this before you push", many(told.look_at).map(text => card("question", "maybe", text))),
+    many(data.checks).length ? cards("Checks", data.checks.map(check => {
       const line = [icon(check.passed ? "check" : "cross", check.passed ? "good" : "bad"), el("code", null, check.command), el("span", { class: check.passed ? "good" : "bad" }, check.passed ? "Pass" : "Fail")];
       return check.passed || !check.output ? el("div", { class: "card check" + (check.passed ? "" : " fail") }, el("div", null, line)) : el("details", { class: "card check fail" }, el("summary", null, line), el("pre", null, check.output));
     })) : null,
+    data.verification ? cards("Verified by a different agent", [
+      ...many(data.verification.requirements).map(item => card(...VERIFIED[item.state] || VERIFIED.cannot_tell, item.id + ". " + item.evidence)),
+      ...many(data.verification.problems).map(item => card("alert", item.effect === "minor" ? "maybe" : "fail", item.problem + " " + item.evidence))]) : null,
+    used ? cards("Used in a browser", used.error ? [card("question", "maybe", "Not tested. " + used.error)] : [
+      ...many(used.results).map(item => card(...VERIFIED[{ works: "met", fails: "not_met" }[item.state] || "cannot_tell"], item.id + ". " + item.evidence)),
+      ...many(used.problems).map(text => card("alert", "maybe", text))]) : null,
+    cards("Work for a new task", many(told.new_tasks).map(text => card("box", "", text))),
     cards("Differences from the plan", many(report.differences).map(text => card("change", "", text))),
     cards("Not checked by a test", many(report.not_checked).map(text => card("question", "maybe", text))),
   ].flat(2);
@@ -716,6 +737,7 @@ function planText(task, body) {
     section("Requirements", many(plan.requirements).map(item => item.id + ": " + item.text)),
     many(plan.steps).length ? [el("h4", null, "Steps"), list(plan.steps.map(step => el("span", null, step.title, step.change ? el("p", { class: "muted" }, step.change) : null, files(step.files))), "ol")] : null,
     section("Tests", many(plan.tests).map(test => el("span", null, test.requirement + ": " + test.check, files([test.file])))),
+    section("Actions in the browser", many((data.browser || {}).actions).map(item => [item.do, (item.on || "").replace(/^\d+ \| /, ""), item.text, item.result === "done" ? "" : item.result].filter(Boolean).join(": "))),
     section("Changed files", many(data.files).map(([state, path]) => path + " (" + (FILE_STATES[state] || state).toLowerCase() + ")")),
     section("Files outside the plan", data.outside_plan),
     section("Planned files without a change", data.not_touched),
@@ -730,7 +752,7 @@ function costs(body) {
   return [el("h4", null, "Time and cost"), el("div", { class: "bars" }, steps.map(step => {
     const bar = el("i", null);
     bar.style.width = Math.max(1, Number(step.seconds || 0) / longest * 100) + "%";
-    return [el("span", null, STEP_NAMES[step.step] || step.step), bar, el("span", null, Number(step.seconds || 0).toFixed(0) + " s"), el("span", { class: "muted" }, money(step.cost_usd))];
+    return [el("span", null, (STEP_NAMES[step.step] || step.step) + (step.agent ? ", " + step.agent : "")), bar, el("span", null, Number(step.seconds || 0).toFixed(0) + " s"), el("span", { class: "muted" }, money(step.cost_usd))];
   })), el("p", { class: "muted" }, "Cost at API prices. A Claude plan pays with its usage limits.")];
 }
 // A filled form has one "label: value" line for each field. All other text stays as it is.
@@ -820,7 +842,7 @@ async function poll() {
     repoInfo = many(data.bot.repo_info);
     drawRepoList();
     drawAdd();
-    drawInbox(data.bot.inbox);
+    drawInbox(data.bot.inbox, many(data.bot.held).find(held => held.id === "read:0"));
     message.hidden = true;
     empty.hidden = data.tasks.length > 0;
     fresh = new Date().toLocaleTimeString();

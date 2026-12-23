@@ -12,7 +12,7 @@ import re
 import unicodedata
 from dataclasses import dataclass, field
 
-import claude_cli
+from claude_cli import ClaudeError
 import model
 from store import Store
 
@@ -68,7 +68,7 @@ def _same_words(one: str, two: str) -> bool:
     return min(len(one), len(two)) >= 20 and difflib.SequenceMatcher(None, one, two, autojunk=False).ratio() >= 0.9
 
 
-def find(tasks: list[dict], new: list[str], ask, model_name: str) -> tuple[dict[str, dict], list[dict]]:
+def find(tasks: list[dict], new: list[str], ask) -> tuple[dict[str, dict], list[dict]]:
     """Compare tasks. `tasks` are in order, and a task can only repeat one before it.
 
     Return the match of each key in `new` that repeats a task, and the statistics of the call.
@@ -76,7 +76,7 @@ def find(tasks: list[dict], new: list[str], ask, model_name: str) -> tuple[dict[
     if not new or len(tasks) < 2:
         return {}, []
     text = json.dumps({"requests": tasks, "compare": new}, ensure_ascii=False, indent=1)
-    result, stats = ask(PROMPT, text, [], SCHEMA, model=model_name)
+    result, stats = ask(PROMPT, text, [], SCHEMA, step="intake")
     order = {task["key"]: place for place, task in enumerate(tasks)}
     chats = {task["key"]: task["chat"] for task in tasks}
     words = {task["key"]: _flat(task["words"]) for task in tasks}
@@ -109,7 +109,7 @@ def open_entries(store: Store, repo: str) -> tuple[list[dict], dict[str, dict]]:
     return [_entry(row["id"], row["batch"], row["draft"], row["quotes"]) for row in rows], {row["id"]: row for row in rows}
 
 
-def compare_new(store: Store, drafts: list[dict], messages: list[dict], ask, model_name: str, repo: str):
+def compare_new(store: Store, drafts: list[dict], messages: list[dict], ask, repo: str):
     """Compare new drafts with the open tasks and with each other. The key of a new draft is N1, N2 and so on.
 
     A failure must not stop the new drafts. Return the matches, the statistics and the warnings.
@@ -119,8 +119,8 @@ def compare_new(store: Store, drafts: list[dict], messages: list[dict], ask, mod
         return {}, [], []  # All drafts come from one chat, and the first step separated them already.
     new = [_entry(f"N{number}", 0, draft, model.quotes(draft, messages)) for number, draft in enumerate(drafts, 1)]
     try:
-        return *find(tasks + new, [item["key"] for item in new], ask, model_name), []
-    except claude_cli.ClaudeError as error:
+        return *find(tasks + new, [item["key"] for item in new], ask), []
+    except ClaudeError as error:
         return {}, [], [f"The new tasks were not compared with the open tasks: {error} The bot tries again later."]
 
 
@@ -133,19 +133,19 @@ class Found:
     started: list[dict] = field(default_factory=list)  # Two tasks that both have a plan. The bot changes neither.
 
 
-def compare_open(store: Store, model_name: str, ask=claude_cli.ask) -> Found:
+def compare_open(store: Store, ask) -> Found:
     """Compare the open tasks of each repository with each other, and join the certain repeats."""
     result = Found()
     everything = store.open_drafts()
     for repo in sorted({row["draft"].get("repo", "") for row in everything}):
-        _compare_repo(store, repo, model_name, ask, result)
+        _compare_repo(store, repo, ask, result)
     store.set_compared([row["number"] for row in everything])
     return result
 
 
-def _compare_repo(store: Store, repo: str, model_name: str, ask, result: Found) -> None:
+def _compare_repo(store: Store, repo: str, ask, result: Found) -> None:
     tasks, rows = open_entries(store, repo)
-    pairs, _ = find(tasks, list(rows), ask, model_name)
+    pairs, _ = find(tasks, list(rows), ask)
     for key, item in pairs.items():
         row, first = rows[key], rows[item["same_as"]]
         if first["number"] in row["draft"].get("not_same", []) or row["number"] in first["draft"].get("not_same", []):

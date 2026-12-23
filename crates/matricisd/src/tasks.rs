@@ -164,6 +164,8 @@ fn bot(folder: &Path, conn: Option<&Connection>) -> Result<Value, String> {
         "repo_info": parse(read("repo_info")?),
         // Number of messages for which the bot does not know the repository.
         "inbox": read("inbox")?.parse().unwrap_or(0),
+        // Work without quota: `id`, `task`, `step`, and `until` (Unix seconds).
+        "held": parse(read("held")?),
     }))
 }
 
@@ -175,6 +177,9 @@ fn step_text(step: &str) -> &'static str {
         "review" => "The bot looks for faults in the plan.",
         "build" => "The bot changes the code on a new branch.",
         "check" => "The bot runs the checks.",
+        "verify" => "A different agent compares the code with the requirements.",
+        "browser" => "The bot uses the changed part in a browser.",
+        "report" => "The bot writes the report.",
         _ => "The bot changes the task.",
     }
 }
@@ -268,6 +273,7 @@ fn summary(draft: &Draft, plans: &[Plan], bot: &Value) -> Value {
         "type": draft.body["type"],
         "repo": draft.body["repo"],
         "column": column,
+        "held": items(&bot["held"]).iter().find(|entry| entry["task"] == json!(id)),
         "note": note,
         "plan_state": plan.map(|p| p.state.as_str()),
         "built": plan.is_some_and(|p| p.body["result"].is_object()),

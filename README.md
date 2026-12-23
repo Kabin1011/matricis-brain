@@ -27,6 +27,10 @@ Store app. The installer stops the old version, copies the programs and the bot,
 - The bot needs Python 3 and the Claude Code CLI. The window needs WebView2, which is a part of Windows 11.
 - Settings of the bot: `%USERPROFILE%\.matricis\intake\bot.json` (template: `proto/intake/bot.example.json`).
   `repos` holds one entry for each repository. The bot asks which repository a new message is for.
+  - `when` holds checks for some files only, for example `{"formal/*": ["npm run verify:formal"]}`.
+  - `browser` holds `start`, `url` and `when`. `start` must use test data, never a production database.
+  - `agents`, beside `repos`, changes the agents of a step, for example `{"build": ["sonnet"]}`. The steps are in
+    `proto/intake/agents.py`. An agent is `opus`, `sonnet`, `haiku` or `codex`.
 - The bot also offers each repository that a session of Claude Code or Codex uses. "Repositories" in the window and
   `/repo` in Telegram show the list. Hide a repository there, and allow its commands before the first build.
 

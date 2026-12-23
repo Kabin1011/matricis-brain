@@ -97,6 +97,8 @@ pub fn page_order(text: &str) -> Option<PageOrder> {
             "Do you want to push the branch of {task} to the remote repository?\n\nThis makes no pull request and no merge."
         )),
         "plan" | "approve" | "reject" | "join" | "split" | "correct" | "drop" | "answer" => None,
+        // The bot refuses "go" for a build and for a push. They need the questions above.
+        "go" => None,
         "add" | "read" | "move" | "hide" | "show" => None,
         // The bot refuses these commands when they are not the ones that it found.
         "trust" => Some(format!(
@@ -108,7 +110,7 @@ pub fn page_order(text: &str) -> Option<PageOrder> {
         || id.len() > 40
         || !id.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-')
         || note.chars().count() > LONGEST_NOTE
-        || (!(about_repo || action == "add") && !known_task)
+        || (!(about_repo || matches!(action, "add" | "go")) && !known_task)
         || (about_repo && repo.is_empty())
         || (action == "trust" && (note.is_empty() || note.len() > LONGEST_COMMANDS))
         || repo.len() > 30
