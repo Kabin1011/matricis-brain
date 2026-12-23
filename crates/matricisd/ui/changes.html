@@ -9,9 +9,9 @@
 /*THEME*/
 * { box-sizing: border-box; }
 [hidden] { display: none !important; }
-body { margin: 0; height: 100vh; display: grid; grid-template-rows: auto auto minmax(0, 1fr); background: var(--bg); color: var(--text); font: 14px/1.5 system-ui, sans-serif; }
-a { color: var(--accent); }
-h1 { font-size: 18px; margin: 0; }
+body { margin: 0; height: 100vh; display: grid; grid-template-rows: auto auto minmax(0, 1fr); background: var(--bg); color: var(--text); font: 14px/1.5 "Segoe UI Variable Text", "Segoe UI", system-ui, sans-serif; scrollbar-color: var(--control) transparent; }
+a { color: var(--accent); text-underline-offset: 3px; }
+h1 { font-size: 15px; font-weight: 600; margin: 0; }
 h2 { font-size: 15px; line-height: 1.35; margin: 0; overflow-wrap: anywhere; }
 h3 { font-size: 13px; margin: 18px 0 6px; }
 p { margin: 6px 0 0; overflow-wrap: anywhere; }
@@ -21,7 +21,7 @@ button, select, input { font: inherit; color: var(--text); background: var(--rai
 button { cursor: pointer; }
 button:hover, select:hover { border-color: var(--muted); }
 :focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
-header { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 16px; padding: 10px 16px; border-bottom: 1px solid var(--line); }
+header { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 20px; padding: 10px 24px 10px 16px; border-bottom: 1px solid var(--line); }
 header label { display: flex; align-items: center; gap: 8px; margin-left: auto; }
 #message { padding: 8px 16px; border-bottom: 1px solid var(--bad); color: var(--bad); }
 main { grid-row: 3; min-height: 0; display: grid; grid-template-columns: 320px minmax(0, 1fr) 320px; }
@@ -65,7 +65,7 @@ main { grid-row: 3; min-height: 0; display: grid; grid-template-columns: 320px m
 .box:focus { outline: none; }
 .box rect { fill: var(--panel); stroke: var(--control); stroke-width: 1; }
 .box .name { fill: var(--text); font: 500 13px ui-monospace, "Cascadia Mono", Consolas, monospace; }
-.box .line { fill: var(--muted); font: 12px system-ui, sans-serif; }
+.box .line { fill: var(--muted); font: 12px "Segoe UI Variable Text", "Segoe UI", system-ui, sans-serif; }
 .box.created .frame { fill: color-mix(in srgb, var(--created) 20%, var(--bg)); stroke: var(--created); stroke-width: 2; }
 .box.changed .frame { fill: color-mix(in srgb, var(--changed) 20%, var(--bg)); stroke: var(--changed); stroke-width: 2; }
 .box.deleted .frame { fill: color-mix(in srgb, var(--deleted) 16%, var(--bg)); stroke: var(--deleted); stroke-width: 2; stroke-dasharray: 6 4; }
@@ -87,7 +87,7 @@ main { grid-row: 3; min-height: 0; display: grid; grid-template-columns: 320px m
 .focus .link.chained.near { display: inline; }
 .focus .link.near { opacity: 1; }
 .focus .link.unchanged.near { stroke: var(--accent); stroke-width: 1.8; }
-.shelf { fill: var(--muted); font: 12px system-ui, sans-serif; }
+.shelf { fill: var(--muted); font: 12px "Segoe UI Variable Text", "Segoe UI", system-ui, sans-serif; }
 
 /* Details */
 #details { min-height: 0; overflow: auto; padding: 14px 16px 32px; border-left: 1px solid var(--line); background: var(--panel); }
@@ -137,6 +137,8 @@ button.row:hover code { color: var(--accent); }
 /*AUTH*/
 const REFRESH_MS = 15000;
 const BOX = { width: 212, height: 70, gap: 24, row: 58 };
+/** The fonts of the box text. They must be the same as in the style of .box, because the page measures the text. */
+const NAME_FONT = '500 13px ui-monospace, "Cascadia Mono", Consolas, monospace', TEXT_FONT = '12px "Segoe UI Variable Text", "Segoe UI", system-ui, sans-serif';
 const ROW = 62, LANE = 13;
 const SIGNS = { created: "+", changed: "~", deleted: "\u2212" };
 const TOOLS = { claude_code: "Claude Code", codex: "Codex" };
@@ -394,8 +396,8 @@ function drawDiagram() {
       svg("title", null, item.id + (item.about ? "\n" + item.about : "")),
       item.folder ? svg("rect", { x: 5, y: -5, width: BOX.width - 10, height: 20, rx: 5 }) : "",
       svg("rect", { class: "frame", width: BOX.width, height: BOX.height, rx: 6 }), svg("rect", { class: "ring", x: -4, y: -4, width: BOX.width + 8, height: BOX.height + 8, rx: 9 }),
-      svg("text", { class: "name", x: 12, y: 22 }, cut(inScope(item.id), inner - (marked ? 20 : 0), '500 13px ui-monospace, "Cascadia Mono", Consolas, monospace', true)),
-      svg("text", { class: "line", x: 12, y: 41 }, cut(first, inner, "12px system-ui, sans-serif")), svg("text", { class: "line", x: 12, y: 58 }, cut(second, inner, "12px system-ui, sans-serif")),
+      svg("text", { class: "name", x: 12, y: 22 }, cut(inScope(item.id), inner - (marked ? 20 : 0), NAME_FONT, true)),
+      svg("text", { class: "line", x: 12, y: 41 }, cut(first, inner, TEXT_FONT)), svg("text", { class: "line", x: 12, y: 58 }, cut(second, inner, TEXT_FONT)),
       marked ? [svg("rect", { class: "mark", x: BOX.width - 26, y: 9, width: 16, height: 16, rx: 3 }), svg("text", { class: "sign", x: BOX.width - 18, y: 21.5 }, SIGNS[item.status])] : ""));
   });
   canvas.replaceChildren(svg("defs", null, arrow("arrow-unchanged", "var(--control)"), arrow("arrow-created", "var(--created)"), arrow("arrow-deleted", "var(--deleted)")), world);
