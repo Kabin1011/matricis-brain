@@ -161,6 +161,14 @@ async fn each_state_goes_to_its_column() {
     assert_eq!(note(5), "The plan waits for your approval.");
     assert_eq!(note(6), "1 question stops the plan");
     assert_eq!(note(7), "The last build did not pass.");
+    // The page draws the stage of each task from these two values.
+    let stage = |index: usize| {
+        let task = &body["tasks"][index];
+        (task["plan_state"].clone(), task["built"].clone())
+    };
+    assert_eq!(stage(5), (json!("waiting"), json!(true)));
+    assert_eq!(stage(7), (json!("waiting"), json!(false)));
+    assert_eq!(stage(10), (Value::Null, json!(false)));
     let cost = &body["tasks"][5]["cost_usd"];
     assert_eq!(cost, 0.75);
     let first = app.get("/v0/ui/tasks/1").await;

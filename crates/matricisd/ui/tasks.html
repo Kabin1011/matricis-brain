@@ -37,9 +37,10 @@ header { display: flex; flex-wrap: wrap; align-items: baseline; gap: 0 20px; pad
 .state h2 { display: inline; margin-right: 8px; font-size: 13px; font-weight: 400; color: var(--muted); }
 .state p:not(.muted), .state.ok p { display: inline; margin-right: 8px; }
 /* The shape changes with the state, not only the color. */
-.state h2::before { content: ""; display: inline-block; width: 8px; height: 8px; margin-right: 8px; border: 1px solid var(--muted); border-radius: 50%; }
-.state.attention h2::before { border-color: var(--warn); border-radius: 0; background: var(--warn); transform: rotate(45deg); }
-.state.problem h2::before { border-color: var(--bad); background: var(--bad); }
+.icon { flex: none; width: 16px; height: 16px; fill: none; stroke: currentColor; stroke-width: 1.5; stroke-linecap: round; stroke-linejoin: round; }
+.state .icon { margin-right: 8px; vertical-align: -3px; }
+.state.attention .icon { color: var(--warn); }
+.state.problem .icon { color: var(--bad); }
 .state.attention p:not(.muted) { color: var(--warn); font-weight: 600; }
 .state.problem p:not(.muted) { color: var(--bad); font-weight: 600; }
 
@@ -54,41 +55,127 @@ header { display: flex; flex-wrap: wrap; align-items: baseline; gap: 0 20px; pad
 .task strong { font-weight: 400; }
 .task[aria-pressed="true"] strong, .waiting .task strong { font-weight: 600; }
 .task .id { padding-top: 1px; color: var(--muted); font-size: 13px; font-variant-numeric: tabular-nums; }
-.task[aria-pressed="true"] .id { color: var(--accent); }
-.task .muted { grid-column: 2; }
+.task .icon { display: block; margin-top: 4px; color: var(--muted); }
+.task strong { display: block; }
+.task[aria-pressed="true"] :is(.id, .icon) { color: var(--accent); }
+.closed .task strong { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.closed .task { grid-template-columns: 52px minmax(0, 1fr) 16px; padding-block: 7px; }
+.closed .task .icon { margin-top: 3px; }
+.closed .task .icon.good { color: var(--good); }
+/* The five stages of a task as five short bars. */
+.mini { display: grid; grid-template-columns: repeat(5, 1fr); gap: 3px; margin: 6px 0 2px; }
+.mini i { height: 4px; border-radius: 1px; background: var(--control); opacity: 0.45; }
+.mini .done { background: var(--muted); opacity: 1; }
+.mini .now { background: var(--accent); opacity: 1; }
+.mini .failed { background: var(--bad); opacity: 1; }
 .more { margin: 8px 12px 0; padding: 0; border: 0; background: none; color: var(--accent); font: inherit; font-size: 13px; text-decoration: underline; text-underline-offset: 3px; cursor: pointer; }
 
 #detail { container-type: inline-size; padding: 24px 32px 40px; border: 1px solid var(--line); border-radius: 8px; background: var(--panel); overflow-wrap: anywhere; }
 h3 .id { margin-right: 4px; color: var(--muted); font-weight: 400; }
 h3 + p { margin-top: 4px; }
-.facts { display: flex; flex-wrap: wrap; gap: 2px 20px; margin-top: 8px; }
-.facts b { color: var(--text); font-weight: 400; }
-.box { margin-top: 20px; padding: 14px 18px 16px; border: 1px solid var(--warn); border-radius: 6px; background: var(--raised); }
-.box h4 { margin-top: 0; }
+.facts { display: flex; flex-wrap: wrap; gap: 4px 20px; margin-top: 10px; }
+.facts span { display: inline-flex; align-items: center; gap: 6px; min-width: 0; }
 .steps { display: grid; grid-template-columns: repeat(5, minmax(min-content, 1fr)); gap: 6px; overflow-wrap: normal; margin: 24px 0 0; padding: 0; list-style: none; color: var(--muted); font-size: 13px; }
-.steps li { padding-top: 6px; border-top: 3px solid var(--line); }
+.steps li { padding-top: 6px; border-top: 4px solid var(--line); }
+.steps .icon { width: 14px; height: 14px; margin-right: 4px; vertical-align: -2px; }
 .steps .done { border-color: var(--muted); color: var(--text); }
 .steps .now { border-color: var(--accent); color: var(--accent); font-weight: 600; }
 .steps .failed { border-color: var(--bad); color: var(--bad); font-weight: 600; }
+
+/* Cards: one icon, one short text. The line of the border and the icon show the kind. */
+.cards { display: grid; grid-template-columns: repeat(auto-fill, minmax(min(100%, 260px), 1fr)); gap: 8px; margin: 8px 0 0; }
+.card { display: grid; grid-template-columns: 16px minmax(0, 1fr); gap: 0 10px; align-content: start; padding: 10px 12px; border: 1px solid var(--line); border-radius: 6px; background: var(--raised); line-height: 1.5; }
+.card .icon { margin-top: 3px; }
+.card small { grid-column: 2; color: var(--muted); font-size: 13px; }
+.card.maybe { border: 1px dashed var(--control); background: none; }
+.card.out { border-color: var(--line); background: none; color: var(--muted); }
+.ask { margin-top: 20px; }
+.ask h4 { margin: 0; }
+.ask .card { border-color: var(--control); }
+.ask .card .icon { color: var(--muted); }
+.ask .card.stops { border-color: var(--warn); }
+.ask .card.stops .icon { color: var(--warn); }
+.ask .card.stops { grid-column: 1 / -1; padding: 14px; font-size: 17px; }
+.ask .card.stops .icon { width: 20px; height: 20px; margin: 2px 0 0 -2px; }
+.check { display: block; padding: 0; }
+.check > summary, .check > div { display: flex; align-items: center; gap: 10px; padding: 10px 12px; }
+.check > summary { list-style: none; }
+.check > summary::after { content: "Show output"; margin-left: auto; color: var(--accent); font-size: 13px; text-decoration: underline; text-underline-offset: 3px; white-space: nowrap; }
+.check[open] { grid-column: 1 / -1; }
+.check[open] > summary::after { content: "Hide output"; }
+.check .icon { margin: 0; }
+.check code { min-width: 0; }
+.check code + span { white-space: nowrap; }
+.check pre { margin: 0 12px 12px; }
+.card.fail { border-color: var(--bad); }
+.card.warning .icon { color: var(--warn); }
+
+/* Plan map: results, steps and files, with a line for each relation. */
+.map { margin: 28px 0 0; }
+.map figcaption { display: flex; flex-wrap: wrap; align-items: baseline; justify-content: space-between; gap: 0 20px; margin-bottom: 8px; }
+.map h4 { margin: 0; }
+.lanes { position: relative; display: grid; gap: 20px; padding: 16px; border: 1px solid var(--line); border-radius: 6px; background: var(--bg); }
+.lanes > svg { display: none; }
+.lane { position: relative; display: flex; flex-direction: column; gap: 10px; min-width: 0; }
+.stack { display: flex; flex: 1; flex-direction: column; justify-content: space-around; gap: 10px; }
+.node { display: grid; grid-template-columns: auto minmax(0, 1fr); gap: 0 8px; width: 100%; padding: 8px 10px; border: 1px solid var(--control); border-radius: 6px; background: var(--panel); color: var(--text); font: inherit; font-size: 13px; line-height: 1.45; text-align: left; cursor: pointer; }
+.node:hover { border-color: var(--text); }
+.node[aria-pressed="true"] { border-color: var(--accent); box-shadow: 0 0 0 1px var(--accent); background: var(--raised); }
+.node .key { color: var(--muted); font-weight: 600; font-variant-numeric: tabular-nums; }
+.node[aria-pressed="true"] .key { color: var(--accent); }
+.node .name { display: -webkit-box; overflow: hidden; -webkit-box-orient: vertical; -webkit-line-clamp: 3; }
+.node small { grid-column: 2; display: flex; align-items: center; gap: 5px; min-width: 0; color: var(--muted); font-size: 12px; }
+.node small .icon { width: 13px; height: 13px; }
+.node small.good { color: var(--good); }
+.node small.warn { color: var(--warn); }
+.node small.bad { color: var(--bad); }
+.node .path { display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.node .key .icon { margin-top: 1px; }
+.node.A { border-color: var(--created); background: color-mix(in srgb, var(--created) 14%, var(--bg)); }
+.node.M { border-color: var(--changed); background: color-mix(in srgb, var(--changed) 14%, var(--bg)); }
+.node.D { border: 1px dashed var(--deleted); background: color-mix(in srgb, var(--deleted) 14%, var(--bg)); }
+.node.none { border-style: dashed; background: none; }
+.tracing .node:not(.near) { opacity: 0.35; }
+.lanes > svg path { fill: none; stroke: var(--control); stroke-width: 1.5; }
+.tracing .lanes > svg path { opacity: 0.25; }
+.tracing .lanes > svg path.near { opacity: 1; stroke: var(--accent); stroke-width: 2; }
+.readout { min-height: 76px; margin-top: 10px; max-width: 80ch; }
+.readout b { display: block; font-weight: 600; }
+
+.bars { display: grid; grid-template-columns: max-content minmax(60px, 1fr) max-content max-content; gap: 6px 12px; align-items: center; margin-top: 8px; font-size: 13px; font-variant-numeric: tabular-nums; }
+.bars i { height: 10px; border-radius: 0 4px 4px 0; background: var(--muted); }
+.bars span:nth-child(4n + 3), .bars span:nth-child(4n) { text-align: right; }
+.form { display: grid; grid-template-columns: minmax(90px, max-content) minmax(0, 1fr); gap: 0; margin: 4px 0 0; font-size: 14px; }
+.form dt, .form dd { margin: 0; padding: 6px 0; border-bottom: 1px solid var(--line); }
+.form dt { max-width: 150px; padding-right: 16px; color: var(--muted); }
+.marked { margin: 0; padding: 0 !important; list-style: none; }
+.marked li { display: grid; grid-template-columns: 16px minmax(0, 1fr); gap: 0 10px; }
+.marked .icon { margin-top: 4px; color: var(--muted); }
+.asText { margin-top: 28px; padding-top: 14px; border-top: 1px solid var(--line); }
+.asText > summary { color: var(--accent); }
+.asText > div { max-width: 80ch; }
 .columns { display: grid; gap: 24px 40px; margin-top: 28px; }
-.columns > div { min-width: 0; max-width: 70ch; }
+.columns > div { min-width: 0; }
 .columns > div > h4:first-child { margin-top: 0; }
-#detail ul, .columns ol { margin: 0; padding-left: 20px; }
+#detail :is(ul, ol):not(.steps) { margin: 0; padding-left: 20px; }
 #detail li::marker { color: var(--muted); }
-.columns li + li, .box li + li { margin-top: 4px; }
+.columns li + li, .asText li + li { margin-top: 4px; }
 .text { white-space: pre-wrap; }
 .files, code, pre { font: 13px/1.6 "Cascadia Code", Consolas, ui-monospace, monospace; }
 .files { color: var(--muted); }
+.verdict { display: flex; align-items: center; gap: 8px; margin-top: 28px; font-size: 17px; font-weight: 600; }
+.verdict + p { margin-bottom: 8px; }
 p.files { margin-top: 12px; }
 pre { max-height: 320px; margin: 6px 0; padding: 12px; overflow: auto; border-radius: 6px; background: var(--bg); white-space: pre-wrap; }
 summary { cursor: pointer; }
-table { margin-bottom: 6px; border-collapse: collapse; font-size: 13px; }
-td, th { padding: 4px 20px 4px 0; border-bottom: 1px solid var(--line); text-align: left; font-weight: 400; }
-th { color: var(--muted); }
-td.number, th.number { text-align: right; font-variant-numeric: tabular-nums; }
+@container (min-width: 500px) {
+  .lanes { grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 0 32px; }
+  .lanes > svg { position: absolute; inset: 0; display: block; width: 100%; height: 100%; pointer-events: none; }
+}
+@container (max-width: 499px) { .steps .icon { display: none; } }
 @container (min-width: 720px) {
-  .columns { grid-template-columns: minmax(0, 8fr) minmax(0, 5fr); }
-  .columns > div + div { font-size: 14px; }
+  .columns { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .lanes { column-gap: 56px; }
 }
 @media (min-width: 900px) {
   main { display: flex; flex-direction: column; height: 100vh; }
@@ -111,7 +198,7 @@ td.number, th.number { text-align: right; font-variant-numeric: tabular-nums; }
   .state { padding-inline: 0; }
   .state + .state { border-top: 1px solid var(--line); border-left: 0; }
 }
-@media (prefers-reduced-motion: no-preference) { .task { transition: background-color 120ms; } }
+@media (prefers-reduced-motion: no-preference) { .task, .node { transition: background-color 120ms, border-color 120ms, opacity 120ms; } }
 </style>
 </head>
 <body>
@@ -134,13 +221,17 @@ td.number, th.number { text-align: right; font-variant-numeric: tabular-nums; }
 /*AUTH*/
 const COLUMNS = [["waiting", "Waits for you"], ["working", "Works now"], ["ready", "Ready to push"], ["closed", "Pushed or closed"]];
 const TYPES = { bug: "Bug", change: "Change", investigate: "Investigation", question: "Question" };
-const CAUSES = { proven_by_code: "Proven by the code", possible: "Possible", ruled_out: "Ruled out" };
+const TYPE_ICONS = { bug: "bug", change: "change", investigate: "investigate", question: "question" };
+const CAUSES = { proven_by_code: ["check", "", "Proven by the code"], possible: ["question", "maybe", "Possible"], ruled_out: ["cross", "out", "Ruled out"] };
+const FILE_STATES = { A: "New", M: "Changed", D: "Deleted" };
+const STEP_STATES = { done: ["good", "check", "Done"], partly: ["warn", "part", "Partly done"], not_done: ["bad", "cross", "Not done"] };
+const EXTRA_FILES = 8;
 const STEP_NAMES = { research: "Research", plan: "Plan", review: "Review", "plan again": "Second plan", build: "Implement" };
 const CLOSED_LIMIT = 6;
 const board = document.getElementById("board"), panel = document.getElementById("detail"), message = document.getElementById("message");
 const states = document.getElementById("states");
 let lastStates = "";
-let changedByOwner = false;
+let changedByOwner = false, traced = null;
 let selected = Number(new URLSearchParams(location.search).get("task")) || null, showAll = false, lastList = "", lastDetail = "";
 
 // All text goes to the page as a text node. The task text comes from other people.
@@ -149,9 +240,32 @@ function el(name, attributes, ...children) {
   for (const [key, value] of Object.entries(attributes || {})) {
     if (key === "onclick") item.addEventListener("click", value); else item.setAttribute(key, value);
   }
-  item.append(...children.flat().filter(child => child !== null && child !== undefined && child !== ""));
+  item.append(...children.flat(Infinity).filter(child => child !== null && child !== undefined && child !== ""));
   return item;
 }
+const ICONS = {
+  check: "M3 8.5l3.5 3.5L13 4.5", cross: "M4 4l8 8M12 4l-8 8", ban: "M8 14A6 6 0 1 0 8 2a6 6 0 0 0 0 12zM3.8 3.8l8.4 8.4", box: "M3 3h10v10H3z",
+  bug: "M8 5.5a3 3 0 0 1 3 3v2a3 3 0 0 1-6 0v-2a3 3 0 0 1 3-3zM6 5.5L4.5 3M10 5.5L11.5 3M5 9H2M11 9h3M5.3 11.8L3 13.5M10.7 11.8l2.3 1.7M8 6v7",
+  change: "M3 13l.6-2.8L11 2.8 13.2 5l-7.4 7.4zM9.4 4.4l2.2 2.2", investigate: "M7 12A5 5 0 1 0 7 2a5 5 0 0 0 0 10zM10.7 10.7L14 14",
+  question: "M5.3 6A2.7 2.7 0 1 1 9.2 8.4C8.3 8.9 8 9.3 8 10.2M8 13v.1", alert: "M8 2.5l6 11H2zM8 6.5v3.3M8 11.6v.1", stop: "M5.2 2h5.6L14 5.2v5.6L10.8 14H5.2L2 10.8V5.2zM8 4.8v3.8M8 11v.1",
+  bot: "M3 6h10v7.5H3zM8 6V2.5M6 9v1M10 9v1", pulse: "M1.5 8.5h3l2-5.5 3 10 2-4.5h3", overlap: "M2.5 2.5h7v7h-7zM6.5 6.5h7v7h-7z",
+  branch: "M4.5 5.5v5M4.5 5.5a1.7 1.7 0 1 0 0-3.4 1.7 1.7 0 0 0 0 3.4zM4.5 13.9a1.7 1.7 0 1 0 0-3.4 1.7 1.7 0 0 0 0 3.4zM11.5 5.5a1.7 1.7 0 1 0 0-3.4 1.7 1.7 0 0 0 0 3.4zM11.5 5.5c0 3.5-5.5 2-7 5",
+  pin: "M8 14s4.5-4.2 4.5-7.5a4.5 4.5 0 0 0-9 0C3.5 9.8 8 14 8 14zM8 5v3", folder: "M2 4h4l1.5 2H14v7H2z",
+  clock: "M8 14A6 6 0 1 0 8 2a6 6 0 0 0 0 12zM8 4.8V8l2.2 1.5", test: "M6 2h4M6.7 2v4.2L3 13.5h10L9.3 6.2V2M5 10h6", file: "M4 2h5l3 3v9H4zM9 2v3h3", part: "M8 14A6 6 0 1 0 8 2a6 6 0 0 0 0 12zM8 2v12",
+};
+function svg(name, attributes) {
+  const item = document.createElementNS("http://www.w3.org/2000/svg", name);
+  for (const [key, value] of Object.entries(attributes)) item.setAttribute(key, value);
+  return item;
+}
+function icon(name, style = "") {
+  const item = svg("svg", { class: "icon " + style, viewBox: "0 0 16 16", "aria-hidden": "true" });
+  item.append(svg("path", { d: ICONS[name] }));
+  return item;
+}
+const card = (mark, style, text, more) => el("div", { class: "card " + style }, icon(mark), el("span", null, text), more ? el("small", null, more) : null);
+const cards = (title, items) => items.length ? [el("h4", null, title), el("div", { class: "cards" }, items)] : [];
+const marked = (title, mark, items) => many(items).length ? [el("h4", null, title), el("ul", { class: "marked" }, items.map(item => el("li", null, icon(mark), el("span", null, item))))] : [];
 const many = value => Array.isArray(value) ? value : [];
 const money = value => Number(value || 0).toFixed(2) + " USD";
 const when = seconds => new Date(seconds * 1000).toLocaleString([], { dateStyle: "medium", timeStyle: "short" });
@@ -192,11 +306,11 @@ function conflictState(state) {
   return state.recording.missing ? ["attention", "Not known", "The events are missing."] : ["ok", "None", count];
 }
 function drawStates(bot, state) {
-  const cards = [["Telegram bot", botState(bot)], ["Session events", recordingState(state)], ["File conflicts", conflictState(state)]];
+  const cards = [["Telegram bot", botState(bot), "bot"], ["Session events", recordingState(state), "pulse"], ["File conflicts", conflictState(state), "overlap"]];
   const text = JSON.stringify(cards);
   if (text === lastStates) return;
   lastStates = text;
-  states.replaceChildren(...cards.map(([title, [kind, head, more]]) => el("section", { class: "state " + kind }, el("h2", null, title), el("p", null, head), more ? el("p", { class: "muted" }, more) : null)));
+  states.replaceChildren(...cards.map(([title, [kind, head, more], mark]) => el("section", { class: "state " + kind }, icon(mark), el("h2", null, title), el("p", null, head), more ? el("p", { class: "muted" }, more) : null)));
 }
 function drawBoard(data) {
   if (!data.available) { board.replaceChildren(el("p", { class: "muted" }, "The intake bot has no data on this computer yet.")); return; }
@@ -207,7 +321,9 @@ function drawBoard(data) {
     return el("section", { class: "column " + (tasks.length ? key : "empty") },
       el("h2", null, title, el("span", null, String(tasks.length))),
       shown.map(task => el("button", { class: "task", type: "button", "data-task": task.number, "aria-pressed": String(task.number === selected), onclick: () => choose(task.number) },
-        el("span", { class: "id" }, task.id), el("strong", null, task.title), el("span", { class: "muted" }, task.note))),
+        el("span", { class: "id" }, task.id, key === "closed" ? null : icon(TYPE_ICONS[task.type] || "box")),
+        el("span", null, el("strong", { title: task.title }, task.title), key === "closed" ? null : [stages(task, "mini"), el("span", { class: "muted" }, task.note)]),
+        key === "closed" ? closedMark(task) : null)),
       shown.length < tasks.length ? el("button", { class: "more", type: "button", onclick: () => { showAll = true; drawBoard(data); } }, "Show all " + tasks.length) : null);
   }));
   // The new buttons replace the old ones, so give the focus back.
@@ -215,89 +331,219 @@ function drawBoard(data) {
   if (again) again.focus({ preventScroll: true });
 }
 function choose(number) {
-  selected = number; changedByOwner = true;
+  selected = number; changedByOwner = true; traced = null;
   history.replaceState(null, "", "?task=" + number);
   board.querySelectorAll(".task").forEach(item => item.setAttribute("aria-pressed", String(Number(item.dataset.task) === number)));
   poll();
 }
-function timeline(task) {
-  const state = task.versions.length ? task.versions[task.versions.length - 1].state : null;
-  const failed = !task.step && state === "waiting" && task.plan.result;
+// The stage of a task: the number of complete stages, and if the current stage failed or stopped.
+function stage(task) {
+  const state = task.plan_state;
+  const failed = !task.step && state === "waiting" && task.built;
   const working = { research: 1, plan: 2, review: 2, build: 3, check: 3 }[task.step];
   const now = working ?? (failed ? 3 : { waiting: 2, running: 3, built: 4, pushed: 5, rejected: 3 }[state] ?? (task.column === "closed" ? 1 : 0));
-  const stopped = state === "rejected" || (!state && task.column === "closed");
-  return el("ol", { class: "steps" }, ["Intake", "Research", "Plan", "Implement", "Push"].map((name, index) =>
-    index < now ? el("li", { class: "done" }, name) : index > now || stopped ? el("li", null, name)
-      : el("li", { class: failed ? "failed" : "now", "aria-current": "step" }, name + (failed ? " did not pass" : ""))));
+  return { now, failed, stopped: state === "rejected" || (!state && task.column === "closed") };
+}
+function stages(task, style) {
+  const { now, failed, stopped } = stage(task);
+  const kinds = ["Intake", "Research", "Plan", "Implement", "Push"].map((name, index) =>
+    [name, index < now ? "done" : index > now || stopped ? "" : failed ? "failed" : "now"]);
+  if (style === "mini") return el("span", { class: "mini", "aria-hidden": "true" }, kinds.map(([, kind]) => el("i", { class: kind })));
+  return el("ol", { class: "steps" }, kinds.map(([name, kind]) => el("li", kind === "now" || kind === "failed" ? { class: kind, "aria-current": "step" } : { class: kind },
+    kind === "done" ? icon("check") : kind === "failed" ? icon("cross") : null, name + (kind === "failed" ? " did not pass" : ""))));
+}
+function closedMark(task) {
+  const pushed = task.plan_state === "pushed", rejected = /reject/i.test(task.note);
+  const mark = icon(pushed ? "check" : rejected ? "cross" : "file", pushed ? "good" : "");
+  mark.removeAttribute("aria-hidden");
+  mark.setAttribute("role", "img");
+  mark.setAttribute("aria-label", task.note);
+  const title = svg("title", {});
+  title.textContent = task.note;
+  mark.append(title);
+  return mark;
+}
+const clean = path => String(path).replaceAll("\\", "/").replace(/^\.\//, "");
+const plural = (number, one) => number + " " + one + (number === 1 ? "" : "s");
+
+// Collect the boxes and the lines of the plan map. Each relation is in the plan. The page adds none.
+function planGraph(body) {
+  const plan = body.plan || {}, result = body.result, report = new Map(many(result && result.report && result.report.steps).map(step => [step.number, step]));
+  const tests = many(plan.tests), testFiles = new Set(tests.map(test => clean(test.file)));
+  const changed = new Map(many(result && result.files).map(([state, path]) => [clean(path), state]));
+  const links = [], files = new Map();
+  const needs = many(plan.requirements).map(item => {
+    const own = tests.filter(test => test.requirement === item.id);
+    return { key: "r:" + item.id, mark: item.id, name: item.text, foot: own.length ? ["", "test", plural(own.length, "test")] : ["warn", "alert", "No test"],
+      head: item.id, text: [item.text, ...own.map(test => "Test: " + test.check)], files: own.map(test => test.file) };
+  });
+  const steps = many(plan.steps).map((step, index) => {
+    const key = "s:" + index, own = report.get(index + 1);
+    many(step.requirements).forEach(id => { if (needs.some(item => item.key === "r:" + id)) links.push(["r:" + id, key]); });
+    new Set(many(step.files).map(clean)).forEach(path => { files.set(path, true); links.push([key, "f:" + path]); });
+    return { key, mark: String(index + 1), name: step.title, foot: own && STEP_STATES[own.state], head: "Step " + (index + 1) + ": " + step.title, text: [step.change, own && own.note], files: step.files };
+  });
+  const others = [...changed.keys()].filter(path => !files.has(path));
+  others.slice(0, EXTRA_FILES).forEach(path => files.set(path, false));
+  const boxes = [...files].map(([path, planned]) => {
+    const state = changed.get(path), cut = path.lastIndexOf("/") + 1;
+    const words = [state ? FILE_STATES[state] || state : result ? "No change" : "", planned ? "" : testFiles.has(path) ? "Test of the plan" : "Outside the plan"].filter(Boolean).join(". ");
+    const strange = !planned && !testFiles.has(path);
+    return { key: "f:" + path, icon: testFiles.has(path) ? "test" : "file", name: path.slice(cut), path: path.slice(0, cut), style: state || (result ? "none" : ""),
+      foot: words && [strange ? "warn" : "", strange ? "alert" : { A: "check", M: "change", D: "cross" }[state] || "ban", words], head: path.slice(cut), text: [words && words + "."], files: [path] };
+  });
+  return { left: needs, middle: steps, right: boxes, links, hidden: Math.max(0, others.length - EXTRA_FILES) };
+}
+// Follow the lines from one box to the results on the left and to the files on the right.
+function trace(links, key) {
+  const near = new Set([key]), lines = new Set();
+  const walk = (from, to) => { let grows = true, side = new Set([key]); while (grows) { grows = false; links.forEach((link, index) => { if (side.has(link[from]) && !lines.has(index)) { lines.add(index); side.add(link[to]); near.add(link[to]); grows = true; } }); } };
+  walk(0, 1); walk(1, 0);
+  return { near, lines };
+}
+let sizes = null;
+// A task without a plan has a map of the places that the bot found in the code.
+function placeGraph(task) {
+  const folders = new Map(), boxes = new Map(), links = [], root = "t";
+  many(task.draft && task.draft.where).forEach(place => {
+    const path = clean(place.path), cut = path.lastIndexOf("/") + 1, folder = path.slice(0, cut), key = "f:" + path;
+    if (!folders.has(folder)) {
+      folders.set(folder, { key: "d:" + folder, icon: "folder", name: folder.split("/").filter(Boolean).pop() || "Top folder", path: folder, head: folder || "Top folder", text: [], files: [] });
+      links.push([root, "d:" + folder]);
+    }
+    if (!boxes.has(path)) { boxes.set(path, { key, icon: "file", name: path.slice(cut), at: [], head: path.slice(cut), text: [], files: [path] }); links.push(["d:" + folder, key]); }
+    const box = boxes.get(path);
+    if (place.line) box.at.push(place.line);
+    box.text.push((place.line ? "Line " + place.line + ": " : "") + place.reason);
+  });
+  boxes.forEach(box => { if (box.at.length) box.foot = ["", "pin", (box.at.length > 1 ? "Lines " : "Line ") + box.at.join(", ")]; });
+  return { left: [{ key: root, icon: TYPE_ICONS[task.type] || "box", name: task.title, head: task.title, text: [], files: [] }], middle: [...folders.values()], right: [...boxes.values()], links, hidden: 0 };
+}
+const planMap = body => drawMap(planGraph(body), "Plan map", ["Must be true", "Steps", "Files"], [el("b", null, "Approach"), el("p", null, (body.plan || {}).approach || "")]);
+const placeMap = task => { const graph = placeGraph(task); return drawMap(graph, "Places in the code", ["Request", "Folders", "Files"], [el("p", { class: "muted" }, "The bot found " + plural(graph.right.length, "file") + ". Select a file to see the reason.")]); };
+function drawMap(graph, title, names, start) {
+  if (!graph.middle.length) return null;
+  const drawing = svg("svg", { "aria-hidden": "true" }), readout = el("div", { class: "readout", role: "status" }), buttons = new Map();
+  const node = item => {
+    const button = el("button", { class: "node " + (item.style || ""), type: "button", "aria-pressed": "false", onclick: () => { traced = traced === item.key ? null : item.key; show(); } },
+      el("span", { class: "key" }, item.icon ? icon(item.icon) : item.mark), el("span", { class: "name" }, item.name),
+      item.path ? el("small", null, el("span", { class: "path" }, item.path)) : null,
+      item.foot ? el("small", { class: item.foot[0] }, icon(item.foot[1]), item.foot[2]) : null);
+    buttons.set(item.key, button);
+    return button;
+  };
+  const lane = (title, items, more) => el("div", { class: "lane" }, el("p", { class: "muted" }, title), el("div", { class: "stack" }, items.map(node)), more);
+  const lanes = el("div", { class: "lanes" }, drawing, lane(names[0], graph.left), lane(names[1], graph.middle),
+    lane(names[2], graph.right, graph.hidden ? el("p", { class: "muted" }, "More files in the text: " + graph.hidden) : null));
+  const figure = el("figure", { class: "map" }, el("figcaption", null, el("h4", null, title), el("span", { class: "muted" }, "Select a box to see its links.")), lanes, readout);
+  const all = new Map([...graph.left, ...graph.middle, ...graph.right].map(item => [item.key, item]));
+  let paths = [];
+  function show() {
+    const item = all.get(traced), { near, lines } = item ? trace(graph.links, traced) : { near: new Set(), lines: new Set() };
+    figure.classList.toggle("tracing", Boolean(item));
+    buttons.forEach((button, key) => { button.setAttribute("aria-pressed", String(key === traced)); button.classList.toggle("near", near.has(key)); });
+    paths.forEach((path, index) => path.classList.toggle("near", lines.has(index)));
+    readout.replaceChildren(...item ? [el("b", null, item.head), ...item.text.filter(Boolean).map(text => el("p", null, text)), files(item.files)].filter(Boolean) : start);
+  }
+  function draw() {
+    const base = lanes.getBoundingClientRect(), box = key => buttons.get(key).getBoundingClientRect();
+    paths = graph.links.map(([from, to]) => {
+      const a = box(from), b = box(to), x1 = a.right - base.left - 1, x2 = b.left - base.left - 1, y1 = a.top + a.height / 2 - base.top - 1, y2 = b.top + b.height / 2 - base.top - 1, bend = (x2 - x1) / 2;
+      return svg("path", { d: `M${x1} ${y1}C${x1 + bend} ${y1} ${x2 - bend} ${y2} ${x2} ${y2}` });
+    });
+    drawing.replaceChildren(...paths);
+    show();
+  }
+  if (sizes) sizes.disconnect();
+  sizes = new ResizeObserver(draw);
+  sizes.observe(lanes);
+  show();
+  return figure;
 }
 function result(data) {
   if (!data) return [];
   const report = data.report || {}, changed = many(data.files);
-  const states = { A: "new", M: "changed", D: "deleted" };
   return [
-    el("h4", null, "Result of the last build"),
-    el("p", { class: data.passed ? "good" : "bad" }, data.passed ? "All checks pass." : changed.length ? "The build did not pass." : "The build changed no file."),
+    el("p", { class: "verdict " + (data.passed ? "good" : "bad") }, icon(data.passed ? "check" : "cross"), data.passed ? "All checks pass." : changed.length ? "The build did not pass." : "The build changed no file."),
     report.summary ? el("p", null, "Report of the model: " + report.summary) : null,
-    many(data.checks).length ? list(data.checks.map(check => {
-      const line = [el("span", { class: check.passed ? "good" : "bad" }, check.passed ? "Pass: " : "Fail: "), el("code", null, check.command)];
-      return check.passed || !check.output ? line : [el("details", null, el("summary", null, ...line), el("pre", null, check.output))];
-    }).map(parts => el("span", null, parts))) : null,
-    section("Changed files", changed.map(([state, path]) => path + " (" + (states[state] || state) + ")")),
+    many(data.checks).length ? el("div", { class: "cards" }, data.checks.map(check => {
+      const line = [icon(check.passed ? "check" : "cross", check.passed ? "good" : "bad"), el("code", null, check.command), el("span", { class: check.passed ? "good" : "bad" }, check.passed ? "Pass" : "Fail")];
+      return check.passed || !check.output ? el("div", { class: "card check" + (check.passed ? "" : " fail") }, el("div", null, line)) : el("details", { class: "card check fail" }, el("summary", null, line), el("pre", null, check.output));
+    })) : null,
+    cards("Differences from the plan", many(report.differences).map(text => card("change", "", text))),
+    cards("Not checked by a test", many(report.not_checked).map(text => card("question", "maybe", text))),
+  ].flat(2);
+}
+function planText(task, body) {
+  const plan = body.plan || {}, data = body.result || {};
+  return el("details", { class: "asText" }, el("summary", null, "Full plan as text"), el("div", null, [
+    lines("Approach", plan.approach),
+    section("Requirements", many(plan.requirements).map(item => item.id + ": " + item.text)),
+    many(plan.steps).length ? [el("h4", null, "Steps"), list(plan.steps.map(step => el("span", null, step.title, step.change ? el("p", { class: "muted" }, step.change) : null, files(step.files))), "ol")] : null,
+    section("Tests", many(plan.tests).map(test => el("span", null, test.requirement + ": " + test.check, files([test.file])))),
+    section("Changed files", many(data.files).map(([state, path]) => path + " (" + (FILE_STATES[state] || state).toLowerCase() + ")")),
     section("Files outside the plan", data.outside_plan),
     section("Planned files without a change", data.not_touched),
-    section("Differences from the plan", report.differences),
-    section("Not checked by a test", report.not_checked),
     data.folder ? el("p", { class: "files" }, "Folder: " + data.folder) : null,
-  ];
-}
-function planParts(body) {
-  const plan = body.plan || {}, research = body.research || {};
-  return [
-    lines("Approach", plan.approach),
-    section("Causes", many(research.causes).map(cause => (CAUSES[cause.state] || cause.state) + ": " + cause.cause)),
-    section("Requirements", many(plan.requirements).map(item => item.id + ": " + item.text)),
-    many(plan.steps).length ? [el("h4", null, "Steps"), list(plan.steps.map(step => el("span", null, step.title, files(step.files))), "ol")] : null,
-    section("Tests", many(plan.tests).map(test => el("span", null, test.requirement + ": " + test.check, files([test.file])))),
-    section("Not in scope", plan.not_in_scope),
-    section("Risks", plan.risks),
     section("Problems that the review found in the first version", many(body.review).filter(item => item.effect !== "minor").map(item => item.problem)),
-  ];
+    task.versions.length > 1 ? section("Plan versions", task.versions.map((version, index) => "Version " + (index + 1) + ": " + version.state + ", " + when(version.changed))) : null,
+  ].flat(3).filter(Boolean)));
 }
 function costs(body) {
-  const steps = [...many(body.stats), ...many(body.result && body.result.stats)];
+  const steps = [...many(body.stats), ...many(body.result && body.result.stats)], longest = Math.max(1, ...steps.map(step => Number(step.seconds || 0)));
   if (!steps.length) return [];
-  return [el("h4", null, "Time and cost"), el("table", null,
-    el("tr", null, el("th", null, "Step"), el("th", { class: "number" }, "Seconds"), el("th", { class: "number" }, "Cost")),
-    steps.map(step => el("tr", null, el("td", null, STEP_NAMES[step.step] || step.step), el("td", { class: "number" }, Number(step.seconds || 0).toFixed(0)), el("td", { class: "number" }, money(step.cost_usd))))),
-    el("p", { class: "muted" }, "Cost at API prices. A Claude plan pays with its usage limits.")];
+  return [el("h4", null, "Time and cost"), el("div", { class: "bars" }, steps.map(step => {
+    const bar = el("i", null);
+    bar.style.width = Math.max(1, Number(step.seconds || 0) / longest * 100) + "%";
+    return [el("span", null, STEP_NAMES[step.step] || step.step), bar, el("span", null, Number(step.seconds || 0).toFixed(0) + " s"), el("span", { class: "muted" }, money(step.cost_usd))];
+  })), el("p", { class: "muted" }, "Cost at API prices. A Claude plan pays with its usage limits.")];
+}
+// A filled form has one "label: value" line for each field. All other text stays as it is.
+function request(draft) {
+  if (!draft.what) return [];
+  const rows = [];
+  for (const line of draft.what.split("\n")) {
+    const match = /^([^:]{2,40}): (.*)$/.exec(line);
+    if (match) rows.push([match[1], match[2]]); else if (rows.length) rows[rows.length - 1][1] += "\n" + line; else return lines("Task", draft.what);
+  }
+  if (!draft.form || rows.length < 2) return lines("Task", draft.what);
+  return [el("h4", null, "Task"), el("dl", { class: "form" }, rows.map(([name, value]) => [el("dt", null, name), el("dd", { class: "text" }, value)]))];
 }
 function needs(task) {
   const missing = many(task.draft && task.draft.missing);
   const questions = task.plan ? many(task.plan.plan && task.plan.plan.questions) : many(task.draft && task.draft.questions).slice(missing.length);
   if (task.column !== "waiting" || !(missing.length || questions.length)) return null;
-  return el("div", { class: "box" }, el("h4", null, "Needs an answer. Reply to the card in Telegram."),
-    list([...missing.map(label => "Empty field: " + label), ...questions.map(item => item.text + (item.blocking ? " (stops the work)" : ""))]));
+  const sorted = [...questions].sort((a, b) => Number(Boolean(b.blocking)) - Number(Boolean(a.blocking)));
+  return el("div", { class: "ask" }, el("h4", null, "Needs an answer. Reply to the card in Telegram."), el("div", { class: "cards" },
+    sorted.map(item => item.blocking ? card("stop", "stops", item.text, "Stops the work") : card("question", "", item.text)), missing.map(label => card("box", "maybe", label, "Empty field"))));
 }
 function drawDetail(task) {
-  const draft = task.draft || {}, body = task.plan;
+  const draft = task.draft || {}, body = task.plan, plan = (body && body.plan) || {};
   const open = new Set([...panel.querySelectorAll("details[open] > summary")].map(item => item.textContent));
-  const facts = [["Type", TYPES[task.type] || "Unknown"], ["Changed", when(task.changed)]];
-  if (body) facts.push(["Size", (body.plan || {}).size || "?"], ["Branch", body.branch || "?"], ["From", (body.base || "?") + " at " + String(body.commit || "").slice(0, 8)], ["Cost", money(task.cost_usd)]);
-  const warnings = body ? body.warnings : draft.warnings;
-  panel.replaceChildren(
-    el("h3", null, el("span", { class: "id" }, task.id), " " + ((body && body.plan && body.plan.title) || task.title)),
+  const focused = panel.contains(document.activeElement) ? [...panel.querySelectorAll("button, summary")].indexOf(document.activeElement) : -1;
+  const facts = [[TYPE_ICONS[task.type] || "box", TYPES[task.type] || "Unknown"], ["clock", "Changed " + when(task.changed)]];
+  if (body) facts.push(["branch", (body.branch || "?") + " from " + (body.base || "?") + " at " + String(body.commit || "").slice(0, 8)], ["file", "Size " + (plan.size || "?")]);
+  const warnings = many(body ? body.warnings : draft.warnings);
+  const causes = many(body && body.research && body.research.causes).map(cause => { const [mark, style, name] = CAUSES[cause.state] || ["question", "maybe", cause.state]; return card(mark, style, cause.cause, name); });
+  if (!body) causes.push(...many(draft.suspects).map(text => card("question", "maybe", text, "Possible. Check it before a repair.")));
+  const reason = [lines("Reason", draft.why), marked("Done when", "box", draft.done_when), section("Your notes", (body && body.task && body.task.notes) || draft.notes),
+    section("The same request came again", many(task.repeats).map(item => item.id + ": " + (many(item.adds).join("; ") || "no new facts")))];
+  panel.replaceChildren(...[
+    el("h3", null, el("span", { class: "id" }, task.id), " " + (plan.title || task.title)),
     el("p", null, task.note),
-    el("div", { class: "facts muted" }, facts.map(([name, value]) => el("span", null, name + ": ", el("b", null, value)))),
-    ...[needs(task)].filter(Boolean), timeline(task),
+    el("div", { class: "facts muted" }, facts.map(([mark, text]) => el("span", null, icon(mark), text))),
+    needs(task), stages(task, "full"),
+    ...result(body && body.result),
+    body ? planMap(body) : placeMap(task),
+    cards("Warnings", warnings.map(text => card("alert", "warning", text))),
+    ...cards("Causes", causes),
     el("div", { class: "columns" },
-      el("div", null, body ? [result(body.result), planParts(body)].flat(3) : null, body ? null : lines("Task", draft.what), body ? null : section("Found in the code", draft.findings)),
-      el("div", null,
-        section("Warnings", many(warnings).map(text => el("span", { class: "warn" }, text))),
-        body ? lines("Task", draft.what) : null, lines("Reason", draft.why), section("Done when", draft.done_when), section("Your notes", (body && body.task && body.task.notes) || draft.notes),
-        section("The same request came again", many(task.repeats).map(item => item.id + ": " + (many(item.adds).join("; ") || "no new facts"))),
-        body ? costs(body) : null,
-        task.versions.length > 1 ? section("Plan versions", task.versions.map((version, index) => "Version " + (index + 1) + ": " + version.state + ", " + when(version.changed))) : null)));
+      el("div", null, request(draft), body ? null : marked("Found in the code", "check", draft.findings), body ? costs(body) : null),
+      el("div", null, body ? [marked("Risks", "alert", plan.risks), marked("Not in scope", "ban", plan.not_in_scope)] : null, reason)),
+    body ? planText(task, body) : null,
+  ].flat().filter(Boolean));
   panel.querySelectorAll("details").forEach(item => { item.open = open.has(item.firstChild.textContent); });
+  if (focused >= 0 && !changedByOwner) { const again = panel.querySelectorAll("button, summary")[focused]; if (again) again.focus({ preventScroll: true }); }
   panel.hidden = false;
   if (changedByOwner) {
     changedByOwner = false;

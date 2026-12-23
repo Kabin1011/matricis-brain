@@ -257,6 +257,8 @@ fn summary(draft: &Draft, plans: &[Plan], bot: &Value) -> Value {
         "type": draft.body["type"],
         "column": column,
         "note": note,
+        "plan_state": plan.map(|p| p.state.as_str()),
+        "built": plan.is_some_and(|p| p.body["result"].is_object()),
         "changed": plan.map_or(draft.changed, |p| p.changed),
         "cost_usd": total_cost(plans),
     })
