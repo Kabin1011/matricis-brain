@@ -9,10 +9,16 @@
          [--setup <command>] [--generate <command>] --check <command>
   python proto/intake/intake.py plan <draft number> --repo <path> [...]
   python proto/intake/intake.py build <plan number> --repo <path> [--setup <command>] [--generate <command>] --check <command>
+  python proto/intake/intake.py connect
+  python proto/intake/intake.py service
   python proto/intake/intake.py form <file.html>
 
 The command "plan" does the research and writes the plan. It changes no code.
 The command "build" is your approval of the plan. It changes code in the folder "work" of the data folder only.
+
+The command "service" is the bot for the Matricis app. It asks no question. It reads its options from the file
+bot.json in the data folder (see bot.example.json), and it writes its state to the store for the app.
+The command "connect" does the first start only: it asks for the token and pairs the phone.
 
 The command "form" writes the web page with the two forms for the requester.
 The data goes to %USERPROFILE%\\.matricis\\intake.
@@ -25,7 +31,10 @@ import argparse
 import getpass
 import json
 import secrets
+import sqlite3
 import sys
+import threading
+import time
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
@@ -39,6 +48,10 @@ import telegram  # noqa: E402
 from claude_cli import ClaudeError  # noqa: E402
 from repo import RepoError  # noqa: E402
 from store import Store  # noqa: E402
+
+
+NOT_READY = 3  # Exit code: the owner must do something first. A new start does not help.
+ALIVE_SECONDS = 15
 
 
 def parser() -> argparse.ArgumentParser:
@@ -68,6 +81,8 @@ def parser() -> argparse.ArgumentParser:
             command.add_argument("number", type=int)
         if name == "edit":
             command.add_argument("note")
+    commands.add_parser("service")
+    commands.add_parser("connect")
     commands.add_parser("form").add_argument("file", type=Path)
     commands.add_parser("list").add_argument("--state", choices=model.STATES)
     for name in ("show", "approve", "reject"):
@@ -91,6 +106,68 @@ def connect(folder: Path, read_token=getpass.getpass, make_api=telegram.Api) -> 
     api.call("sendMessage", chat_id=owner, text=cards.HELP)
     print("Paired. The bot answers this account only.")
     return api, owner
+
+
+class SettingsError(Exception):
+    """The settings file is not usable. The text goes to the owner."""
+
+
+def read_settings(path: Path) -> tuple[pipeline.Config, str]:
+    """Return the options of the service and the link to the forms."""
+    try:
+        values = json.loads(path.read_text(encoding="utf-8-sig"))
+    except (OSError, ValueError) as error:
+        raise SettingsError(f"Cannot read bot.json: {error}") from error
+    allowed = {"repo": str, "ref": str, "model": str, "form_url": str,
+               "skip": list, "setup": list, "generate": list, "check": list}
+    if not isinstance(values, dict):
+        raise SettingsError("bot.json must hold one JSON object.")
+    for key, value in values.items():
+        if key not in allowed:
+            raise SettingsError(f"bot.json has an unknown name: {key}")
+        texts = value if isinstance(value, list) else [value]
+        if not isinstance(value, allowed[key]) or not all(isinstance(text, str) for text in texts):
+            raise SettingsError(f"In bot.json, {key} must be {'a text' if allowed[key] is str else 'a list of texts'}.")
+    repo = values.get("repo", "")
+    if not repo or not Path(repo).is_dir():
+        raise SettingsError(f"In bot.json, repo is not a folder: {repo or '(empty)'}")
+    lists = [tuple(values.get(key, ())) for key in ("skip", "setup", "generate", "check")]
+    config = pipeline.Config(Path(repo), values.get("ref", "origin/main"), values.get("model", "sonnet"), *lists)
+    return config, values.get("form_url", "")
+
+
+def _beat(folder: Path) -> None:
+    """Write the time at intervals, also during a long step. The app then knows that the bot runs."""
+    store = Store(folder)
+    while True:
+        time.sleep(ALIVE_SECONDS)
+        try:
+            store.set("alive", str(time.time()))
+        except sqlite3.OperationalError:
+            pass  # The store is busy. The next beat is soon.
+
+
+def service(store: Store, folder: Path) -> int:
+    """Run the bot without a window. Return NOT_READY when the owner must do something first."""
+    try:
+        config, form_url = read_settings(folder / "bot.json")
+        if not (folder / "telegram.json").is_file():
+            raise SettingsError("The bot has no Telegram token. In the menu of the Matricis icon, select Connect Telegram.")
+    except SettingsError as error:
+        store.set("error", str(error))
+        print(f"ERROR: {error}", file=sys.stderr)
+        return NOT_READY
+    store.set("error", "")
+    store.set("alive", str(time.time()))
+    threading.Thread(target=_beat, args=(folder,), daemon=True).start()
+    api, owner = connect(folder)
+    try:
+        telegram.Bot(api, store, config, owner, form_url=form_url).forever()
+    except Exception as error:
+        # The text of an unknown error can hold task text. The app shows the type only.
+        store.set("error", f"The bot stopped: {type(error).__name__}. The file bot.log has the details.")
+        raise
+    return 0
 
 
 def show_batch(store: Store, numbers: list[int], warnings: list[str]) -> None:
@@ -121,6 +198,10 @@ def main(argv: list[str] | None = None) -> int:
             for path in args.pictures:
                 store.add_item("", path.read_bytes())
             show_batch(store, *pipeline.run(store, config))
+        elif args.command == "service":
+            return service(store, args.data)
+        elif args.command == "connect":
+            connect(args.data)
         elif args.command == "bot":
             api, owner = connect(args.data)
             print("The bot is running. Keep this window open. Press Ctrl+C to stop.", flush=True)

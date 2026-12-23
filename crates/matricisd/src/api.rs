@@ -1,5 +1,6 @@
 //! HTTP layer of the daemon: state, middleware and endpoints (docs/api-v0.md).
 
+use crate::activity;
 use crate::config::constant_time_eq;
 use crate::hooks::{self, Engine, HookError, ShellStep};
 use crate::paths;
@@ -14,7 +15,7 @@ use axum::routing::{get, post};
 use axum::{Json, Router};
 use chrono::Utc;
 use matricis_core::{router, store, PROTOCOL_VERSION};
-use rusqlite::Connection;
+use rusqlite::{Connection, OptionalExtension};
 use serde::Deserialize;
 use serde_json::{json, Value};
 use std::collections::HashMap;
@@ -87,6 +88,8 @@ struct Shared {
     route_inject: AtomicBool,
     /// Data folder of the intake bot. The daemon only reads it.
     intake_dir: Mutex<PathBuf>,
+    /// Change time of the newest Claude Code session file, and the time of the search.
+    last_session: Mutex<Option<(Instant, Option<i64>)>>,
     port: AtomicU64,
     /// Hook handlers that run now, by id. Only short locks use it, never together with another lock.
     hooks_in_flight: Mutex<HashMap<u64, InFlight>>,
@@ -123,6 +126,7 @@ impl AppState {
             git_timeout_ms: AtomicU64::new(shellwrite::GIT_TIMEOUT.as_millis() as u64),
             route_inject: AtomicBool::new(false),
             intake_dir: Mutex::new(PathBuf::new()),
+            last_session: Mutex::new(None),
             port: AtomicU64::new(crate::config::DEFAULT_PORT as u64),
             hooks_in_flight: Mutex::new(HashMap::new()),
             next_hook_id: AtomicU64::new(1),
@@ -255,6 +259,19 @@ impl AppState {
         *lock(&self.0.intake_dir) = folder;
     }
 
+    fn last_session_change(&self) -> Option<i64> {
+        let mut cache = lock(&self.0.last_session);
+        if let Some((at, value)) = *cache {
+            if at.elapsed() < activity::CACHE {
+                return value;
+            }
+        }
+        let value =
+            activity::claude_projects().and_then(|folder| activity::last_session_change(&folder));
+        *cache = Some((Instant::now(), value));
+        value
+    }
+
     /// Set the listening port used by the browser route guard.
     pub fn set_port(&self, port: u16) {
         self.0.port.store(port as u64, Ordering::Relaxed);
@@ -370,7 +387,8 @@ pub fn app(state: AppState) -> Router {
         .route("/v0/status", get(status))
         .route("/v0/shutdown", post(shutdown))
         .route("/ui", get(ui))
-        .route("/ui/tasks", get(ui_tasks_page))
+        .route("/ui/diagnostics", get(ui_diagnostics))
+        .route("/v0/ui/state", get(ui_state))
         .route("/v0/ui/tasks", get(ui_tasks))
         .route("/v0/ui/tasks/{number}", get(ui_task))
         .route("/v0/ui/graph", get(ui_graph))
@@ -406,7 +424,7 @@ fn invalid(pointer: &str, message: &str) -> Response {
 /// Check request origin, host and bearer access.
 async fn guard(State(state): State<AppState>, request: Request, next: Next) -> Response {
     let path = request.uri().path();
-    let is_ui = path == "/ui" || path == "/ui/tasks";
+    let is_ui = path == "/ui" || path == "/ui/diagnostics";
     let browser_route = is_ui || path.starts_with("/v0/ui/");
     if browser_route
         && !local_browser_headers(&request, state.0.port.load(Ordering::Relaxed) as u16)
@@ -490,8 +508,8 @@ async fn shutdown(State(state): State<AppState>) -> Json<Value> {
     Json(json!({"protocol_version": PROTOCOL_VERSION, "stopping": true}))
 }
 
-static UI_HTML: &str = include_str!("../ui/index.html");
 static TASKS_HTML: &str = include_str!("../ui/tasks.html");
+static DIAGNOSTICS_HTML: &str = include_str!("../ui/diagnostics.html");
 /// Token code that the two pages share.
 static UI_AUTH: &str = include_str!("../ui/auth.js");
 const UI_AUTH_SLOT: &str = "/*AUTH*/";
@@ -524,11 +542,65 @@ fn ui_page(html: &str, headers: &HeaderMap, token: &str) -> String {
 }
 
 async fn ui(State(state): State<AppState>, headers: HeaderMap) -> Response {
-    ui_response(ui_page(UI_HTML, &headers, &state.0.token))
+    ui_response(ui_page(TASKS_HTML, &headers, &state.0.token))
 }
 
-async fn ui_tasks_page(State(state): State<AppState>, headers: HeaderMap) -> Response {
-    ui_response(ui_page(TASKS_HTML, &headers, &state.0.token))
+async fn ui_diagnostics(State(state): State<AppState>, headers: HeaderMap) -> Response {
+    ui_response(ui_page(DIAGNOSTICS_HTML, &headers, &state.0.token))
+}
+
+/// Return what the first page shows about the sessions: are the hook events complete, how many hook
+/// errors, and which live sessions edit the same files.
+async fn ui_state(State(state): State<AppState>) -> Response {
+    let result = tokio::task::spawn_blocking(move || {
+        let last_session = state.last_session_change();
+        // Lock order: engine first, then read_db, and never both. See ui_graph.
+        let (sessions, overlaps) = {
+            let now = Utc::now();
+            let engine = lock(&state.0.engine);
+            let live = |session: &&hooks::SessionInfo| session.state_at(now) != "EXPIRED";
+            let sessions = engine.sessions.values().filter(live).count();
+            (sessions, engine.snapshot(now)["overlaps"].take())
+        };
+        let last_event = {
+            let conn = lock(&state.0.read_db);
+            last_event(&conn).map_err(|e| e.to_string())?
+        };
+        Ok::<Value, String>(json!({
+            "protocol_version": PROTOCOL_VERSION,
+            "recording": activity::recording(last_event, last_session),
+            "hook_errors_24h": count_recent_hook_errors(&state.0.config_dir, 24 * 60 * 60),
+            "sessions": sessions,
+            "overlaps": overlaps,
+        }))
+    })
+    .await;
+    match result {
+        Ok(Ok(value)) => Json(value).into_response(),
+        Ok(Err(error)) => {
+            error_response(StatusCode::INTERNAL_SERVER_ERROR, "INTERNAL", &error, None)
+        }
+        Err(_) => error_response(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "INTERNAL",
+            "The state handler failed.",
+            None,
+        ),
+    }
+}
+
+/// Return the time of the last event of a session, in Unix seconds.
+fn last_event(conn: &Connection) -> rusqlite::Result<Option<i64>> {
+    let at: Option<String> = conn
+        .query_row(
+            "SELECT at FROM event WHERE session_id IS NOT NULL ORDER BY event_id DESC LIMIT 1",
+            [],
+            |row| row.get(0),
+        )
+        .optional()?;
+    Ok(at
+        .and_then(|text| chrono::DateTime::parse_from_rfc3339(&text).ok())
+        .map(|time| time.timestamp()))
 }
 
 async fn ui_tasks(State(state): State<AppState>) -> Response {
@@ -1139,7 +1211,9 @@ fn live_sessions(conn: &Connection, now: chrono::DateTime<Utc>) -> rusqlite::Res
 
 #[cfg(test)]
 mod tests {
-    use super::{ui_page, HeaderMap, TASKS_HTML, UI_AUTH, UI_AUTH_SLOT, UI_HTML, UI_TOKEN_SLOT};
+    use super::{
+        ui_page, HeaderMap, DIAGNOSTICS_HTML, TASKS_HTML, UI_AUTH, UI_AUTH_SLOT, UI_TOKEN_SLOT,
+    };
 
     /// The dashboard must open from a bookmark or a new tab. Thus the page keeps the token in
     /// localStorage (D-012) and tells the user how to open it when the token is missing.
@@ -1148,7 +1222,7 @@ mod tests {
         assert!(UI_AUTH.contains("localStorage.setItem(TOKEN_KEY"));
         assert!(!UI_AUTH.contains("sessionStorage.setItem"));
         assert!(UI_AUTH.contains("run: matricis ui"));
-        for html in [UI_HTML, TASKS_HTML] {
+        for html in [TASKS_HTML, DIAGNOSTICS_HTML] {
             assert_eq!(html.matches(UI_AUTH_SLOT).count(), 1);
             assert!(ui_page(html, &HeaderMap::new(), "").contains(UI_AUTH));
         }
@@ -1164,7 +1238,7 @@ mod tests {
     #[test]
     fn page_has_the_token_only_for_a_user_page_load() {
         let token = "ab".repeat(32);
-        for html in [UI_HTML, TASKS_HTML] {
+        for html in [TASKS_HTML, DIAGNOSTICS_HTML] {
             let page = |headers: &HeaderMap| ui_page(html, headers, &token);
             assert_eq!(html.matches(UI_TOKEN_SLOT).count(), 1);
             for site in ["none", "same-origin"] {

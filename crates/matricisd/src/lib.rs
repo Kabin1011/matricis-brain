@@ -1,6 +1,7 @@
 //! matricisd: per-user daemon, HTTP on 127.0.0.1 (decision D-005). Interface: docs/api-v0.md.
 //!
 //! Modules:
+//! - `activity`: check that the hook events arrive.
 //! - `config`: folder, port and token.
 //! - `paths`: git roots, linked worktrees and paths from tool input.
 //! - `hooks`: mapping of hook events to coordination events, and the event log.
@@ -8,6 +9,7 @@
 //! - `tasks`: read-only view of the tasks of the intake bot.
 //! - `api`: HTTP router, guard middleware and endpoints.
 
+pub mod activity;
 pub mod api;
 pub mod config;
 pub mod hooks;

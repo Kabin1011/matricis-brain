@@ -683,6 +683,21 @@ class BotTests(BotBase):
         self.assertEqual(self.store.draft(1)["state"], "rejected")
         self.assertEqual(self.store.get("offset"), "4")
 
+    def test_app_sees_a_connection_error_until_the_next_good_step(self):
+        steps = iter([telegram.TelegramError("Telegram request failed: 409."), None, KeyboardInterrupt])
+        seen = []
+
+        def step():
+            seen.append(self.store.get("error"))
+            result = next(steps)
+            if result:
+                raise result
+
+        with mock.patch.object(self.bot, "step", step), mock.patch.object(telegram.time, "sleep"):
+            with self.assertRaises(KeyboardInterrupt):
+                self.bot.forever()
+        self.assertEqual(seen, ["", "Telegram request failed: 409.", ""])
+
     def test_error_does_not_show_the_token(self):
         self.state["fail"] = {"getUpdates": 401}
         with self.assertRaises(telegram.TelegramError) as caught:
@@ -793,6 +808,25 @@ class BotPlanTests(BotBase):
         self.assertIn("bị ngắt", self.texts()[-1])
         self.assertEqual(self.store.plan(1)["state"], "waiting")
 
+    def test_store_shows_the_current_step_to_the_app(self):
+        self.ask.results = []
+        self.send_form()
+        seen = []
+        answer = self.bot._ask
+
+        def ask(*args, **options):
+            seen.append(json.loads(self.store.get("work")))
+            return answer(*args, **options)
+
+        self.bot._ask = ask
+        self.press_and_step("plan:1", research(), plan())
+        self.assertEqual([(work["id"], work["step"]) for work in seen],
+                         [("T-0001", "research"), ("T-0001", "plan"), ("T-0001", "review")])
+        self.assertEqual(self.store.get("work"), "")
+        self.press_and_step("build:1", claude_cli.ClaudeError("limit"))
+        self.assertEqual(seen[-1]["step"], "build")
+        self.assertEqual(self.store.get("work"), "")
+
     def test_error_in_the_plan_step_keeps_the_task(self):
         self.ask.results = []
         self.send_form()
@@ -814,6 +848,36 @@ class CommandLineTests(Base):
         self.assertIn("Rejected.", text)
         self.assertIn("Report the state", text)
         self.assertNotIn("Fix the clock", text)
+
+    def service(self, settings=None):
+        folder = self.store.folder
+        if settings is not None:
+            (folder / "bot.json").write_text(json.dumps(settings), encoding="utf-8")
+        with contextlib.redirect_stderr(io.StringIO()):
+            code = intake.service(self.store, folder)
+        return code, self.store.get("error")
+
+    def test_service_never_asks_and_says_what_is_missing(self):
+        self.assertEqual(self.service()[0], intake.NOT_READY)
+        for settings, words in [({"repo": "/does/not/exist"}, "repo is not a folder"), ({"token": "x"}, "unknown name"),
+                                ({"repo": ".", "check": "npm test"}, "list of texts"), ({"repo": "."}, "Connect Telegram")]:
+            code, error = self.service(settings)
+            self.assertEqual(code, intake.NOT_READY)
+            self.assertIn(words, error)
+
+    def test_service_reads_the_options_and_shows_a_crash(self):
+        example = json.loads((INTAKE / "bot.example.json").read_text(encoding="utf-8"))
+        (self.store.folder / "telegram.json").write_text('{"token": "SECRET", "owner": 42}', encoding="utf-8")
+        with mock.patch.object(telegram, "Bot") as bot, mock.patch.object(intake.threading, "Thread"):
+            bot.return_value.forever.side_effect = ValueError("private text")
+            with self.assertRaises(ValueError):
+                self.service({**example, "repo": ".", "form_url": "https://x", "check": ["npm test"]})
+        config = bot.call_args.args[2]
+        self.assertEqual((config.checks, config.ref, bot.call_args.kwargs["form_url"]),
+                         (("npm test",), "origin/main", "https://x"))
+        self.assertIn("ValueError", self.store.get("error"))
+        self.assertNotIn("private", self.store.get("error"))
+        self.assertTrue(float(self.store.get("alive", "0")) > 0)
 
 
 if __name__ == "__main__":

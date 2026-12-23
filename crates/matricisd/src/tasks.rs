@@ -1,4 +1,4 @@
-//! Read-only view of the tasks of the intake bot (`proto/intake`), for the page `/ui/tasks`.
+//! Read-only view of the tasks and the state of the intake bot (`proto/intake`), for the page `/ui`.
 //!
 //! Rules:
 //! - The bot is the only writer of `intake.db`. This module opens the file with read-only access.
@@ -9,12 +9,14 @@
 use rusqlite::{Connection, OpenFlags, OptionalExtension};
 use serde_json::{json, Value};
 use std::path::Path;
-use std::time::Duration;
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 /// The page shows the newest tasks only.
 const MAX_TASKS: usize = 200;
 /// Time that a read waits for the bot, in milliseconds.
 const BUSY_MS: u64 = 500;
+/// The bot writes the time each 15 s. After this time without a new value, the bot does not run.
+const ALIVE_S: f64 = 60.0;
 
 struct Draft {
     number: i64,
@@ -104,6 +106,50 @@ fn plans(conn: &Connection, draft: i64) -> Result<Vec<Plan>, String> {
     rows.collect::<Result<_, _>>().map_err(text_error)
 }
 
+fn setting(conn: &Connection, name: &str) -> Result<String, String> {
+    conn.query_row("SELECT value FROM setting WHERE name=?1", [name], |row| {
+        row.get(0)
+    })
+    .optional()
+    .map(Option::unwrap_or_default)
+    .map_err(text_error)
+}
+
+/// Return the state of the bot: `running`, `stopped` or `not_set_up`, the last error, and the current work.
+fn bot(folder: &Path, conn: Option<&Connection>) -> Result<Value, String> {
+    let read = |name| conn.map_or(Ok(String::new()), |conn| setting(conn, name));
+    let alive: f64 = read("alive")?.parse().unwrap_or(0.0);
+    let now = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map_or(0.0, |time| time.as_secs_f64());
+    let running = now - alive < ALIVE_S;
+    let state = if running {
+        "running"
+    } else if folder.join("bot.json").is_file() {
+        "stopped"
+    } else {
+        "not_set_up"
+    };
+    let work = if running {
+        parse(read("work")?)
+    } else {
+        Value::Null
+    };
+    Ok(json!({"state": state, "error": read("error")?, "work": work}))
+}
+
+/// Say what the bot does now with a task.
+fn step_text(step: &str) -> &'static str {
+    match step {
+        "research" => "The bot reads the code.",
+        "plan" => "The bot writes the plan.",
+        "review" => "The bot looks for faults in the plan.",
+        "build" => "The bot changes the code on a new branch.",
+        "check" => "The bot runs the checks.",
+        _ => "The bot changes the task.",
+    }
+}
+
 fn items(value: &Value) -> &[Value] {
     value.as_array().map(Vec::as_slice).unwrap_or(&[])
 }
@@ -132,10 +178,7 @@ fn place(draft: &Draft, plan: Option<&Plan>) -> (&'static str, String) {
     let Some(plan) = plan else {
         return match draft.state.as_str() {
             "draft" => match items(&draft.body["missing"]).len() {
-                0 => (
-                    "waiting",
-                    "No plan yet. Start it in Telegram, or wait if the bot writes it now.".into(),
-                ),
+                0 => ("waiting", "No plan yet. Start it in Telegram.".into()),
                 empty => (
                     "waiting",
                     count(empty, "field is empty", "fields are empty"),
@@ -179,12 +222,19 @@ fn place(draft: &Draft, plan: Option<&Plan>) -> (&'static str, String) {
     }
 }
 
-fn summary(draft: &Draft, plans: &[Plan]) -> Value {
+fn summary(draft: &Draft, plans: &[Plan], bot: &Value) -> Value {
     let plan = plans.last();
-    let (column, note) = place(draft, plan);
+    let id = format!("T-{:04}", draft.number);
+    let work = &bot["work"];
+    let step = work["step"].as_str().filter(|_| work["id"] == json!(id));
+    let (column, note) = match step {
+        Some(step) => ("working", step_text(step).to_owned()),
+        None => place(draft, plan),
+    };
     json!({
         "number": draft.number,
-        "id": format!("T-{:04}", draft.number),
+        "id": id,
+        "step": step,
         "title": draft.body["title"].as_str().unwrap_or("This task cannot be read"),
         "type": draft.body["type"],
         "column": column,
@@ -197,8 +247,9 @@ fn summary(draft: &Draft, plans: &[Plan]) -> Value {
 /// Return the tasks for the board, newest first. `available` is false if the bot has no data yet.
 pub fn list(folder: &Path) -> Result<Value, String> {
     let Some(conn) = open(folder)? else {
-        return Ok(json!({"available": false, "tasks": []}));
+        return Ok(json!({"available": false, "tasks": [], "bot": bot(folder, None)?}));
     };
+    let bot = bot(folder, Some(&conn))?;
     let with_plans = has_table(&conn, "plan")?;
     let mut tasks = Vec::new();
     for draft in drafts(&conn, None)? {
@@ -207,9 +258,9 @@ pub fn list(folder: &Path) -> Result<Value, String> {
         } else {
             Vec::new()
         };
-        tasks.push(summary(&draft, &plans));
+        tasks.push(summary(&draft, &plans, &bot));
     }
-    Ok(json!({"available": true, "tasks": tasks}))
+    Ok(json!({"available": true, "tasks": tasks, "bot": bot}))
 }
 
 /// Return one task with its newest plan. Return `None` if the task does not exist or has a new version.
@@ -229,7 +280,7 @@ pub fn detail(folder: &Path, number: i64) -> Result<Option<Value>, String> {
         .iter()
         .map(|p| json!({"number": p.number, "state": p.state, "changed": p.changed}))
         .collect();
-    let mut view = summary(&draft, &plans);
+    let mut view = summary(&draft, &plans, &bot(folder, Some(&conn))?);
     view["draft"] = draft.body;
     view["versions"] = json!(versions);
     view["plan"] = plans.into_iter().last().map_or(Value::Null, |p| p.body);

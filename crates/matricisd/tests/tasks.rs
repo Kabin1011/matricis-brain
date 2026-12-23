@@ -189,7 +189,9 @@ async fn detail_shows_the_newest_plan_and_no_chat() {
 #[tokio::test]
 async fn missing_data_of_the_bot_is_not_an_error() {
     let app = app();
-    assert_eq!(app.get("/v0/ui/tasks").await["available"], false);
+    let empty = app.get("/v0/ui/tasks").await;
+    assert_eq!(empty["available"], false);
+    assert_eq!(empty["bot"]["state"], "not_set_up");
     assert!(!app.home.path.join("intake.db").exists());
 
     // The first version of the bot had no plan table. One bad row must not hide the others.
@@ -210,10 +212,10 @@ async fn the_page_reads_only_and_the_data_needs_the_token() {
     let app = app();
     let conn = bot_db(&app.home.path);
     add_draft(&conn, 1, "draft", json!({"title": "A"}));
-    let (status, page) = app.call("GET", "/ui/tasks", false).await;
+    let (status, page) = app.call("GET", "/ui", false).await;
     assert_eq!(status, StatusCode::OK);
-    assert!(page.contains("Matricis tasks") && !page.contains(&app.token));
-    for path in ["/v0/ui/tasks", "/v0/ui/tasks/1"] {
+    assert!(page.contains("<title>Matricis</title>") && !page.contains(&app.token));
+    for path in ["/v0/ui/tasks", "/v0/ui/tasks/1", "/v0/ui/state"] {
         let (status, _) = app.call("GET", path, false).await;
         assert_eq!(status, StatusCode::UNAUTHORIZED);
         for method in ["POST", "PUT", "PATCH", "DELETE"] {
@@ -234,6 +236,50 @@ async fn the_page_reads_only_and_the_data_needs_the_token() {
     assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE, "{body}");
     conn.execute_batch("COMMIT").unwrap();
     app.get("/v0/ui/tasks").await;
+}
+
+#[tokio::test]
+async fn the_state_of_the_bot_is_visible() {
+    let app = app();
+    let conn = bot_db(&app.home.path);
+    let set = |name: &str, value: String| {
+        conn.execute(
+            "INSERT OR REPLACE INTO setting VALUES(?1,?2)",
+            (name, value),
+        )
+        .unwrap();
+    };
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_secs();
+    add_draft(&conn, 1, "draft", json!({"title": "A"}));
+    std::fs::write(app.home.path.join("bot.json"), "{}").unwrap();
+    set(
+        "work",
+        json!({"id": "T-0001", "step": "research", "since": now}).to_string(),
+    );
+    set("alive", (now - 300).to_string());
+    set("error", "No token".to_owned());
+    let stopped = app.get("/v0/ui/tasks").await;
+    assert_eq!(stopped["bot"]["state"], "stopped");
+    assert_eq!(stopped["bot"]["error"], "No token");
+    assert_eq!(stopped["tasks"][0]["column"], "waiting");
+
+    set("alive", format!("{now}.25"));
+    let running = app.get("/v0/ui/tasks").await;
+    assert_eq!(running["bot"]["state"], "running");
+    assert_eq!(running["tasks"][0]["column"], "working");
+    assert_eq!(app.get("/v0/ui/tasks/1").await["step"], "research");
+}
+
+#[tokio::test]
+async fn the_page_state_has_the_recording_and_the_conflicts() {
+    let app = app();
+    let state = app.get("/v0/ui/state").await;
+    assert_eq!(state["sessions"], 0);
+    assert_eq!(state["overlaps"], json!([]));
+    assert!(state["recording"]["missing"].is_boolean());
 }
 
 #[test]

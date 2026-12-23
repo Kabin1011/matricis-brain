@@ -5,6 +5,7 @@ It answers one person only, in a private chat. It ignores all other people witho
 """
 from __future__ import annotations
 
+import contextlib
 import json
 import secrets
 import time
@@ -118,8 +119,24 @@ class Bot:
             self.api.call("editMessageText", chat_id=self.owner, message_id=row["card"], text=cards.plan_card(row),
                           parse_mode="HTML", reply_markup=cards.plan_buttons(row))
 
+    # State for the app. The app reads it from the store, and shows what the bot does now.
+    @contextlib.contextmanager
+    def _working(self, name: str, step: str):
+        self._work = {"id": name, "since": self._clock()}
+        self._show_step(step)
+        try:
+            yield
+        finally:
+            self.store.set("work", "")
+
+    def _show_step(self, step: str) -> None:
+        self.store.set("work", json.dumps(dict(self._work, step=step)))
+
     def _progress(self, name: str):
-        return lambda step: self._send(cards.STEP[step].format(id=name))
+        def report(step: str) -> None:
+            self._show_step(step)
+            self._send(cards.STEP[step].format(id=name))
+        return report
 
     # Input
     def step(self) -> None:
@@ -199,7 +216,8 @@ class Bot:
             return
         self._send(cards.READING.format(n=count))
         try:
-            numbers, warnings = self._run(self.store, self.config)
+            with self._working("", "read"):
+                numbers, warnings = self._run(self.store, self.config)
         except (ClaudeError, RepoError) as error:
             self._send(cards.FAILED.format(error=error))
             return
@@ -216,7 +234,8 @@ class Bot:
             return
         self._send(cards.REVISING.format(id=row["id"]))
         try:
-            number = self._revise(self.store, self.config, row["number"], note)
+            with self._working(row["id"], "revise"):
+                number = self._revise(self.store, self.config, row["number"], note)
         except (ClaudeError, RepoError, forms.FormError) as error:
             self._send(f"{row['id']}: {error}")
             return
@@ -228,10 +247,11 @@ class Bot:
         if row["state"] != "waiting" or not note:
             self._send(cards.CLOSED)
             return
-        self._progress(row["id"])("plan")
         try:
-            number = rpi.revise_plan(self.store, self.config, row["number"], note, self._ask,
-                                     self._progress(row["id"]))
+            with self._working(row["id"], "plan"):
+                self._progress(row["id"])("plan")
+                number = rpi.revise_plan(self.store, self.config, row["number"], note, self._ask,
+                                         self._progress(row["id"]))
         except (ClaudeError, RepoError) as error:
             self._send(f"{row['id']}: {error}")
             return
@@ -270,7 +290,8 @@ class Bot:
         if row is None:
             return
         try:
-            plan = rpi.make_plan(self.store, self.config, number, self._ask, self._progress(row["id"]))
+            with self._working(row["id"], "research"):
+                plan = rpi.make_plan(self.store, self.config, number, self._ask, self._progress(row["id"]))
         except (ClaudeError, RepoError) as error:
             self._send(cards.FAILED_STEP.format(id=row["id"], error=error))
             return
@@ -286,7 +307,8 @@ class Bot:
         if row is None:
             return
         try:
-            result = rpi.build(self.store, self.config, number, self._ask, self._progress(row["id"]))
+            with self._working(row["id"], "build"):
+                result = rpi.build(self.store, self.config, number, self._ask, self._progress(row["id"]))
         except (ClaudeError, RepoError) as error:
             self._send(cards.FAILED_STEP.format(id=row["id"], error=error))
             return
@@ -315,6 +337,7 @@ class Bot:
 
     def forever(self) -> None:
         delay, recovered = 5, False
+        self.store.set("work", "")
         while True:
             try:
                 if not recovered:
@@ -322,7 +345,10 @@ class Bot:
                     recovered = True
                 self.step()
                 delay = 5
+                if self.store.get("error"):
+                    self.store.set("error", "")
             except TelegramError as error:
+                self.store.set("error", str(error))
                 self._say(f"{error} Next try in {delay} s.")
                 time.sleep(delay)
                 delay = min(delay * 2, 300)

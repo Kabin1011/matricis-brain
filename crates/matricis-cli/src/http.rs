@@ -35,8 +35,15 @@ impl std::fmt::Display for HttpError {
 }
 
 /// Build the bytes of a request.
-pub fn build_request(method: &str, path: &str, token: Option<&str>, body: Option<&str>) -> Vec<u8> {
-    let mut text = format!("{method} {path} HTTP/1.1\r\nHost: 127.0.0.1\r\nConnection: close\r\n");
+pub fn build_request(
+    port: u16,
+    method: &str,
+    path: &str,
+    token: Option<&str>,
+    body: Option<&str>,
+) -> Vec<u8> {
+    let mut text =
+        format!("{method} {path} HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nConnection: close\r\n");
     if let Some(token) = token {
         text.push_str(&format!("Authorization: Bearer {token}\r\n"));
     }
@@ -136,7 +143,7 @@ pub fn request(
     let _ = stream.set_read_timeout(Some(read_timeout));
     let _ = stream.set_write_timeout(Some(Duration::from_secs(5)));
     stream
-        .write_all(&build_request(method, path, token, body))
+        .write_all(&build_request(port, method, path, token, body))
         .map_err(|e| HttpError::Other(format!("Cannot send the request: {e}")))?;
     let mut buf = Vec::new();
     stream
@@ -152,12 +159,12 @@ mod tests {
 
     #[test]
     fn request_has_token_and_length() {
-        let bytes = build_request("POST", "/v0/route", Some("tok"), Some("{}"));
+        let bytes = build_request(1, "POST", "/v0/route", Some("tok"), Some("{}"));
         let text = String::from_utf8(bytes).unwrap();
         assert!(text.starts_with("POST /v0/route HTTP/1.1\r\n"));
         assert!(text.contains("Authorization: Bearer tok\r\n"));
         assert!(text.contains("Content-Length: 2\r\n\r\n{}"));
-        let get = String::from_utf8(build_request("GET", "/v0/health", None, None)).unwrap();
+        let get = String::from_utf8(build_request(1, "GET", "/v0/health", None, None)).unwrap();
         assert!(!get.contains("Authorization"));
         assert!(get.ends_with("\r\n\r\n"));
     }

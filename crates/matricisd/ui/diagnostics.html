@@ -4,7 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <meta name="matricis-token" content="">
-<title>Matricis dashboard</title>
+<title>Matricis diagnostics</title>
 <style>
 :root { color-scheme: dark; --bg: #202020; --panel: #282828; --text: #d8dee9; --muted: #8b93a1; --line: #444; }
 * { box-sizing: border-box; }
@@ -47,7 +47,7 @@ td, th { padding: 4px; border-bottom: 1px solid var(--line); text-align: left; }
 <main>
 <canvas id="graph"></canvas>
 <aside class="side">
-<div class="toolbar"><h1>Matricis dashboard</h1><span><a href="/ui/tasks">Tasks</a> <button id="fit" type="button">Fit</button></span></div>
+<div class="toolbar"><h1>Diagnostics</h1><span><a href="/ui">Tasks</a> <button id="fit" type="button">Fit</button></span></div>
 <div class="graph-options"><label><input id="show-index" type="checkbox" checked> Show index</label><label>Repo <select id="repo-filter"><option value="">All repos</option></select></label></div>
 <div id="message" class="msg">Loading.</div>
 <div id="hook-errors" class="msg error" hidden>Hook errors occurred in the last 24 hours.</div>
