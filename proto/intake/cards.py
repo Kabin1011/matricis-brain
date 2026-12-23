@@ -4,6 +4,7 @@ The task text stays in English. The owner approves the exact words that the agen
 """
 from __future__ import annotations
 
+import hashlib
 from html import escape
 
 LIMIT = 4096  # Telegram limit for one message, after the HTML is parsed.
@@ -11,7 +12,7 @@ STATE = {"approved": "ĐÃ DUYỆT", "rejected": "ĐÃ BỎ", "replaced": "ĐÃ 
 TYPE = {"bug": "Lỗi", "change": "Thay đổi", "investigate": "Cần điều tra", "question": "Câu hỏi"}
 
 HELP = ("Gửi hoặc chia sẻ tin nhắn, ảnh chụp chat vào đây. Tôi đọc sau khi bạn ngừng gửi một lúc, "
-        "hoặc ngay khi bạn gõ /xong.\n/mau: hai mẫu để sếp điền (báo lỗi, đề xuất thay đổi).\n"
+        "hoặc ngay khi bạn gõ /xong.\n/repo: các repo để giao task, ẩn hoặc hiện.\n/mau: hai mẫu để sếp điền (báo lỗi, đề xuất thay đổi).\n"
         "/cho: các task đang chờ duyệt.\n"
         "/trung: so lại ngay các task đang mở (tôi cũng tự so khi có task mới).\n"
         "Muốn sửa một task hoặc một plan: trả lời (reply) vào thẻ của nó.\n"
@@ -62,7 +63,11 @@ ASK_REPO = "{n} tin này thuộc repo nào? Tôi đọc sau khi bạn chọn."
 MOVE_REPO = "{id} thuộc repo nào?"
 MOVING = "{id}: đang chuyển sang {repo} và đọc lại code ở đó."
 NO_REPO = "Không có repo này trong file bot.json."
-REFUSED = {"no_repo": NO_REPO, "closed": CLOSED, "missing": MISSING, "answer_first": ANSWER_FIRST, "join_closed": JOIN_CLOSED}
+NEW_REPOS = "Đã thêm vào danh sách chọn repo, vì bạn đã dùng Claude Code hoặc Codex ở đó:\n{list}\n\nGõ /repo để xem hoặc ẩn."
+BAD_SETTINGS = "File bot.json có lỗi, nên tôi vẫn dùng cài đặt cũ: {error}"
+ALLOWED = "{repo}: đã cho phép các lệnh. Bấm lại nút duyệt plan để bắt đầu làm."
+REFUSED = {"old_commands": "Các lệnh đã đổi. Mở /repo hoặc bấm lại nút duyệt plan để xem lệnh mới.",
+           "no_repo": NO_REPO, "closed": CLOSED, "missing": MISSING, "answer_first": ANSWER_FIRST, "join_closed": JOIN_CLOSED}
 
 
 def _cut(text: str, size: int) -> str:
@@ -170,6 +175,37 @@ def agents(stats: list[dict]) -> str:
         if item.get("agent"):
             names.setdefault(STEP_NAMES.get(item["step"].partition(" ")[0], item["step"]), []).append(item["agent"])
     return ", ".join(f"{step}: {' và '.join(dict.fromkeys(who))}" for step, who in names.items())
+
+
+def mark(commands: str) -> str:
+    """Return a short mark of a text. A button has no room for the text itself."""
+    return hashlib.sha256(commands.encode()).hexdigest()[:8]
+
+
+def allow(name: str, commands: str) -> str:
+    if not commands:
+        return (f"{name}: tôi không tìm thấy lệnh kiểm tra nào, nên chưa sửa code được. "
+                "Thêm repo này vào bot.json cùng lệnh kiểm tra, rồi bấm lại.")
+    return (f"{name}: lần đầu sửa code ở repo này, tôi cần bạn cho phép các lệnh sau. Chúng chạy trên máy bạn, "
+            f"trong một bản sao của repo:\n\n{commands}")
+
+
+def allow_button(name: str, commands: str) -> dict:
+    keys = [[_button("Cho phép các lệnh này", "trust", f"{mark(commands)}:{name}")]] if commands else []
+    return {"inline_keyboard": keys}
+
+
+def repo_list(rows: list[dict]) -> str:
+    def line(row: dict) -> str:
+        state = "đang ẩn" if row["hidden"] else "tự thêm" if row["found"] else "trong bot.json"
+        return f"{row['name']} ({state})\n{row['path']}"
+    return "\n\n".join(["Các repo để giao task:", *map(line, rows)])
+
+
+def repo_list_buttons(rows: list[dict]) -> dict:
+    keys = [_button(("Hiện " if row["hidden"] else "Ẩn ") + row["name"], "show" if row["hidden"] else "hide", row["name"])
+            for row in rows if row["found"]]
+    return {"inline_keyboard": [keys[start:start + 2] for start in range(0, len(keys), 2)]}
 
 
 def _button(text: str, action: str, number: int | str) -> dict:

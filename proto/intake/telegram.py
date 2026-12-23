@@ -19,6 +19,7 @@ import urllib.request
 from pathlib import Path
 
 import cards
+import discover
 import forms
 import pipeline
 import repeats
@@ -32,6 +33,7 @@ QUIET_SECONDS = 45
 POLL_SECONDS = 25
 COMPARE_AGAIN_SECONDS = 1800  # After an error, for example a usage limit.
 IDLE_SECONDS = 5
+LOOK_SECONDS = 30  # Time between two looks for new repositories.
 KEPT_REPLIES = 20
 SLOW = ("plan", "build", "push")
 DRAFT_ORDERS = ("plan", "approve", "reject", "join", "split", "correct", "move")
@@ -102,7 +104,8 @@ def pair(api: Api, code: str, timeout: int = POLL_SECONDS) -> dict:
 
 class Bot:
     def __init__(self, api: Api | None, store: Store, configs: list[pipeline.Config], owner: int, *,
-                 clock=time.time, say=print, ask=None, form_url: str = ""):
+                 clock=time.time, say=print, ask=None, form_url: str = "",
+                 finder: discover.Finder | None = None):
         self.api, self.store, self.owner = api, store, owner
         self.configs = {config.name: config for config in configs}  # One for each repository.
         self._clock, self._say = clock, say
@@ -113,8 +116,10 @@ class Bot:
         self._next_compare = 0.0
         if configs[0].name:
             store.name_repo(configs[0].name)
+        self._finder, self._next_look = finder, 0.0
         store.set("repos", json.dumps(list(self.configs)))
         self._error, self._made = "", 0  # Of the last action: the error, and the number of the new draft.
+        self._problem = ""  # A fault in bot.json that the owner knows.
 
     # Output. Without a connection, the messages stay in the store in their order until the connection is good again.
     def _post(self, kind: str, *values) -> None:
@@ -191,9 +196,57 @@ class Bot:
     def _config(self, draft: int) -> pipeline.Config:
         """Return the settings of the repository of a draft."""
         name = self.store.draft(draft)["draft"].get("repo", "")
-        if name not in self.configs:
-            raise RepoError(f"The file bot.json has no repository with the name {name}.")
-        return self.configs[name]
+        config = self.configs.get(name) or (self._finder and self._finder.get(name))
+        if config is None:
+            raise RepoError(f"There is no repository with the name {name}. Its folder can be at a different place now.")
+        return config
+
+    # Repositories
+    def _look(self) -> None:
+        """Offer a new repository of a session, and use a change in bot.json, without a restart."""
+        if self._finder is None or self._clock() < self._next_look:
+            return
+        self._next_look = self._clock() + LOOK_SECONDS
+        try:
+            new = self._finder.look()
+        except Exception as error:  # The owner can be in the middle of a change of the file. Keep the old settings.
+            problem = f"The new bot.json is not in use: {error}"
+            if self._problem != problem:
+                self._problem = problem
+                self.store.set("error", problem)
+                self._send(cards.BAD_SETTINGS.format(error=error))
+            return
+        if self._problem and self.store.get("error") == self._problem:
+            self.store.set("error", "")
+        self._problem = ""
+        self._show_repos()
+        if new:
+            rows = {row["name"]: row["path"] for row in self._finder.rows()}
+            self._send(cards.NEW_REPOS.format(list="\n".join(f"{name}: {rows[name]}" for name in new)))
+
+    def _show_repos(self) -> None:
+        """Give the repositories to the app."""
+        self.configs = self._finder.configs()
+        for name, value in (("repos", list(self.configs)), ("repo_info", self._finder.rows())):
+            if self.store.get(name) != (text := json.dumps(value)):
+                self.store.set(name, text)
+
+    def _repo_order(self, action: str, name: str, commands: str = "") -> str:
+        """Hide or show a repository that the bot found, or allow its commands."""
+        if self._finder is None:
+            return "no_repo"
+        if action == "trust":
+            if not self._finder.allow(name, commands):
+                return "old_commands"
+            self._send(cards.ALLOWED.format(repo=name))
+        elif not self._finder.hide(name, action == "hide"):
+            return "no_repo"
+        self._show_repos()
+        return ""
+
+    def _list_repos(self) -> None:
+        rows = self._finder.rows() if self._finder else []
+        self._send(cards.repo_list(rows), reply_markup=cards.repo_list_buttons(rows))
 
     def _send_card(self, number: int) -> None:
         self._post("card", number)
@@ -270,6 +323,7 @@ class Bot:
 
     def _idle(self) -> None:
         """Read the inbox when the owner stopped sending. Compare the tasks that are new."""
+        self._look()
         if self._last_item and self._clock() - self._last_item >= QUIET_SECONDS:
             self._last_item = None
             self._read_or_ask()
@@ -307,6 +361,8 @@ class Bot:
                 self._send_card(row["number"])
             if not waiting:
                 self._send(cards.NO_WAITING)
+        elif text == "/repo":
+            self._list_repos()
         elif text == "/trung":
             self._find_repeats(asked=True)
         elif "reply_to_message" in message and (row := self.store.by_card(message["reply_to_message"]["message_id"])):
@@ -471,12 +527,24 @@ class Bot:
         refused = self._act(action, number)
         if refused == "error":
             self._send(cards.FAILED_STEP.format(id=self._name(action, number), error=self._error))
-        elif refused and refused != "held":
+        elif refused and refused not in ("held", "commands", "no_commands"):  # A card has the text already.
             self._send(cards.REFUSED[refused])
         return refused
 
     def _button(self, query: dict) -> None:
         action, _, value = query.get("data", "").partition(":")
+        if action in ("hide", "show", "trust"):
+            commands = ""
+            if action == "trust":
+                # The button has a mark of the commands on the card. The present commands must be the same.
+                mark, _, value = value.partition(":")
+                commands = next((row["commands"] for row in (self._finder.rows() if self._finder else [])
+                                 if row["name"] == value and cards.mark(row["commands"]) == mark), "")
+            refused = self._repo_order(action, value, commands)
+            self.api.call("answerCallbackQuery", callback_query_id=query["id"], text=cards.REFUSED.get(refused, ""))
+            if action != "trust" and not refused:
+                self._list_repos()
+            return
         if action in ("inbox", "move", "go"):
             self.api.call("answerCallbackQuery", callback_query_id=query["id"])
             if action == "inbox":
@@ -520,6 +588,8 @@ class Bot:
         elif action == "go":
             # A build needs the question of the app process, so the app gives it as a new order.
             refused = "closed" if note.startswith(("build:", "push:")) else self._go(note)
+        elif action in ("hide", "show", "trust"):
+            refused = self._repo_order(action, repo, note)
         elif action not in DRAFT_ORDERS + PLAN_ORDERS or self._name(action, number) != name:
             refused = "closed"  # The owner approved a different task than the number says.
         elif action in ("correct", "answer", "move"):
@@ -635,8 +705,14 @@ class Bot:
         row = self.store.plan(number)
         if row is None:
             return "closed"
+        config = self._config(row["draft"])
+        commands = self._finder.question(config.name) if self._finder else None
+        if commands is not None:
+            self._show_repos()
+            self._send(cards.allow(config.name, commands), reply_markup=cards.allow_button(config.name, commands))
+            return "commands" if commands else "no_commands"
         with self._working(row["id"], "build"):
-            result = rpi.build(self.store, self._config(row["draft"]), number, self._ask, self._progress(row["id"]))
+            result = rpi.build(self.store, config, number, self._ask, self._progress(row["id"]))
         if result is None:
             return "answer_first" if rpi.blocked(row) and row["state"] == "waiting" else "closed"
         self._send(cards.result_card(self.store.plan(number)), parse_mode="HTML")
@@ -690,8 +766,8 @@ class Bot:
                     kind, value = "error", error
                 else:
                     delay = 5
-                    if self.store.get("error"):
-                        self.store.set("error", "")
+                    if self.store.get("error") != self._problem:
+                        self.store.set("error", self._problem)
                     asks.put((*self._next(), 0))
             if kind == "error":
                 if not isinstance(value, TelegramError):

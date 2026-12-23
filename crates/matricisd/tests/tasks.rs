@@ -307,11 +307,16 @@ async fn the_state_of_the_bot_is_visible() {
         "held",
         json!([{"id": "plan:1", "task": "T-0001", "until": 9.0, "step": "plan"}]).to_string(),
     );
+    set(
+        "repo_info",
+        json!([{"name": "web", "found": true}]).to_string(),
+    );
     let bot = &app.get("/v0/ui/tasks").await["bot"];
     assert_eq!(bot["repos"][1], "server");
     assert_eq!(bot["inbox"], 3);
     let task = &app.get("/v0/ui/tasks").await["tasks"][0];
     assert_eq!(task["held"]["id"], "plan:1");
+    assert_eq!(bot["repo_info"][0]["found"], true);
     assert_eq!(bot["telegram"], false);
     assert_eq!(bot["replies"][0]["result"], "done");
 }

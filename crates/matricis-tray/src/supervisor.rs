@@ -28,6 +28,8 @@ const STABLE: Duration = Duration::from_secs(120);
 const DAEMON_PAUSE: Duration = Duration::from_secs(15);
 const LOG_LIMIT: u64 = 1024 * 1024;
 /// Longest text of the owner in one order, in characters.
+/// The owner must be able to read all commands in the dialog.
+const LONGEST_COMMANDS: usize = 600;
 const LONGEST_NOTE: usize = 20_000;
 
 /// What the icon and the window show.
@@ -83,6 +85,7 @@ pub fn page_order(text: &str) -> Option<PageOrder> {
     let task = order["task"].as_str().unwrap_or("");
     let note = order["note"].as_str().unwrap_or("");
     let repo = order["repo"].as_str().unwrap_or("");
+    let about_repo = matches!(action, "read" | "hide" | "show" | "trust");
     let known_task = task
         .strip_prefix("T-")
         .is_some_and(|digits| !digits.is_empty() && digits.bytes().all(|b| b.is_ascii_digit()));
@@ -94,16 +97,22 @@ pub fn page_order(text: &str) -> Option<PageOrder> {
             "Do you want to push the branch of {task} to the remote repository?\n\nThis makes no pull request and no merge."
         )),
         "plan" | "approve" | "reject" | "join" | "split" | "correct" | "drop" | "answer" => None,
-        "add" | "read" | "move" => None,
         // The bot refuses "go" for a build and for a push. They need the questions above.
         "go" => None,
+        "add" | "read" | "move" | "hide" | "show" => None,
+        // The bot refuses these commands when they are not the ones that it found.
+        "trust" => Some(format!(
+            "Do you want to let the bot run these commands in a copy of {repo}?\n\n{note}\n\nThe scripts in the repository decide what the commands do."
+        )),
         _ => return None,
     };
     if id.is_empty()
         || id.len() > 40
         || !id.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-')
         || note.chars().count() > LONGEST_NOTE
-        || (!matches!(action, "add" | "read" | "go") && !known_task)
+        || (!(about_repo || matches!(action, "add" | "go")) && !known_task)
+        || (about_repo && repo.is_empty())
+        || (action == "trust" && (note.is_empty() || note.len() > LONGEST_COMMANDS))
         || repo.len() > 30
         || !repo
             .bytes()
@@ -607,6 +616,14 @@ mod tests {
             |repo: &str| page_order(&json!({"id": "a", "do": "read", "repo": repo}).to_string());
         assert!(read("web").unwrap().line.contains("\"repo\":\"web\""));
         assert_eq!(read("a b"), None);
+        assert_eq!(read(""), None);
+        let trust = |note: &str| {
+            page_order(&json!({"id": "a", "do": "trust", "repo": "web", "note": note}).to_string())
+        };
+        let question = trust("check: npm test").unwrap().question.unwrap();
+        assert!(question.contains("copy of web?\n\ncheck: npm test\n"));
+        assert_eq!(trust(""), None);
+        assert_eq!(trust(&"x".repeat(LONGEST_COMMANDS + 1)), None);
         let long = json!({"id": "a", "do": "add", "note": "x".repeat(LONGEST_NOTE + 1)});
         assert_eq!(page_order(&long.to_string()), None);
     }

@@ -6,8 +6,10 @@ import contextlib
 import datetime
 import io
 import json
+import os
 import queue
 import socket
+import sqlite3
 import subprocess
 import sys
 import tempfile
@@ -26,6 +28,7 @@ import browser  # noqa: E402
 import cards  # noqa: E402
 import claude_cli  # noqa: E402
 import codex_cli  # noqa: E402
+import discover  # noqa: E402
 import forms  # noqa: E402
 import intake  # noqa: E402
 import model  # noqa: E402
@@ -1428,6 +1431,182 @@ class QuotaTests(BotBase):
         self.assertIn("go:read:0", json.dumps(self.state["sent"][-1][1]))
         self.do("go:read:0", extraction(), grounding(0, 1, line=1))
         self.assertEqual([row["draft"]["repo"] for row in self.store.drafts()], ["web", "web"])
+
+
+class DiscoverTests(BotBase):
+    """The bot offers the repositories of the sessions. It runs their commands only after the owner allows them."""
+
+    def setUp(self):
+        super().setUp()
+        self.ask.results = []
+        self.stride = self.make_repo()
+        self.settings = self.store.folder / "bot.json"
+        self.write({"stride": str(self.stride)})
+        self.database = self.root / "matricis.db"
+        with contextlib.closing(sqlite3.connect(self.database)) as db:
+            db.executescript("CREATE TABLE repo(repo_id TEXT PRIMARY KEY, root_path TEXT, created_at TEXT);"
+                             "CREATE TABLE session(session_id TEXT, repo_id TEXT, last_seen_at TEXT);")
+        outside = mock.patch.object(discover.tempfile, "gettempdir", return_value=str(self.root / "temp"))
+        outside.start()
+        self.addCleanup(outside.stop)
+        self.start()
+
+    def write(self, repos):
+        self.settings.write_text(json.dumps({"repos": {name: {"repo": path, "ref": "main"} for name, path in repos.items()}}))
+        stamp = getattr(self, "stamp", 1000) + 1
+        self.stamp = stamp
+        os.utime(self.settings, (stamp, stamp))
+
+    def start(self):
+        def read():
+            return intake.read_settings(self.settings)[0]
+        self.finder = discover.Finder(self.store, self.settings, read, self.database)
+        self.configs = read()
+        self.bot = self.make_bot()
+        self.bot._finder = self.finder
+        self.look()
+
+    def look(self):
+        self.now += telegram.LOOK_SECONDS + 1
+        self.bot.step()
+
+    def session(self, name, *files, commit=True, seen="2026-01-01"):
+        """Make a repository that a session used."""
+        path = self.root / name
+        path.mkdir(parents=True)
+        git(path, "init", "-qb", "main")
+        for file, text in files:
+            (path / file).write_text(text)
+        if commit:
+            git(path, "add", ".")
+            git(path, "-c", "user.name=t", "-c", "user.email=t@t", "commit", "-qm", "x", "--allow-empty")
+        with contextlib.closing(sqlite3.connect(self.database)) as db, db:
+            db.execute("INSERT INTO repo VALUES(?,?,'2026-01-01')", (name, path.as_posix()))
+            db.execute("INSERT INTO session VALUES(?,?,?)", (name, name, seen))
+        return path
+
+    NODE = ("package.json", '{"scripts": {"lint": "x", "test": "y", "deploy": "rm -rf /"}}'), ("package-lock.json", "{}")
+
+    def test_new_repository_is_an_option_without_a_restart(self):
+        self.assertEqual(json.loads(self.store.get("repos")), ["stride"])
+        self.session("my app!", *self.NODE)
+        self.look()
+        self.assertEqual(json.loads(self.store.get("repos")), ["stride", "my-app"])
+        self.assertIn("my-app: ", self.texts()[-1])
+        self.push(text=BUG_FORM)
+        self.bot.step()
+        self.now += telegram.QUIET_SECONDS
+        self.bot.step()
+        self.assertIn("inbox:my-app", json.dumps(self.state["sent"][-1][1]))
+        self.press("inbox:my-app")
+        self.bot.step()
+        self.assertEqual(self.store.draft(1)["draft"]["repo"], "my-app")
+        count = len(self.texts())
+        self.start()
+        self.assertEqual(json.loads(self.store.get("repos")), ["stride", "my-app"])
+        self.assertEqual(len(self.texts()), count, "the owner knows this repository")
+
+    def test_copies_and_empty_repositories_are_not_options(self):
+        self.session("temp/clone")
+        self.session(".matricis/intake/work/T-0001")
+        self.session("empty", commit=False)
+        main = self.session("main")
+        git(main, "worktree", "add", "-q", str(self.root / "tree"))
+        with contextlib.closing(sqlite3.connect(self.database)) as db, db:
+            for path in (self.root / "tree", self.root / "gone", self.stride):
+                db.execute("INSERT INTO repo VALUES(?,?,'2026-01-01')", (path.name, str(path)))
+        self.look()
+        self.assertEqual(json.loads(self.store.get("repos")), ["stride", "main"])
+
+    def test_owner_allows_the_commands_before_the_first_build(self):
+        path = self.session("app", *self.NODE)
+        (path / "src").mkdir()
+        (path / "src" / "clock.py").write_text("a = 1\n")
+        git(path, "add", ".")
+        git(path, "-c", "user.name=t", "-c", "user.email=t@t", "commit", "-qm", "y")
+        self.look()
+        self.store.add_item(BUG_FORM, None)
+        pipeline.run(self.store, self.finder.get("app"), self.ask)
+        self.ask.results = [research(), plan()]
+        self.press("plan:1")
+        self.bot.step()
+        self.press("build:1")
+        self.bot.step()
+        text = self.texts()[-1]
+        self.assertIn("setup: npm ci\ncheck: npm run lint\ncheck: npm run test", text)
+        self.assertNotIn("deploy", text)
+        self.assertEqual(self.store.plan(1)["state"], "waiting")
+        [data] = [key["callback_data"] for row in self.state["sent"][-2][1]["reply_markup"]["inline_keyboard"] for key in row
+                  ] if "reply_markup" in self.state["sent"][-2][1] else [
+                  key["callback_data"] for row in self.state["sent"][-1][1]["reply_markup"]["inline_keyboard"] for key in row]
+        self.assertLessEqual(len(data), 64)
+        self.press("trust:00000000:app")
+        self.bot.step()
+        self.assertEqual(self.finder.get("app").checks, ())
+        self.press(data)
+        self.bot.step()
+        self.assertEqual(self.finder.get("app").checks, ("npm run lint", "npm run test"))
+        self.assertIsNone(self.finder.question("app"))
+
+    def test_app_allows_and_hides(self):
+        self.session("app", *self.NODE)
+        self.session("bare")
+        self.look()
+
+        def order(do, repo, note=""):
+            self.bot.order(json.dumps({"id": "k", "do": do, "repo": repo, "note": note}))
+            return json.loads(self.store.get("replies"))[-1]["result"]
+        rows = {row["name"]: row for row in json.loads(self.store.get("repo_info"))}
+        self.assertEqual(rows["bare"]["commands"], "")
+        self.assertEqual(self.finder.question("bare"), "")
+        self.assertEqual(order("trust", "app", "check: rm -rf /"), "old_commands")
+        self.assertEqual(order("trust", "app", rows["app"]["commands"]), "done")
+        self.assertEqual(order("trust", "bare"), "old_commands")
+        self.assertEqual(order("hide", "app"), "done")
+        self.assertEqual(json.loads(self.store.get("repos")), ["stride", "bare"])
+        self.assertIsNotNone(self.finder.get("app"), "its tasks can go on")
+        self.assertEqual(order("hide", "stride"), "no_repo")
+        self.push(text="/repo")
+        self.bot.step()
+        self.assertIn("app (đang ẩn)", self.texts()[-1])
+        self.press("show:app")
+        self.bot.step()
+        self.assertIn("app", json.loads(self.store.get("repos")))
+
+    def test_change_of_the_settings_file(self):
+        app = self.session("app", *self.NODE)
+        self.look()
+        self.write({"stride": str(self.stride), "Main-App": str(app)})
+        self.look()
+        self.assertEqual(json.loads(self.store.get("repos")), ["stride", "Main-App"])
+        self.assertEqual(self.finder.get("app").name, "Main-App", "an old task uses the entry of the owner")
+        self.settings.write_text("{")
+        os.utime(self.settings, (9999, 9999))
+        self.look()
+        self.look()
+        self.assertIn("The new bot.json is not in use", self.store.get("error"))
+        self.assertEqual(sum("bot.json có lỗi" in text for text in self.texts()), 1)
+        self.assertEqual(json.loads(self.store.get("repos")), ["stride", "Main-App"])
+        self.write({"stride": str(self.stride)})
+        self.look()
+        self.assertEqual(self.store.get("error"), "")
+
+    def test_commands_that_fit_the_files(self):
+        for number, (files, setup, check) in enumerate((
+                ({"Cargo.toml": ""}, [], ["cargo test"]),
+                ({"package.json": '{"scripts": {"test": "echo \\"Error: no test specified\\" && exit 1"}}'}, [], []),
+                ({"package.json": '{"scripts": {"typecheck": "tsc"}}', "pnpm-lock.yaml": ""},
+                 ["pnpm install --frozen-lockfile"], ["pnpm run typecheck"]),
+                ({"package.json": "no JSON"}, [], []), ({"package.json": "[]"}, [], []),
+                ({"pytest.ini": "", "uv.lock": ""}, ["uv sync"], ["uv run pytest"]))):
+            with self.subTest(files):
+                path = self.session(f"r{number}", *files.items())
+                self.assertEqual(discover.propose(path, "main"), {"setup": setup, "check": check})
+
+    def test_missing_or_old_database(self):
+        self.assertEqual(discover.known_roots(self.root / "none.db"), [])
+        (self.root / "bad.db").write_bytes(b"x" * 2000)
+        self.assertEqual(discover.known_roots(self.root / "bad.db"), [])
 
 
 class BotPlanTests(BotBase):

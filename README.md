@@ -31,6 +31,8 @@ Store app. The installer stops the old version, copies the programs and the bot,
   - `browser` holds `start`, `url` and `when`. `start` must use test data, never a production database.
   - `agents`, beside `repos`, changes the agents of a step, for example `{"build": ["sonnet"]}`. The steps are in
     `proto/intake/agents.py`. An agent is `opus`, `sonnet`, `haiku` or `codex`.
+- The bot also offers each repository that a session of Claude Code or Codex uses. "Repositories" in the window and
+  `/repo` in Telegram show the list. Hide a repository there, and allow its commands before the first build.
 
 ## Use the router from an agent
 
