@@ -128,7 +128,9 @@ fn run_install(dry_run: bool) -> Result<(), String> {
     };
     if let Some(target) = &daemon_target {
         println!("start the daemon again");
-        daemon::start(target, Some(paths.installed_daemon()));
+        // The install can move config.toml, so read the port again.
+        let target = Target::from_env().unwrap_or_else(|_| target.clone());
+        daemon::start(&target, Some(paths.installed_daemon()));
     }
     // A test sets this variable. It must not open a window.
     let first_start = result.is_ok() && std::env::var_os("MATRICIS_SKIP_PATH").is_none();
