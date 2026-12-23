@@ -40,10 +40,13 @@ import sqlite3
 import sys
 import threading
 import time
+import urllib.parse
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
+import agents  # noqa: E402
+import browser  # noqa: E402
 import cards  # noqa: E402
 import forms  # noqa: E402
 import model  # noqa: E402
@@ -59,6 +62,12 @@ NOT_READY = 3  # Exit code: the owner must do something first. A new start does 
 ALIVE_SECONDS = 15
 
 
+def _agent(name: str) -> str:
+    if not agents.known(name):
+        raise argparse.ArgumentTypeError("use opus, sonnet, haiku or codex")
+    return name
+
+
 def parser() -> argparse.ArgumentParser:
     main = argparse.ArgumentParser(description="Turn chat messages into draft tasks.")
     main.add_argument("--data", type=Path, default=Path.home() / ".matricis" / "intake")
@@ -67,7 +76,7 @@ def parser() -> argparse.ArgumentParser:
         command = commands.add_parser(name)
         command.add_argument("--repo", type=Path, help="Target repository. Without it, the code step does not run.")
         command.add_argument("--ref", default="origin/main")
-        command.add_argument("--model", default="sonnet")
+        command.add_argument("--agent", type=_agent, help="Use this agent for all steps: opus, sonnet, haiku or codex.")
         command.add_argument("--skip", action="append", default=[], metavar="PATH",
                              help="Folder or file that the code step must not see, for example build output.")
         if name == "read":
@@ -121,8 +130,9 @@ class SettingsError(Exception):
 
 
 REPO_NAME = re.compile(r"[A-Za-z0-9_.-]{1,30}")  # It must fit in a button of Telegram.
-REPO_KEYS = {"repo": str, "ref": str, "skip": list, "setup": list, "generate": list, "check": list}
-SHARED_KEYS = {"model": str, "form_url": str}
+REPO_KEYS = {"repo": str, "ref": str, "skip": list, "setup": list, "generate": list, "check": list,
+             "when": dict, "browser": dict}
+SHARED_KEYS = {"model": str, "form_url": str, "agents": dict}  # "model" is from an older version. It has no effect.
 
 
 def _check_values(values, allowed: dict, place: str) -> None:
@@ -131,14 +141,33 @@ def _check_values(values, allowed: dict, place: str) -> None:
     for key, value in values.items():
         if key not in allowed:
             raise SettingsError(f"{place} has an unknown name: {key}")
-        texts = value if isinstance(value, list) else [value]
+        texts = value if isinstance(value, list) else [value] if isinstance(value, str) else []
         if not isinstance(value, allowed[key]) or not all(isinstance(text, str) for text in texts):
-            kind = "a text" if allowed[key] is str else "a list of texts"
+            kind = {str: "a text", list: "a list of texts", dict: "an object"}[allowed[key]]
             raise SettingsError(f"In {place}, {key} must be {kind}.")
 
 
-def read_settings(path: Path) -> tuple[list[pipeline.Config], str]:
-    """Return the options for each repository, and the link to the forms.
+def _check_parts(name: str, own: dict) -> None:
+    """Check the two options that have parts: "when" and "browser"."""
+    for pattern, commands in own.get("when", {}).items():
+        if not isinstance(commands, list) or not all(isinstance(command, str) for command in commands):
+            raise SettingsError(f"In bot.json, {name}, when, {pattern} must be a list of commands.")
+    if part := own.get("browser"):
+        _check_values(part, {"start": str, "url": str, "when": list}, f"bot.json, {name}, browser")
+        if not part.get("start") or urllib.parse.urlsplit(part.get("url", "")).hostname not in browser.LOCAL:
+            raise SettingsError(f"In bot.json, {name}, browser needs a start command and a url on this computer.")
+
+
+def _check_agents(steps: dict) -> None:
+    for step, names in steps.items():
+        if step not in agents.STEPS:
+            raise SettingsError(f"In bot.json, agents has an unknown step: {step}. The steps are {', '.join(agents.STEPS)}.")
+        if not isinstance(names, list) or not names or not all(isinstance(name, str) and agents.known(name) for name in names):
+            raise SettingsError(f"In bot.json, agents, {step} must be a list with opus, sonnet, haiku or codex.")
+
+
+def read_settings(path: Path) -> tuple[list[pipeline.Config], str, dict]:
+    """Return the options for each repository, the link to the forms, and the agents of the steps.
 
     "repos" holds an object for each repository. A file with one repository can have its options at the top.
     """
@@ -158,13 +187,16 @@ def read_settings(path: Path) -> tuple[list[pipeline.Config], str]:
         if not REPO_NAME.fullmatch(name):
             raise SettingsError(f"In bot.json, use only letters, digits, hyphens and dots in the name of a repository: {name}")
         _check_values(own, REPO_KEYS, f"bot.json, {name}")
+        _check_parts(name, own)
         folder = own.get("repo", "")
         if not folder or not Path(folder).is_dir():
             raise SettingsError(f"In bot.json, repo is not a folder: {folder or '(empty)'}")
         lists = [tuple(own.get(key, ())) for key in ("skip", "setup", "generate", "check")]
-        configs.append(pipeline.Config(Path(folder), own.get("ref", "origin/main"), values.get("model", "sonnet"), *lists,
-                                       name=name))
-    return configs, values.get("form_url", "")
+        configs.append(pipeline.Config(Path(folder), own.get("ref", "origin/main"), *lists,
+                                       tuple((key, tuple(value)) for key, value in own.get("when", {}).items()),
+                                       own.get("browser") or None, name=name))
+    _check_agents(values.get("agents", {}))
+    return configs, values.get("form_url", ""), values.get("agents", {})
 
 
 def _beat(folder: Path) -> None:
@@ -201,11 +233,12 @@ def app_orders() -> queue.Queue:
 def service(store: Store, folder: Path, events: queue.Queue | None = None) -> int:
     """Run the bot without a window. Return NOT_READY when the owner must do something first."""
     try:
-        configs, form_url = read_settings(folder / "bot.json")
+        configs, form_url, steps = read_settings(folder / "bot.json")
     except SettingsError as error:
         store.set("error", str(error))
         print(f"ERROR: {error}", file=sys.stderr)
         return NOT_READY
+    ask = agents.Agents(store, steps)
     store.set("error", "")
     store.set("alive", str(time.time()))
     threading.Thread(target=_beat, args=(folder,), daemon=True).start()
@@ -214,10 +247,10 @@ def service(store: Store, folder: Path, events: queue.Queue | None = None) -> in
         if not paired():
             # The app can give orders already. The bot uses Telegram as soon as the owner connects it.
             store.set("telegram", "off")
-            telegram.Bot(None, store, configs, 0, form_url=form_url).forever(events, until=paired)
+            telegram.Bot(None, store, configs, 0, form_url=form_url, ask=ask).forever(events, until=paired)
         store.set("telegram", "on")
         api, owner = connect(folder)
-        telegram.Bot(api, store, configs, owner, form_url=form_url).forever(events)
+        telegram.Bot(api, store, configs, owner, form_url=form_url, ask=ask).forever(events)
     except Exception as error:
         # The text of an unknown error can hold task text. The app shows the type only.
         store.set("error", f"The bot stopped: {type(error).__name__}. The file bot.log has the details.")
@@ -244,15 +277,16 @@ def main(argv: list[str] | None = None) -> int:
     store = Store(args.data)
     try:
         if args.command in ("read", "bot", "edit", "plan", "build"):
-            config = pipeline.Config(args.repo, args.ref, args.model, tuple(args.skip),
+            config = pipeline.Config(args.repo, args.ref, tuple(args.skip),
                                      tuple(getattr(args, "setup", ())), tuple(getattr(args, "generate", ())),
                                      tuple(getattr(args, "check", ())))
+            ask = agents.Agents(store, dict.fromkeys(agents.STEPS, (args.agent,)) if args.agent else None)
         if args.command == "read":
             if args.text:
                 store.add_item(args.text.read_text(encoding="utf-8-sig"), None)
             for path in args.pictures:
                 store.add_item("", path.read_bytes())
-            show_batch(store, *pipeline.run(store, config))
+            show_batch(store, *pipeline.run(store, config, ask))
         elif args.command == "service":
             return service(store, args.data, app_orders())
         elif args.command == "connect":
@@ -265,15 +299,17 @@ def main(argv: list[str] | None = None) -> int:
         elif args.command == "bot":
             api, owner = connect(args.data)
             print("The bot is running. Keep this window open. Press Ctrl+C to stop.", flush=True)
-            telegram.Bot(api, store, [config], owner, form_url=args.form_url).forever()
+            telegram.Bot(api, store, [config], owner, form_url=args.form_url, ask=ask).forever()
         elif args.command == "plan":
-            number = rpi.make_plan(store, config, args.number)
+            with ask.work(f"plan:{args.number}"):
+                number = rpi.make_plan(store, config, args.number, ask)
             if number is None:
                 raise SystemExit("This draft does not exist, is closed, or has an empty field.")
             row = store.plan(number)
             print(rpi.plan_markdown(row), f"PLAN NUMBER: {number}", *[f"STATS: {item}" for item in row["stats"]], sep="\n")
         elif args.command == "build":
-            result = rpi.build(store, config, args.number)
+            with ask.work(f"build:{args.number}"):
+                result = rpi.build(store, config, args.number, ask)
             if result is None:
                 raise SystemExit("This plan does not exist, is closed, or has a blocking question.")
             print(json.dumps(result, ensure_ascii=False, indent=1))
@@ -295,7 +331,7 @@ def main(argv: list[str] | None = None) -> int:
             elif args.command == "reject":
                 print("Rejected." if store.decide(args.number, "rejected") else "This draft is closed already.")
             elif args.command == "edit":
-                number = pipeline.revise(store, config, args.number, args.note)
+                number = pipeline.revise(store, config, args.number, args.note, ask)
                 print(model.task_markdown(store.draft(number)) if number else "This draft is closed already.")
     except (ClaudeError, RepoError, forms.FormError, telegram.TelegramError) as error:
         print(f"ERROR: {error}", file=sys.stderr)

@@ -22,8 +22,12 @@ CREATE TABLE IF NOT EXISTS draft(
 CREATE TABLE IF NOT EXISTS plan(
   id INTEGER PRIMARY KEY, draft INTEGER NOT NULL REFERENCES draft(id), state TEXT NOT NULL,
   body TEXT NOT NULL, card INTEGER, changed REAL NOT NULL);
+CREATE TABLE IF NOT EXISTS result(
+  scope TEXT NOT NULL, key TEXT NOT NULL, value TEXT NOT NULL, made REAL NOT NULL, PRIMARY KEY(scope, key));
 CREATE TABLE IF NOT EXISTS setting(name TEXT PRIMARY KEY, value TEXT NOT NULL);
 """
+
+KEEP_RESULTS_SECONDS = 14 * 86400
 
 
 class Store:
@@ -36,6 +40,23 @@ class Store:
 
     def close(self) -> None:
         self.db.close()
+
+    # Results of finished steps. They stay only while the work waits for quota or stopped with the program.
+    def result(self, scope: str, key: str):
+        row = self.db.execute("SELECT value FROM result WHERE scope=? AND key=?", (scope, key)).fetchone()
+        return json.loads(row["value"]) if row else None
+
+    def has_results(self, scope: str) -> bool:
+        return self.db.execute("SELECT 1 FROM result WHERE scope=? LIMIT 1", (scope,)).fetchone() is not None
+
+    def keep_result(self, scope: str, key: str, value) -> None:
+        with self.db:
+            self.db.execute("DELETE FROM result WHERE made<?", (time.time() - KEEP_RESULTS_SECONDS,))
+            self.db.execute("INSERT OR REPLACE INTO result VALUES(?,?,?,?)", (scope, key, json.dumps(value), time.time()))
+
+    def forget_results(self, scope: str) -> None:
+        with self.db:
+            self.db.execute("DELETE FROM result WHERE scope=?", (scope,))
 
     # Settings
     def get(self, name: str, default: str = "") -> str:

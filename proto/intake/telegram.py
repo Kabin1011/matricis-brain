@@ -16,14 +16,15 @@ import threading
 import time
 import urllib.error
 import urllib.request
+from pathlib import Path
 
 import cards
 import forms
 import pipeline
 import repeats
 import rpi
+from agents import Agents, NoQuota
 from claude_cli import ClaudeError
-from claude_cli import ask as claude_ask
 from repo import RepoError
 from store import Store
 
@@ -68,12 +69,14 @@ class Api:
         reply = json.loads(self._open(f"bot{self._token}/{method}", json.dumps(values).encode(), http_timeout))
         return reply["result"]
 
-    def send_file(self, chat_id: int, name: str, text: str) -> None:
+    def send_file(self, chat_id: int, name: str, data: bytes, kind: str = "document", caption: str = "") -> None:
         mark = secrets.token_hex(16)
-        body = (f'--{mark}\r\nContent-Disposition: form-data; name="chat_id"\r\n\r\n{chat_id}\r\n'
-                f'--{mark}\r\nContent-Disposition: form-data; name="document"; filename="{name}"\r\n'
-                f'Content-Type: text/plain; charset=utf-8\r\n\r\n{text}\r\n--{mark}--\r\n')
-        self._open(f"bot{self._token}/sendDocument", body.encode(), 60, f"multipart/form-data; boundary={mark}")
+        head = (f'--{mark}\r\nContent-Disposition: form-data; name="chat_id"\r\n\r\n{chat_id}\r\n'
+                f'--{mark}\r\nContent-Disposition: form-data; name="caption"\r\n\r\n{caption}\r\n'
+                f'--{mark}\r\nContent-Disposition: form-data; name="{kind}"; filename="{name}"\r\n'
+                f'Content-Type: {"image/png" if kind == "photo" else "text/plain; charset=utf-8"}\r\n\r\n')
+        body = head.encode() + data + f"\r\n--{mark}--\r\n".encode()
+        self._open(f"bot{self._token}/send{kind.capitalize()}", body, 60, f"multipart/form-data; boundary={mark}")
 
     def download(self, file_id: str) -> bytes:
         info = self.call("getFile", file_id=file_id)
@@ -99,12 +102,11 @@ def pair(api: Api, code: str, timeout: int = POLL_SECONDS) -> dict:
 
 class Bot:
     def __init__(self, api: Api | None, store: Store, configs: list[pipeline.Config], owner: int, *,
-                 run=pipeline.run, revise=pipeline.revise, clock=time.time, say=print, ask=claude_ask,
-                 form_url: str = ""):
+                 clock=time.time, say=print, ask=None, form_url: str = ""):
         self.api, self.store, self.owner = api, store, owner
         self.configs = {config.name: config for config in configs}  # One for each repository.
-        self._run, self._revise, self._clock, self._say = run, revise, clock, say
-        self._form_url, self._ask = form_url, ask
+        self._clock, self._say = clock, say
+        self._form_url, self._ask = form_url, ask or Agents(store)
         waiting = len(store.waiting())
         # The owner can still answer the question about the repository after a restart. Do not ask again.
         self._last_item = clock() if waiting and store.get("inbox") != str(waiting) else None
@@ -168,7 +170,11 @@ class Bot:
 
     def _post_plan_file(self, number: int) -> None:
         row = self.store.plan(number)
-        self.api.send_file(self.owner, f"{row['id']}-plan-{number}.txt", rpi.plan_markdown(row))
+        self.api.send_file(self.owner, f"{row['id']}-plan-{number}.txt", rpi.plan_markdown(row).encode())
+
+    def _post_photo(self, path: str, caption: str) -> None:
+        if Path(path).is_file():
+            self.api.send_file(self.owner, "page.png", Path(path).read_bytes(), "photo", caption[:1000])
 
     def _post_plan_refresh(self, number: int) -> None:
         row = self.store.plan(number)
@@ -267,6 +273,7 @@ class Bot:
         if self._last_item and self._clock() - self._last_item >= QUIET_SECONDS:
             self._last_item = None
             self._read_or_ask()
+        self._tell_quota()
         if not self._last_item and self._clock() >= self._next_compare and self.store.not_compared():
             self._find_repeats(asked=False)
 
@@ -342,10 +349,14 @@ class Bot:
             self.store.set("inbox", "")
         if not count:
             return ""
+        self._unhold("read")
         self._send(cards.READING.format(n=count))
         try:
-            with self._working("", "read"):
-                numbers, warnings = self._run(self.store, self.configs[repo], self._ask, only)
+            with self._working("", "read"), self._ask.work(f"read:{repo}"):
+                numbers, warnings = pipeline.run(self.store, self.configs[repo], self._ask, only)
+        except NoQuota as error:
+            self._hold("read", 0, error, repo=repo, only=only)
+            return "held"
         except (ClaudeError, RepoError) as error:
             self._error = str(error)
             self._send(cards.FAILED.format(error=error))
@@ -370,9 +381,9 @@ class Bot:
             self._send(cards.COMPARING)
         try:
             with self._working("", "compare"):
-                found = repeats.compare_open(self.store, next(iter(self.configs.values())).model, self._ask)
+                found = repeats.compare_open(self.store, self._ask)
         except ClaudeError as error:
-            self._next_compare = self._clock() + COMPARE_AGAIN_SECONDS
+            self._next_compare = max(self._clock() + COMPARE_AGAIN_SECONDS, getattr(error, "until", 0))
             if asked:
                 self._send(f"/trung: {error}")
             else:
@@ -389,11 +400,58 @@ class Bot:
     # Actions of the owner. Each one returns "" or the reason why it did nothing, a key of `cards.REFUSED`.
     def _act(self, action: str, number: int, *note: str) -> str:
         self._error, self._made = "", 0
+        self._unhold(action, number)
         try:
-            return getattr(self, f"_{action}")(number, *note)
+            with self._ask.work(f"{action}:{number}"):
+                return getattr(self, f"_{action}")(number, *note)
+        except NoQuota as error:
+            self._hold(action, number, error, note="".join(note))
+            return "held"
         except (ClaudeError, RepoError, forms.FormError) as error:
             self._error = str(error)
             return "error"
+
+    # Work that waits for quota. The owner starts it again, and it continues after the last finished step.
+    def _held(self) -> list[dict]:
+        return json.loads(self.store.get("held", "[]"))
+
+    def _hold(self, action: str, number: int, error: NoQuota, **more) -> None:
+        name = self._name(action, number)
+        entry = {"id": f"{action}:{number}", "task": name, "until": error.until, "step": error.step, "told": False, **more}
+        self.store.set("held", json.dumps([*self._held(), entry]))
+        self._send(cards.HELD.format(name=name or cards.INBOX, step=cards.STEP_NAMES.get(error.step, error.step),
+                                     time=self._when(error.until)))
+
+    def _unhold(self, action: str, number: int = 0) -> None:
+        self.store.set("held", json.dumps([entry for entry in self._held() if entry["id"] != f"{action}:{number}"]))
+
+    def _when(self, moment: float) -> str:
+        there, now = time.localtime(moment), time.localtime(self._clock())
+        return time.strftime("%H:%M" if there[:3] == now[:3] else "%H:%M %d/%m", there)
+
+    def _tell_quota(self) -> None:
+        """Tell the owner one time that work can go on. Do not start it."""
+        entries = self._held()
+        ready = [entry for entry in entries if not entry["told"] and entry["until"] <= self._clock()]
+        for entry in ready:
+            entry["told"] = True
+            self._send(cards.QUOTA_BACK.format(name=entry["task"] or cards.INBOX),
+                       reply_markup=cards.go_button(entry["id"]))
+        if ready:
+            self.store.set("held", json.dumps(entries))
+
+    def _go(self, key: str) -> str:
+        """Start work again that waits for quota."""
+        entry = next((entry for entry in self._held() if entry["id"] == key), None)
+        if entry is None:
+            self._send(cards.CLOSED)
+            return "closed"
+        action, _, number = key.partition(":")
+        if action == "read":
+            return self._read(entry["repo"], entry["only"])
+        if entry["note"]:
+            return self._note(action, int(number), entry["note"])
+        return self._start(action, int(number))
 
     def _name(self, action: str, number: int) -> str:
         row = self.store.plan(number) if action in PLAN_ORDERS else self.store.draft(number)
@@ -404,7 +462,7 @@ class Bot:
         refused = self._act(action, number, note)
         if refused == "error":
             self._send(f"{self._name(action, number)}: {self._error}")
-        elif refused:
+        elif refused and refused != "held":
             self._send(cards.REFUSED[refused])
         return refused
 
@@ -413,16 +471,18 @@ class Bot:
         refused = self._act(action, number)
         if refused == "error":
             self._send(cards.FAILED_STEP.format(id=self._name(action, number), error=self._error))
-        elif refused:
+        elif refused and refused != "held":
             self._send(cards.REFUSED[refused])
         return refused
 
     def _button(self, query: dict) -> None:
         action, _, value = query.get("data", "").partition(":")
-        if action in ("inbox", "move"):
+        if action in ("inbox", "move", "go"):
             self.api.call("answerCallbackQuery", callback_query_id=query["id"])
             if action == "inbox":
                 self._read(value)
+            elif action == "go":
+                self._go(value)
             else:
                 number, _, name = value.partition(":")
                 self._note("move", int(number), name)
@@ -457,6 +517,9 @@ class Bot:
             refused = self._add(note, repo)
         elif action == "read":
             refused = self._read(repo)
+        elif action == "go":
+            # A build needs the question of the app process, so the app gives it as a new order.
+            refused = "closed" if note.startswith(("build:", "push:")) else self._go(note)
         elif action not in DRAFT_ORDERS + PLAN_ORDERS or self._name(action, number) != name:
             refused = "closed"  # The owner approved a different task than the number says.
         elif action in ("correct", "answer", "move"):
@@ -533,7 +596,7 @@ class Bot:
             return "closed"
         self._send(cards.REVISING.format(id=row["id"]))
         with self._working(row["id"], "revise"):
-            new = self._revise(self.store, self._config(number), number, note)
+            new = pipeline.revise(self.store, self._config(number), number, note, self._ask)
         if not new:
             return "closed"
         self._made = new
@@ -577,6 +640,8 @@ class Bot:
         if result is None:
             return "answer_first" if rpi.blocked(row) and row["state"] == "waiting" else "closed"
         self._send(cards.result_card(self.store.plan(number)), parse_mode="HTML")
+        for path, caption in cards.pictures(self.store.plan(number)):
+            self._post("photo", path, caption)
         self._refresh_plan(number)
         return ""
 

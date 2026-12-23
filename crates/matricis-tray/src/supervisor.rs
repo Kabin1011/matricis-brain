@@ -95,13 +95,15 @@ pub fn page_order(text: &str) -> Option<PageOrder> {
         )),
         "plan" | "approve" | "reject" | "join" | "split" | "correct" | "drop" | "answer" => None,
         "add" | "read" | "move" => None,
+        // The bot refuses "go" for a build and for a push. They need the questions above.
+        "go" => None,
         _ => return None,
     };
     if id.is_empty()
         || id.len() > 40
         || !id.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-')
         || note.chars().count() > LONGEST_NOTE
-        || (!matches!(action, "add" | "read") && !known_task)
+        || (!matches!(action, "add" | "read" | "go") && !known_task)
         || repo.len() > 30
         || !repo
             .bytes()

@@ -32,7 +32,7 @@ The daemon `matricisd` is one process for each user (D-005). It listens on `127.
 | `GET /v0/ui/commits?repo=ID&skip=N` | none | `commits` (150 at most, all local and remote branches, newest first) and `more`. A commit has `sha`, `parents`, `refs`, `author`, `at` (Unix seconds), `subject`, `body`, `agents`, `session_url`, `file_count` and `sessions` |
 | `GET /v0/ui/commits/{sha}?repo=ID&scope=PATH` | none | `commit`, `scope`, `components` and `links` at this commit, compared with its first parent. `scope` is an open folder; without it, the reply has the first level. 404 if Matricis does not have the repository or the commit. The `refs` of this commit are always empty; the list has them |
 | `GET /v0/ui/state` | none | `recording` (`missing`, `last_event`, `last_session`), `hook_errors_24h` (events that did not reach the daemon), `sessions`, `overlaps`; `missing` is true when a Claude Code session file is more than 15 minutes newer than the last hook event |
-| `GET /v0/ui/tasks` | none | `available`, `bot` (`state`: `running`, `stopped` or `not_set_up`; `error`; `work`; `telegram`: false if the owner did not connect it; `repos`: names of the repositories in `bot.json`; `inbox`: number of messages for which the bot does not know the repository; `replies`: the results of the last 20 orders of the app: `id`, `result`, `detail`, `number`) and the newest 200 tasks: `number`, `id`, `title`, `type`, `repo`, `column` (`waiting`, `working`, `ready`, `closed`), `note`, `changed` (Unix seconds), `cost_usd`, `step` (only for the task that the bot works on) |
+| `GET /v0/ui/tasks` | none | `available`, `bot` (`state`: `running`, `stopped` or `not_set_up`; `error`; `work`; `telegram`: false if the owner did not connect it; `repos`: names of the repositories in `bot.json`; `inbox`: number of messages for which the bot does not know the repository; `held`: work that waits for quota: `id`, `task`, `step`, `until` (Unix seconds); `replies`: the results of the last 20 orders of the app: `id`, `result`, `detail`, `number`) and the newest 200 tasks: `number`, `id`, `title`, `type`, `repo`, `held` (or null), `column` (`waiting`, `working`, `ready`, `closed`), `note`, `changed` (Unix seconds), `cost_usd`, `step` (only for the task that the bot works on) |
 | `GET /v0/ui/tasks/{number}` | none | one task: the fields above, `repeats` (later requests that the bot joined to it: `id`, `adds`), `draft`, `plan` (the newest plan and the last build result, or null) and `versions`; 404 if the task does not exist |
 | `GET /v0/ui/graph` | none | graph nodes and edges for live sessions and claims |
 | `GET /v0/ui/metrics` | none | hook latency, route p50/p95, event counts, totals, database size, repository index rows, router evaluation rows, `hook_errors_24h` (lost events) and `hook_late_24h` (events with a late answer) |
@@ -52,9 +52,9 @@ does not keep or log this text.
 The daemon has no route that starts, approves or rejects a task (D-022). In the window of the app, the page
 gives an order to the app process with `window.ipc`. The app process checks the order, asks the owner in a Windows dialog
 before a build and before a push, and writes one line of JSON to the standard input of the bot:
-`{"id","do","number","task","note","repo"}`. `do` is `add` or `read` (messages of the inbox, for one `repo`), `move` (a draft to a different `repo`), `plan`, `approve`, `reject`, `join`, `split`, `correct` (a draft),
+`{"id","do","number","task","note","repo"}`. `do` is `add` or `read` (messages of the inbox, for one `repo`), `move` (a draft to a different `repo`), `go` (work of `held`; `note` is its `id`), `plan`, `approve`, `reject`, `join`, `split`, `correct` (a draft),
 `build`, `push`, `drop` or `answer` (a plan). `result` is `done`, `closed`, `missing`, `answer_first`,
-`join_closed`, `nothing`, `no_repo` or `error`.
+`join_closed`, `nothing`, `no_repo`, `held` or `error`.
 
 Each event row created by a hook stores `dur_us` in its metadata detail. The value is the server-side
 hook handling time in microseconds. It does not contain request text, file content, tool output or a

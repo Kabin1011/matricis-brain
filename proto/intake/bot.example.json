@@ -7,7 +7,9 @@
       "skip": [],
       "setup": [],
       "generate": [],
-      "check": []
+      "check": [],
+      "when": {},
+      "browser": {}
     }
   }
 }

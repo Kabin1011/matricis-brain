@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import base64
 import json
+import re
 import shutil
 import subprocess
 import tempfile
@@ -21,6 +22,17 @@ PICTURES = {b"\x89PNG": "image/png", b"\xff\xd8\xff": "image/jpeg", b"GIF8": "im
 
 class ClaudeError(Exception):
     """The command failed or gave no usable result."""
+
+
+class LimitError(ClaudeError):
+    """The plan has no quota now. `until` is the time of the reset, if known. `family` names one model only."""
+
+    def __init__(self, text: str, until: float | None = None, family: str = ""):
+        super().__init__(text)
+        self.until, self.family = until, family
+
+
+_LIMIT = re.compile(r"\b(usage|session|weekly|rate|opus|sonnet) limit|limit reached|hit your .*limit", re.I)
 
 
 def media_type(data: bytes) -> str:
@@ -51,7 +63,7 @@ def command(exe: str, model: str, system_file: str, schema: dict, tools: str) ->
 
 def parse(output: str) -> tuple[dict, dict]:
     """Return the structured result and the usage numbers from the stream-json output."""
-    final = None
+    final, refused = None, None
     for line in output.splitlines():
         try:
             event = json.loads(line)
@@ -59,6 +71,14 @@ def parse(output: str) -> tuple[dict, dict]:
             continue
         if isinstance(event, dict) and event.get("type") == "result":
             final = event
+        elif isinstance(event, dict) and event.get("type") == "rate_limit_event":
+            info = event.get("rate_limit_info") or {}
+            refused = info if info.get("status") == "rejected" else None
+    text = str((final or {}).get("result"))
+    if (final is None or final.get("is_error")) and (refused or _LIMIT.search(text)):
+        kind = str((refused or {}).get("rateLimitType", "")) + ("" if refused else text.lower())
+        family = next((name for name in ("opus", "sonnet") if name in kind), "")
+        raise LimitError(text[:300] if final else "The plan has no quota.", (refused or {}).get("resetsAt"), family)
     if final is None:
         raise ClaudeError("The command gave no result line.")
     if final.get("is_error") or not isinstance(final.get("structured_output"), dict):
@@ -108,6 +128,8 @@ def ask(system: str, text: str, pictures: list[bytes], schema: dict, *, model: s
             raise ClaudeError(f"The command did not stop in {timeout} s.") from error
     try:
         return parse(done.stdout.decode("utf-8", errors="replace"))
+    except LimitError:
+        raise
     except ClaudeError as error:
         detail = done.stderr.decode("utf-8", errors="replace").strip()[:300]
         raise ClaudeError(f"{error} {detail}".strip()) from error

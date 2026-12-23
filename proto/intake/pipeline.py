@@ -13,7 +13,7 @@ import json
 from dataclasses import dataclass
 from pathlib import Path
 
-import claude_cli
+from claude_cli import ClaudeError
 import forms
 import model
 import repeats
@@ -79,11 +79,12 @@ Write all fields except questions in short, simple English sentences."""
 class Config:
     repo: Path | None = None
     ref: str = "origin/main"
-    model: str = "sonnet"
     skip: tuple[str, ...] = ()  # Paths that the code step must not see, for example build output.
     setup: tuple[str, ...] = ()  # Commands that prepare the folder of the build step, for example "npm ci".
     generate: tuple[str, ...] = ()  # Commands that write generated files. The commit includes these files.
     checks: tuple[str, ...] = ()  # Commands that must pass after the build step.
+    when: tuple[tuple[str, tuple[str, ...]], ...] = ()  # More checks, only when a changed file matches the pattern.
+    browser: dict | None = None  # "start": command of the product, "url": its address, "when": patterns of files.
     name: str = ""  # Name of the repository for the owner. Each task has one.
 
 
@@ -93,7 +94,7 @@ def _ground(drafts: list[dict], facts: dict[str, str], folder: Path, config: Con
     text = json.dumps({"drafts": public, "facts_from_git": list(facts.values())}, ensure_ascii=False, indent=1)
     if note:
         text += f"\n\nThe owner read the draft and wants this change. Obey the owner:\n{note}"
-    result, stats = ask(GROUND_PROMPT, text, [], model.GROUND_SCHEMA, model=config.model, folder=folder)
+    result, stats = ask(GROUND_PROMPT, text, [], model.GROUND_SCHEMA, step="intake", folder=folder)
     return model.merge_ground(drafts, result, repository.line_counter(folder)), dict(stats, step="ground")
 
 
@@ -131,12 +132,12 @@ def _extract(items, config: Config, ask) -> tuple[list[dict], list[dict], list[s
         text += "\nThe owner wrote these notes on the pictures:\n" + "\n---\n".join(notes)
     if texts:
         text += "\nText that the owner copied or forwarded from the chat:\n" + "\n---\n".join(texts)
-    result, stats = ask(EXTRACT_PROMPT, text, pictures, model.EXTRACT_SCHEMA, model=config.model)
+    result, stats = ask(EXTRACT_PROMPT, text, pictures, model.EXTRACT_SCHEMA, step="intake")
     warnings = model.check_extract(result) + _note_warnings(notes)
     return result["messages"], result["drafts"], warnings, dict(stats, step="extract")
 
 
-def run(store: Store, config: Config, ask=claude_cli.ask, only: int = 0) -> tuple[list[int], list[str]]:
+def run(store: Store, config: Config, ask, only: int = 0) -> tuple[list[int], list[str]]:
     """Turn all messages in the inbox into drafts. Return the draft numbers and the warnings.
 
     When a step fails, the messages stay in the inbox. With `only`, read this one message.
@@ -155,7 +156,7 @@ def run(store: Store, config: Config, ask=claude_cli.ask, only: int = 0) -> tupl
         messages.append({"id": f"f{number}", "sender": "requester", "text": form["text"], "picture": "", "cut": False})
         draft = forms.draft({"kind": form["kind"], "values": form["values"]}, f"f{number}")
         form_drafts.append(dict(draft, pictures=[item["id"] for item in form["pictures"]]))
-    found, stats, more = repeats.compare_new(store, drafts + form_drafts, messages, ask, config.model, config.name)
+    found, stats, more = repeats.compare_new(store, drafts + form_drafts, messages, ask, config.name)
     all_stats += stats
     warnings += more
     joined = {int(key[1:]) - 1 for key, item in found.items() if item["certain"]}
@@ -200,7 +201,7 @@ def _revise_form(old: dict, note: str) -> dict:
     return new
 
 
-def revise(store: Store, config: Config, number: int, note: str, ask=claude_cli.ask) -> int | None:
+def revise(store: Store, config: Config, number: int, note: str, ask) -> int | None:
     """Make a new version of one draft from a note of the owner."""
     row = store.draft(number)
     if row is None or row["state"] != "draft":
@@ -215,14 +216,14 @@ def revise(store: Store, config: Config, number: int, note: str, ask=claude_cli.
         return store.replace(number, drafts[0])
     text = json.dumps({"draft": row["draft"], "messages": row["quotes"]}, ensure_ascii=False)
     text += f"\n\nThe owner read the draft and wants this change. Return one draft. Obey the owner:\n{note}"
-    result, _ = ask(EXTRACT_PROMPT, text, [], model.EXTRACT_SCHEMA, model=config.model)
+    result, _ = ask(EXTRACT_PROMPT, text, [], model.EXTRACT_SCHEMA, step="intake")
     if not result["drafts"]:
-        raise claude_cli.ClaudeError("The new version has no draft.")
+        raise ClaudeError("The new version has no draft.")
     kept = {key: row["draft"][key] for key in ("evidence", "same", "not_same", "repo", "commit") if key in row["draft"]}
     return store.replace(number, {**result["drafts"][0], **kept})
 
 
-def move(store: Store, config: Config, number: int, ask=claude_cli.ask) -> int | None:
+def move(store: Store, config: Config, number: int, ask) -> int | None:
     """Give a draft to a different repository. The code step runs again there. Return the number of the new version."""
     row = store.draft(number)
     if row is None or row["state"] != "draft" or row["draft"].get("repo") == config.name:

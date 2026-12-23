@@ -6,6 +6,7 @@ Nothing here changes the repository of the owner. Only `push` changes the remote
 """
 from __future__ import annotations
 
+import fnmatch
 import hashlib
 import os
 import re
@@ -37,7 +38,7 @@ def git(repo: Path, *args: str, timeout: int = 60) -> str:
 
 def export(repo: Path, ref: str, cache: Path, skip: tuple[str, ...] = ()) -> tuple[str, Path]:
     """Write the files of `ref` to the cache, without the paths in `skip`. Return the commit and the folder."""
-    commit = git(repo, "rev-parse", "--verify", "--end-of-options", f"{ref}^{{commit}}")
+    commit = base_commit(repo, ref)
     name = commit
     if skip:
         name += "-" + hashlib.sha256("\n".join(sorted(skip)).encode()).hexdigest()[:8]
@@ -89,6 +90,10 @@ def line_counter(folder: Path):
             return None
         return len(full.read_bytes().splitlines())
     return count
+
+
+def base_commit(repo: Path, ref: str) -> str:
+    return git(repo, "rev-parse", "--verify", "--end-of-options", f"{ref}^{{commit}}")
 
 
 def base(repo: Path, text: str, ref: str) -> str:
@@ -153,6 +158,16 @@ def changes(folder: Path, commit: str) -> list[tuple[str, str]]:
     git(folder, "add", "-A", timeout=300)
     lines = git(folder, "diff", "--cached", "--name-status", "--no-renames", "-z", commit).split("\0")
     return list(zip(lines[::2], lines[1::2]))
+
+
+def diff(folder: Path, commit: str) -> str:
+    """Return the staged change as text."""
+    return git(folder, "diff", "--cached", "--no-renames", "--no-ext-diff", commit, timeout=300)
+
+
+def matches(files: list[tuple[str, str]], patterns) -> bool:
+    """True if a changed file matches a pattern such as "src/*". A star also matches the folders below."""
+    return any(fnmatch.fnmatchcase(path, pattern) for _, path in files for pattern in patterns)
 
 
 def undo_unstaged(folder: Path) -> list[str]:
