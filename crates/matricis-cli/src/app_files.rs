@@ -10,10 +10,11 @@ macro_rules! bot_files {
 }
 
 /// The Telegram bot. It is a Python program. The app starts it with the Python of the user.
-pub const BOT_FILES: [(&str, &str); 13] = bot_files![
+pub const BOT_FILES: [(&str, &str); 14] = bot_files![
     "bot.example.json",
     "cards.py",
     "claude_cli.py",
+    "discover.py",
     "form.html",
     "forms.py",
     "intake.py",

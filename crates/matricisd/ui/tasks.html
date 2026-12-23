@@ -126,7 +126,17 @@ dialog .repos { justify-content: flex-start; }
 .repos input { margin: 0; accent-color: var(--accent); }
 .inbox { margin: 0 0 20px 12px; padding: 12px; border: 1px solid var(--warn); border-radius: 6px; }
 .inbox .row { margin-top: 8px; }
-#add { width: calc(100% - 12px); margin: 0 0 20px 12px; }
+#add, #open-repos { width: calc(100% - 12px); margin: 0 0 8px 12px; }
+#open-repos { margin-bottom: 20px; }
+.repo-row { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 4px 12px; align-items: center; padding: 12px 0; border-top: 1px solid var(--line); }
+.repo-row small { color: var(--muted); font-size: 13px; overflow-wrap: anywhere; }
+.repo-row > :not(.button) { grid-column: 1; }
+.repo-row > .button { grid-column: 2; grid-row: 1 / span 2; }
+.repo-row.hidden strong { color: var(--muted); font-weight: 400; }
+.repo-row .allow { grid-column: 1 / -1; padding: 10px 12px; border: 1px solid var(--line); border-radius: 6px; background: var(--raised); }
+.repo-row .allow pre { margin: 6px 0 10px; white-space: pre-wrap; }
+#repo-rows .repo-row:first-child { border-top: 0; }
+#repo-rows { margin-top: 12px; max-height: 60vh; overflow: auto; }
 .check > summary, .check > div { display: flex; align-items: center; gap: 10px; padding: 10px 12px; }
 .check > summary { list-style: none; }
 .check > summary::after { content: "Show output"; margin-left: auto; color: var(--accent); font-size: 13px; text-decoration: underline; text-underline-offset: 3px; white-space: nowrap; }
@@ -229,8 +239,8 @@ summary { cursor: pointer; }
   .column h2 { padding-inline: 0; }
   .task { padding-inline: 8px; }
   #board { padding: 20px 0 24px; }
-  #add { width: 100%; }
-  #add, .inbox { margin-left: 0; }
+  #add, #open-repos { width: 100%; }
+  #add, #open-repos, .inbox { margin-left: 0; }
   #detail { padding: 20px 16px 28px; }
 }
 @media (max-width: 760px) {
@@ -253,7 +263,7 @@ summary { cursor: pointer; }
 <div id="message" role="alert" hidden></div>
 <div id="states" class="states" role="status"></div>
 <div class="work">
-<div id="board"><button id="add" class="button" type="button" hidden>New request</button><div id="inbox" hidden></div><div id="columns"></div></div>
+<div id="board"><button id="add" class="button" type="button" hidden>New request</button><button id="open-repos" class="button" type="button" hidden>Repositories</button><div id="inbox" hidden></div><div id="columns"></div></div>
 <section id="detail" aria-label="Selected task" tabindex="0" hidden></section>
 </div>
 <dialog id="request" aria-labelledby="request-title">
@@ -263,6 +273,14 @@ summary { cursor: pointer; }
 <textarea id="request-text" rows="10" maxlength="20000" aria-label="Text of the request"></textarea>
 <div id="request-repos" class="row repos" role="radiogroup" aria-label="Repository"></div>
 <div class="row"><button class="button" value="">Cancel</button><button class="button next" value="add">Read the request</button></div>
+</form>
+</dialog>
+<dialog id="repo-list" aria-labelledby="repo-title">
+<form method="dialog">
+<h2 id="repo-title">Repositories</h2>
+<p class="muted">Matricis adds a repository when a session of Claude Code or Codex uses it.</p>
+<div id="repo-rows"></div>
+<div class="row"><button class="button" value="">Close</button></div>
 </form>
 </dialog>
 </main>
@@ -337,7 +355,7 @@ const DOING = { read: "Reads new messages", compare: "Looks for repeated tasks",
 function botState(bot) {
   if (bot.state === "not_set_up") return ["attention", "The bot has no settings", "In the menu of the Matricis icon beside the clock, select Bot settings."];
   if (bot.state === "stopped") return ["problem", "Does not run", bot.error || "Start the bot in the menu of the Matricis icon beside the clock."];
-  if (bot.error) return ["problem", "Has no connection", bot.error + " The bot tries again. The buttons in this window work."];
+  if (bot.error) return ["problem", "Has a problem", bot.error + " The bot tries again. The buttons in this window work."];
   if (bot.work) return ["ok", (DOING[bot.work.step] || "Works") + (bot.work.id ? " for " + bot.work.id : ""), "For " + ago(bot.work.since) + ". New orders wait until this step ends."];
   if (!bot.telegram) return ["attention", "Works without Telegram", "To connect it, use the menu of the Matricis icon beside the clock."];
   return ["ok", "Waits for you", ""];
@@ -396,7 +414,10 @@ function choose(number) {
 const RESULTS = {
   closed: "The bot did nothing, because this task or plan changed before.", missing: "A field is empty. Write \"name of the field: text\" in the box.",
   answer_first: "Answer the question that stops the plan first.", join_closed: "One of the two tasks is closed, so the bot did not join them.",
-  no_repo: "The file bot.json has no repository with this name.",
+  no_repo: "The bot has no repository with this name.",
+  commands: "Allow the commands of this repository first. Then approve the plan again.",
+  no_commands: "The bot found no check command in this repository, so it cannot build. Add the repository with its check commands to bot.json.",
+  old_commands: "The commands changed. Read them again.",
   nothing: "The bot found no task in this text.", error: "The bot could not do this: ",
 };
 const LOST_MS = 30000;
@@ -406,7 +427,7 @@ const orderKey = task => task ? task.id : "";
 function give(task, action, number, { note = "", name = orderKey(task), repo = "" } = {}) {
   const id = crypto.randomUUID();
   // For a build and a push, the time starts after the answer in the dialog. The owner can read the plan first.
-  const asks = action === "build" || action === "push";
+  const asks = action === "build" || action === "push" || action === "trust";
   orders.set(orderKey(task), { id, action, at: asks ? Infinity : Date.now(), text: asks ? "Answer the question in the dialog." : "Sent to the bot.", waits: true });
   app.postMessage(JSON.stringify({ id, do: action, number, task: name, note, repo }));
   redraw();
@@ -431,6 +452,7 @@ function readReplies(data) {
     changed = true;
     if (reply.result === "done") orders.delete(key);
     else Object.assign(order, { waits: false, text: reply.result === "error" ? RESULTS.error + reply.detail : RESULTS[reply.result] || reply.result });
+    if (reply.result === "commands") openRepos();
     if (reply.result === "done" && order.note) order.note.value = "";
     if (reply.result === "done" && reply.number && (key === "" || key === "T-" + String(selected).padStart(4, "0"))) { selected = reply.number; changedByOwner = true; history.replaceState(null, "", "?task=" + selected); }
   }
@@ -525,6 +547,31 @@ function drawInbox(count) {
       item.disabled = !botRuns || orders.has("");
       return item;
     })) : el("p", { class: "muted" }, "Answer in the Matricis app or in Telegram."));
+}
+// The bot finds the repositories. The owner hides them here, and allows the commands of a build one time.
+const repoList = document.getElementById("repo-list"), repoRows = document.getElementById("repo-rows"), repoButton = document.getElementById("open-repos");
+let repoInfo = [], lastRepos = "";
+function openRepos() { if (!repoList.open) repoList.showModal(); }
+repoButton.addEventListener("click", openRepos);
+function drawRepoList() {
+  repoButton.hidden = !app || !repoInfo.length;
+  const states = [...orders].filter(([key]) => key.startsWith("repo:")).map(([key, order]) => [key, order.text]);
+  const text = JSON.stringify([repoInfo, states, botRuns]);
+  if (text === lastRepos) return;
+  lastRepos = text;
+  repoRows.replaceChildren(...repoInfo.map(repo => {
+    const key = "repo:" + repo.name, order = orders.get(key);
+    const button = (words, action, note = "") => {
+      const item = el("button", { class: "button", type: "button", onclick: () => give({ id: key }, action, 0, { name: "", repo: repo.name, note }) }, words);
+      item.disabled = !botRuns || Boolean(order && order.waits);
+      return item;
+    };
+    const state = repo.hidden ? "Hidden" : !repo.found ? "From bot.json" : repo.allowed ? "Ready to build" : repo.commands ? "Plans only, until you allow the commands" : "Plans only. No check command found";
+    return el("div", { class: "repo-row" + (repo.hidden ? " hidden" : "") }, el("strong", null, repo.name), el("small", null, repo.path, el("br"), state),
+      repo.found ? button(repo.hidden ? "Show" : "Hide", repo.hidden ? "show" : "hide") : null,
+      repo.found && !repo.allowed && !repo.hidden && repo.commands ? el("div", { class: "allow" }, el("small", null, "These run on this computer, in a copy of the repository."), el("pre", null, repo.commands), button("Allow these commands", "trust", repo.commands)) : null,
+      orderText(order));
+  }));
 }
 function drawAdd() {
   const order = orders.get("");
@@ -769,7 +816,7 @@ function drawDetail(task) {
   }
 }
 let turn = 0, shownTask = null;
-function redraw() { drawAdd(); if (shownTask) drawDetail(shownTask); }
+function redraw() { drawAdd(); drawRepoList(); if (shownTask) drawDetail(shownTask); }
 async function poll() {
   const mine = ++turn;
   try {
@@ -789,6 +836,8 @@ async function poll() {
     const newList = JSON.stringify([data.tasks, selected]), newDetail = JSON.stringify(task);
     if (newList !== lastList) { drawBoard(data); lastList = newList; }
     if (newDetail !== lastDetail) { shownTask = task; if (task) drawDetail(task); else panel.hidden = true; lastDetail = newDetail; }
+    repoInfo = many(data.bot.repo_info);
+    drawRepoList();
     drawAdd();
     drawInbox(data.bot.inbox);
     message.hidden = true;

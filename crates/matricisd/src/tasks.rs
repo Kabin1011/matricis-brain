@@ -161,6 +161,7 @@ fn bot(folder: &Path, conn: Option<&Connection>) -> Result<Value, String> {
         "telegram": read("telegram")? != "off",
         "replies": parse(read("replies")?),
         "repos": parse(read("repos")?),
+        "repo_info": parse(read("repo_info")?),
         // Number of messages for which the bot does not know the repository.
         "inbox": read("inbox")?.parse().unwrap_or(0),
     }))

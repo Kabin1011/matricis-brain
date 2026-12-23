@@ -45,6 +45,7 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 import cards  # noqa: E402
+import discover  # noqa: E402
 import forms  # noqa: E402
 import model  # noqa: E402
 import pipeline  # noqa: E402
@@ -206,6 +207,7 @@ def service(store: Store, folder: Path, events: queue.Queue | None = None) -> in
         store.set("error", str(error))
         print(f"ERROR: {error}", file=sys.stderr)
         return NOT_READY
+    finder = discover.Finder(store, folder / "bot.json", lambda: read_settings(folder / "bot.json")[0])
     store.set("error", "")
     store.set("alive", str(time.time()))
     threading.Thread(target=_beat, args=(folder,), daemon=True).start()
@@ -214,10 +216,10 @@ def service(store: Store, folder: Path, events: queue.Queue | None = None) -> in
         if not paired():
             # The app can give orders already. The bot uses Telegram as soon as the owner connects it.
             store.set("telegram", "off")
-            telegram.Bot(None, store, configs, 0, form_url=form_url).forever(events, until=paired)
+            telegram.Bot(None, store, configs, 0, form_url=form_url, finder=finder).forever(events, until=paired)
         store.set("telegram", "on")
         api, owner = connect(folder)
-        telegram.Bot(api, store, configs, owner, form_url=form_url).forever(events)
+        telegram.Bot(api, store, configs, owner, form_url=form_url, finder=finder).forever(events)
     except Exception as error:
         # The text of an unknown error can hold task text. The app shows the type only.
         store.set("error", f"The bot stopped: {type(error).__name__}. The file bot.log has the details.")
