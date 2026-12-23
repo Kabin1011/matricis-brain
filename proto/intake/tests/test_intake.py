@@ -102,7 +102,7 @@ class FakeClaude:
     def has_results(self):
         return False
 
-    def __call__(self, system, text, pictures, schema, *, step, folder=None, write=False, timeout=0, not_by=()):
+    def __call__(self, system, text, pictures, schema, *, step, folder=None, write=False, timeout=0, not_by=(), reach=None):
         self.watch()
         if schema is repeats.SCHEMA:
             self.compared.append(json.loads(text))
@@ -114,8 +114,8 @@ class FakeClaude:
             return self.verdicts.pop(0) if self.verdicts else {"requirements": [], "problems": []}, {"cost_usd": 0.01}
         if schema is rpi.REPORT_SCHEMA:
             self.reported = text
-            return {"result": "Xong.", "proof": ["Test đạt."], "look_at": [], "new_tasks": []}, {"cost_usd": 0.01}
-        self.calls.append({"text": text, "pictures": pictures, "folder": folder, "write": write})
+            return {"result": "Xong.", "proof": ["Test đạt."], "look_at": [], "new_tasks": [], "reply": "Anh ơi, đồng hồ đã đúng, chờ duyệt."}, {"cost_usd": 0.01}
+        self.calls.append({"text": text, "pictures": pictures, "folder": folder, "write": write, "reach": reach})
         result = {"problems": self.review} if schema is rpi.REVIEW_SCHEMA else self.results.pop(0)
         if result is KeyboardInterrupt:
             raise KeyboardInterrupt
@@ -123,6 +123,8 @@ class FakeClaude:
             result = result(folder)
         if isinstance(result, Exception):
             raise result
+        if reach:  # The result comes with the list of the tool calls.
+            return result[0], {"cost_usd": 0.01, "trace": result[1]}
         return result, {"cost_usd": 0.01}
 
 
@@ -1122,7 +1124,7 @@ class ManyRepoTests(BotBase):
 
     def test_question_comes_before_the_reading(self):
         self.send(answer="")
-        self.assertIn("thuộc repo nào", self.texts()[-1])
+        self.assertIn("việc gì?", self.texts()[-1])
         self.assertIn("inbox:server", self.keys())
         self.assertEqual((self.store.drafts(), self.store.get("inbox")), ([], "1"))
         count = len(self.texts())

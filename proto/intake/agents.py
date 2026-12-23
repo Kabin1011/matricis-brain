@@ -28,6 +28,10 @@ STEPS = {
     "verify": ("codex", "sonnet", "opus"),
     "browser": ("haiku", "sonnet", "codex"),
     "report": ("opus", "codex"),
+    # Errands. Codex cannot do them: its calls have no network and no connector.
+    "web": ("sonnet", "opus"),
+    "notion": ("sonnet", "haiku"),
+    "write": ("haiku", "sonnet"),
 }
 UNKNOWN_SECONDS = 3600  # Wait for a limit that has no time.
 HANDOVER = ("\n\nA different agent started this step and stopped. The folder can have a part of its changes. "
@@ -50,6 +54,8 @@ def known(name: str) -> bool:
 def run(name: str, system: str, text: str, pictures: list[bytes], schema: dict, **options) -> tuple[dict, dict]:
     if name in CLAUDE:
         return claude_cli.ask(system, text, pictures, schema, model=name, **options)
+    if options.pop("reach", None):
+        raise ClaudeError("Codex cannot use the web or Notion for the bot.")
     return codex_cli.ask(system, text, pictures, schema, model=name.partition(":")[2], **options)
 
 
@@ -106,7 +112,7 @@ class Agents:
         return value
 
     def __call__(self, system: str, text: str, pictures: list[bytes], schema: dict, *, step: str,
-                 folder: Path | None = None, write: bool = False, timeout: int = 900, not_by: tuple = ()):
+                 folder: Path | None = None, write: bool = False, timeout: int = 900, not_by: tuple = (), reach=None):
         """Do one step. `not_by` names the agents that must not do it, for example the author of the code."""
         parts = [step, system, text, json.dumps(schema), str(folder or ""), *not_by]
         key = hashlib.sha256("\0".join(parts).encode() + b"\0".join(pictures)).hexdigest()
@@ -121,7 +127,7 @@ class Agents:
                 continue
             try:
                 result, stats = self._run(name, system, text, pictures, schema, folder=folder, write=write,
-                                          timeout=timeout)
+                                          timeout=timeout, **({"reach": reach} if reach else {}))
             except LimitError as error:
                 self._set_limit(name, error)
                 times.append(self.free_at(name))

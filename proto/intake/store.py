@@ -22,8 +22,12 @@ CREATE TABLE IF NOT EXISTS draft(
 CREATE TABLE IF NOT EXISTS plan(
   id INTEGER PRIMARY KEY, draft INTEGER NOT NULL REFERENCES draft(id), state TEXT NOT NULL,
   body TEXT NOT NULL, card INTEGER, changed REAL NOT NULL);
+CREATE TABLE IF NOT EXISTS errand(
+  id INTEGER PRIMARY KEY, kind TEXT NOT NULL, state TEXT NOT NULL,
+  body TEXT NOT NULL, card INTEGER, changed REAL NOT NULL);
 CREATE TABLE IF NOT EXISTS result(
   scope TEXT NOT NULL, key TEXT NOT NULL, value TEXT NOT NULL, made REAL NOT NULL, PRIMARY KEY(scope, key));
+CREATE TABLE IF NOT EXISTS news(id INTEGER PRIMARY KEY, body TEXT NOT NULL);
 CREATE TABLE IF NOT EXISTS setting(name TEXT PRIMARY KEY, value TEXT NOT NULL);
 """
 
@@ -67,6 +71,22 @@ class Store:
         with self.db:
             self.db.execute("INSERT OR REPLACE INTO setting VALUES(?,?)", (name, value))
 
+    # Updates of Telegram that the bot did not work on yet. One thread writes them, a different thread does the work.
+    def keep_news(self, updates: list[dict], offset: int) -> None:
+        """Keep the updates and the number of the next one, in one transaction. Telegram can then delete them."""
+        with self.db:
+            self.db.executemany("INSERT OR IGNORE INTO news VALUES(?,?)",
+                                [(update["update_id"], json.dumps(update)) for update in updates])
+            if offset:
+                self.db.execute("INSERT OR REPLACE INTO setting VALUES('offset',?)", (str(offset),))
+
+    def news(self) -> list[dict]:
+        return [json.loads(row["body"]) for row in self.db.execute("SELECT body FROM news ORDER BY id")]
+
+    def drop_news(self, number: int) -> None:
+        with self.db:
+            self.db.execute("DELETE FROM news WHERE id=?", (number,))
+
     # Inbox
     def add_item(self, text: str, picture: bytes | None, update_id: int | None = None) -> bool:
         """Keep one message. Return False when the same update is in the store already."""
@@ -81,6 +101,14 @@ class Store:
 
     def waiting(self) -> list[sqlite3.Row]:
         return self.db.execute("SELECT * FROM item WHERE batch IS NULL ORDER BY id").fetchall()
+
+    def waiting_count(self) -> int:
+        return self.db.execute("SELECT count(*) FROM item WHERE batch IS NULL").fetchone()[0]
+
+    def close_items(self, items: list[int], batch: int | None = 0) -> None:
+        """Take messages out of the inbox. Batch 0 is for messages that gave no draft. None puts them back."""
+        with self.db:
+            self.db.executemany("UPDATE item SET batch=? WHERE id=?", [(batch, item) for item in items])
 
     def pictures(self, items: list[int]) -> tuple[bytes, ...]:
         rows = (self.db.execute("SELECT picture FROM item WHERE id=?", (item,)).fetchone() for item in items)
@@ -241,6 +269,10 @@ class Store:
         return row and {"number": row["id"], "draft": row["draft"], "id": f"T-{row['draft']:04d}",
                         "state": row["state"], "card": row["card"], **json.loads(row["body"])}
 
+    def newest_plan(self, draft: int) -> dict | None:
+        row = self.db.execute("SELECT max(id) AS id FROM plan WHERE draft=?", (draft,)).fetchone()
+        return self.plan(row["id"]) if row["id"] else None
+
     def plan(self, number: int) -> dict | None:
         return self._plan("id", number)
 
@@ -261,9 +293,49 @@ class Store:
                                 (json.dumps(result), number))
         return done.rowcount == 1
 
+    def add_to_plan(self, number: int, name: str, value) -> None:
+        with self.db:
+            self.db.execute("UPDATE plan SET body=json_set(body,?,json(?)) WHERE id=?", (f"$.{name}", json.dumps(value), number))
+
     def stopped_builds(self) -> list[int]:
         """Return the plans whose build did not end, because the program stopped. They wait again."""
         rows = [row["id"] for row in self.db.execute("SELECT id FROM plan WHERE state='running'")]
         for number in rows:
             self.move_plan(number, "running", "waiting")
         return rows
+
+    # Errands: work without a change of code. The kinds are research and notion. The states are running, waiting (for
+    # the approval of the owner), writing, done, failed, rejected and replaced.
+    def add_errand(self, kind: str, body: dict, state: str = "running") -> int:
+        with self.db:
+            return self.db.execute("INSERT INTO errand(kind,state,body,changed) VALUES(?,?,?,?)",
+                                   (kind, state, json.dumps(body), time.time())).lastrowid
+
+    @staticmethod
+    def _errand(row: sqlite3.Row) -> dict:
+        body = json.loads(row["body"])
+        return {**body, "number": row["id"], "id": f"{row['kind'][0].upper()}-{row['id']:04d}", "kind": row["kind"],
+                "state": row["state"], "card": row["card"], "changed": row["changed"]}
+
+    def errand(self, number: int) -> dict | None:
+        row = self.db.execute("SELECT * FROM errand WHERE id=?", (number,)).fetchone()
+        return row and self._errand(row)
+
+    def errands(self, state: str) -> list[dict]:
+        return [self._errand(row) for row in
+                self.db.execute("SELECT * FROM errand WHERE state=? ORDER BY id DESC", (state,))]
+
+    def errand_by_card(self, card: int) -> dict | None:
+        row = self.db.execute("SELECT * FROM errand WHERE card=?", (card,)).fetchone()
+        return row and self._errand(row)
+
+    def set_errand_card(self, number: int, card: int) -> None:
+        with self.db:
+            self.db.execute("UPDATE errand SET card=? WHERE id=?", (card, number))
+
+    def move_errand(self, number: int, old: str, new: str, **more) -> bool:
+        """Move an errand to its next state, and add fields to its body. Return False when it is not in the old state."""
+        with self.db:
+            done = self.db.execute("UPDATE errand SET state=?, body=json_patch(body,?), changed=? WHERE id=? AND state=?",
+                                   (new, json.dumps(more), time.time(), number, old))
+        return done.rowcount == 1

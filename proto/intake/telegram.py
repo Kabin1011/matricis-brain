@@ -4,102 +4,47 @@ The bot uses long polling. The laptop opens no port and needs no public address.
 It answers one person only, in a private chat. It ignores all other people without a reply.
 
 The window of the Matricis app gives the same orders as the buttons in Telegram. One thread does all work, one order
-after the other. A second thread only waits for Telegram, so the orders of the app also work without a connection.
+after the other. A second thread waits for Telegram and keeps each update in the store. It also has the front desk
+(desk.py), which answers the phone while the first thread works. The orders of the app also work without a connection.
 """
 from __future__ import annotations
 
 import contextlib
 import json
 import queue
-import secrets
 import threading
 import time
-import urllib.error
-import urllib.request
 from pathlib import Path
 
 import cards
 import discover
+import errands
 import forms
+import notion
 import pipeline
 import repeats
 import rpi
 from agents import Agents, NoQuota
 from claude_cli import ClaudeError
+from desk import Desk, content
 from repo import RepoError
 from store import Store
+from telegram_api import POLL_SECONDS, Api, TelegramError, pair  # noqa: F401
 
 QUIET_SECONDS = 45
-POLL_SECONDS = 25
 COMPARE_AGAIN_SECONDS = 1800  # After an error, for example a usage limit.
 IDLE_SECONDS = 5
+FIRST_DELAY = 5  # Seconds to the next try after an error of the connection.
 LOOK_SECONDS = 30  # Time between two looks for new repositories.
 KEPT_REPLIES = 20
-SLOW = ("plan", "build", "push")
+QUIET = {"disable_notification": True}  # Only a message that needs the owner makes a sound.
+SLOW = ("plan", "build", "push", "pr", "errand", "write")
 DRAFT_ORDERS = ("plan", "approve", "reject", "join", "split", "correct", "move")
-PLAN_ORDERS = ("build", "push", "drop", "answer")
-
-
-class TelegramError(Exception):
-    """A request failed. The text never holds the token."""
-
-    def __init__(self, text: str, permanent: bool = False):
-        super().__init__(text)
-        self.permanent = permanent  # The same request fails again, so do not try it again.
-
-
-class Api:
-    def __init__(self, token: str, base: str = "https://api.telegram.org"):
-        self._token, self._base = token, base
-
-    def _open(self, path: str, data: bytes | None, timeout: int, kind: str = "application/json") -> bytes:
-        request = urllib.request.Request(f"{self._base}/{path}", data, {"Content-Type": kind})
-        try:
-            with urllib.request.urlopen(request, timeout=timeout) as reply:
-                return reply.read()
-        except (urllib.error.URLError, OSError) as error:
-            # The address holds the token. Do not put it in the message or in the traceback.
-            code = getattr(error, "code", 0)
-            detail = str(code or type(error).__name__)
-        if code == 409:
-            detail = "409. Another copy of the bot is running. Close one of them."
-        elif code == 401:
-            detail = "401. The token is not correct."
-        raise TelegramError(f"Telegram request failed: {detail}", permanent=code in (400, 403, 404))
-
-    def call(self, method: str, http_timeout: int = 30, **values):
-        reply = json.loads(self._open(f"bot{self._token}/{method}", json.dumps(values).encode(), http_timeout))
-        return reply["result"]
-
-    def send_file(self, chat_id: int, name: str, data: bytes, kind: str = "document", caption: str = "") -> None:
-        mark = secrets.token_hex(16)
-        head = (f'--{mark}\r\nContent-Disposition: form-data; name="chat_id"\r\n\r\n{chat_id}\r\n'
-                f'--{mark}\r\nContent-Disposition: form-data; name="caption"\r\n\r\n{caption}\r\n'
-                f'--{mark}\r\nContent-Disposition: form-data; name="{kind}"; filename="{name}"\r\n'
-                f'Content-Type: {"image/png" if kind == "photo" else "text/plain; charset=utf-8"}\r\n\r\n')
-        body = head.encode() + data + f"\r\n--{mark}--\r\n".encode()
-        self._open(f"bot{self._token}/send{kind.capitalize()}", body, 60, f"multipart/form-data; boundary={mark}")
-
-    def download(self, file_id: str) -> bytes:
-        info = self.call("getFile", file_id=file_id)
-        return self._open(f"file/bot{self._token}/{info['file_path']}", None, 60)
-
-
-def pair(api: Api, code: str, timeout: int = POLL_SECONDS) -> dict:
-    """Wait until a person sends the code to the bot in a private chat. Return this person.
-
-    The code is only on the screen of the laptop. Thus another person who finds the bot cannot become the owner.
-    """
-    offset = 0
-    while True:
-        for update in api.call("getUpdates", http_timeout=timeout + 10, timeout=timeout, offset=offset,
-                               allowed_updates=["message"]):
-            offset = update["update_id"] + 1
-            message = update.get("message", {})
-            if message.get("chat", {}).get("type") == "private" and message.get("text", "").strip() == code:
-                # Confirm this update, so that the bot does not read the code as work.
-                api.call("getUpdates", offset=offset, timeout=0)
-                return message["from"]
+PLAN_ORDERS = ("build", "push", "pr", "drop", "answer", "taskdone")
+NEXT_WORK = ("totask", "tonotion", "taskdone", "tell", "tellerrand")
+ERRAND_ORDERS = ("errand", "write", "refuse", "again", "totask", "tonotion")
+# These need the question of the app process, so the app gives them as a new order and not as "go".
+ASKED_FIRST = ("build:", "push:", "pr:", "write:")
 
 
 class Bot:
@@ -110,16 +55,21 @@ class Bot:
         self.configs = {config.name: config for config in configs}  # One for each repository.
         self._clock, self._say = clock, say
         self._form_url, self._ask = form_url, ask or Agents(store)
-        waiting = len(store.waiting())
-        # The owner can still answer the question about the repository after a restart. Do not ask again.
-        self._last_item = clock() if waiting and store.get("inbox") != str(waiting) else None
+        self.desk = Desk(api, store, owner, clock)
         self._next_compare = 0.0
         if configs[0].name:
             store.name_repo(configs[0].name)
         self._finder, self._next_look = finder, 0.0
         store.set("repos", json.dumps(list(self.configs)))
-        self._error, self._made = "", 0  # Of the last action: the error, and the number of the new draft.
+        # With one repository there is no question, so the bot reads the messages when the owner stops sending.
+        self._last_item = clock() if store.waiting_count() and not self.desk.many() else None
+        self._step_card = 0  # The message that shows the present step.
+        self._forget_result()
         self._problem = ""  # A fault in bot.json that the owner knows.
+
+    def _forget_result(self) -> None:
+        """Start a new action. The app gets its error, and the number of the new draft or the id of the new errand."""
+        self._error, self._made, self._made_errand = "", 0, ""
 
     # Output. Without a connection, the messages stay in the store in their order until the connection is good again.
     def _post(self, kind: str, *values) -> None:
@@ -158,20 +108,39 @@ class Bot:
         return self.api.call("sendMessage", chat_id=self.owner, text=text[:cards.LIMIT], **extra)["message_id"]
 
     def _post_card(self, number: int) -> None:
-        row = self._row(number)
-        extra = {"parse_mode": "HTML", "reply_markup": cards.buttons(row)}
-        self.store.set_card(number, self._post_text(cards.card(row), extra))
+        self.desk.post_card(number, self.api.call)
+
+    def _post_step(self, text: str) -> None:
+        """Show the present step. One message shows all steps of a job, and it makes no sound."""
+        if self._step_card:
+            self.api.call("editMessageText", chat_id=self.owner, message_id=self._step_card, text=text)
+        else:
+            self._step_card = self._post_text(text, QUIET)
 
     def _post_refresh(self, number: int) -> None:
-        row = self._row(number)
+        row = self.desk.row(number)
         if row["card"]:
             self.api.call("editMessageText", chat_id=self.owner, message_id=row["card"], text=cards.card(row),
                           parse_mode="HTML", reply_markup=cards.buttons(row))
 
     def _post_plan(self, number: int) -> None:
-        row = self.store.plan(number)
-        extra = {"parse_mode": "HTML", "reply_markup": cards.plan_buttons(row)}
-        self.store.set_plan_card(number, self._post_text(cards.plan_card(row), extra))
+        self.desk.post_plan(number, self.api.call)
+
+    def _post_errand(self, number: int) -> None:
+        self.desk.post_errand(number, self.api.call)
+
+    def _post_errand_refresh(self, number: int) -> None:
+        row = self.store.errand(number)
+        if row["card"]:
+            self.api.call("editMessageText", chat_id=self.owner, message_id=row["card"], text=cards.errand_card(row),
+                          parse_mode="HTML", reply_markup=cards.errand_buttons(row))
+
+    def _post_report(self, number: int) -> None:
+        row = self.store.errand(number)
+        if row["kind"] == "research" and row["state"] == "done":
+            self.api.send_file(self.owner, f"{row['id']}.md", errands.report(row).encode())
+        elif row["state"] == "waiting" and notion.long(row["calls"]):
+            self.api.send_file(self.owner, f"{row['id']}.txt", notion.full(row["calls"]).encode())
 
     def _post_plan_file(self, number: int) -> None:
         row = self.store.plan(number)
@@ -189,9 +158,6 @@ class Bot:
 
     def _send(self, text: str, **extra) -> None:
         self._post("text", text, extra)
-
-    def _row(self, number: int) -> dict:
-        return dict(self.store.draft(number), repeats=self.store.repeats(number), can_move=len(self.configs) > 1)
 
     def _config(self, draft: int) -> pipeline.Config:
         """Return the settings of the repository of a draft."""
@@ -281,6 +247,14 @@ class Bot:
             yield
         finally:
             self.store.set("work", "")
+            self._remove_step()
+
+    def _remove_step(self) -> None:
+        """Remove the message with the steps. The result comes in a message of its own."""
+        if self._step_card:
+            with contextlib.suppress(TelegramError):
+                self.api.call("deleteMessage", chat_id=self.owner, message_id=self._step_card)
+        self._step_card = 0
 
     def _show_step(self, step: str) -> None:
         self.store.set("work", json.dumps(dict(self._work, step=step)))
@@ -288,92 +262,117 @@ class Bot:
     def _progress(self, name: str):
         def report(step: str) -> None:
             self._show_step(step)
-            if not self._outbox():  # An old step is not news when the connection is good again.
-                self._send(cards.STEP[step].format(id=name))
+            self._tell_step(cards.STEP[step].format(id=name))
         return report
+
+    def _tell_step(self, text: str) -> None:
+        if self.api is not None and not self._outbox():  # An old step is not news when the connection is good again.
+            with contextlib.suppress(TelegramError):
+                self._post_step(text)
 
     # Input
     def step(self) -> None:
         """Get new updates one time, and do the work that they give."""
-        self._take(self._updates(*self._next()))
+        self.desk.take(self._updates(int(self.store.get("offset", "0")), POLL_SECONDS))
+        self._take()
         self._idle()
-
-    def _next(self) -> tuple[int, int]:
-        """Return the number of the next update, and the time to wait for it."""
-        return int(self.store.get("offset", "0")), 5 if self._last_item else POLL_SECONDS
 
     def _updates(self, offset: int, wait: int) -> list[dict]:
         return self.api.call("getUpdates", http_timeout=wait + 10, timeout=wait, offset=offset,
                              allowed_updates=["message", "callback_query"])
 
-    def _take(self, updates: list[dict]) -> None:
+    def _take(self) -> None:
+        """Do the work of the updates that the front desk kept."""
         self._flush()
-        for update in updates:
+        for update in self.store.news():
             if "callback_query" in update:
                 # A button can start long work. Do not start it a second time after a crash.
-                self.store.set("offset", str(update["update_id"] + 1))
+                self.store.drop_news(update["update_id"])
             try:
                 self._update(update)
             except TelegramError as error:
                 if not error.permanent:
                     raise
                 self._say(f"Skipped one update. {error}")
-            # Telegram deletes the update after this. The message is in the store already.
-            self.store.set("offset", str(update["update_id"] + 1))
+            self.store.drop_news(update["update_id"])  # The message is in the inbox now.
 
     def _idle(self) -> None:
         """Read the inbox when the owner stopped sending. Compare the tasks that are new."""
         self._look()
         if self._last_item and self._clock() - self._last_item >= QUIET_SECONDS:
             self._last_item = None
-            self._read_or_ask()
+            self._read(next(iter(self.configs)))
+        self._show_inbox()
         self._tell_quota()
         if not self._last_item and self._clock() >= self._next_compare and self.store.not_compared():
             self._find_repeats(asked=False)
 
+    def _show_inbox(self) -> None:
+        """Tell the app how many messages have no repository. Ask on the phone when there is no question yet."""
+        held = any(entry["id"] == "read:0" for entry in self._held())
+        count = self.store.waiting_count() if self.desk.many() and not held else 0
+        if self.store.get("inbox") != (text := str(count or "")):
+            self.store.set("inbox", text)
+        if count and not self.store.get("picker"):
+            self.desk.offer()
+
     def _update(self, update: dict) -> None:
-        if "callback_query" in update:
-            query = update["callback_query"]
-            if query["from"]["id"] == self.owner:
-                self._button(query)
-            return
-        message = update.get("message", {})
-        sender = message.get("from", {}).get("id")
-        if sender != self.owner or message.get("chat", {}).get("type") != "private":
+        if not self.desk.mine(update):
+            sender = (update.get("callback_query") or update.get("message") or {}).get("from", {}).get("id")
             self._say(f"Ignored a message from user id {sender}.")
-            return
-        self._message(message, update["update_id"])
+        elif "callback_query" in update:
+            self._button(update["callback_query"])
+        else:
+            self._message(update["message"], update["update_id"])
 
     def _message(self, message: dict, update_id: int) -> None:
         text = message.get("text") or message.get("caption") or ""
-        if text in ("/start", "/help"):
+        command, _, rest = text.partition(" ")
+        card = message.get("reply_to_message", {}).get("message_id")
+        if command in ("/start", "/help"):
             self._send(cards.HELP)
-        elif text == "/xong":
+        elif command == "/xong":
             self._last_item = None
-            self._read_or_ask()
-        elif text == "/mau":
+            if self.desk.many():
+                self.desk.offer()
+            else:
+                self._read(next(iter(self.configs)))
+        elif command == "/mau":
             self._send(cards.FORM_LINK.format(url=self._form_url) if self._form_url else cards.FORM_TEXT)
             for kind in forms.FIELDS:
                 self._send(forms.blank(kind))
-        elif text == "/cho":
-            waiting = self.store.drafts("draft")
-            for row in waiting:
-                self._send_card(row["number"])
-            if not waiting:
-                self._send(cards.NO_WAITING)
-        elif text == "/repo":
+        elif command == "/repo":
             self._list_repos()
-        elif text == "/trung":
+        elif command == "/trung":
             self._find_repeats(asked=True)
-        elif "reply_to_message" in message and (row := self.store.by_card(message["reply_to_message"]["message_id"])):
+        elif command in cards.ERRAND_COMMANDS:
+            if rest.strip():
+                self.store.add_item(rest.strip(), self._picture(message), update_id)
+                self.store.drop_news(update_id)  # The work is long. Do not start it a second time after a crash.
+                self._errand_from([self.store.newest_item()], cards.ERRAND_COMMANDS[command])
+            else:
+                self._send(cards.ERRAND_HELP[cards.ERRAND_COMMANDS[command]])
+        elif card and (row := self.store.by_card(card)):
             self._note("correct", row["number"], text)
-        elif "reply_to_message" in message and (
-                row := self.store.plan_by_card(message["reply_to_message"]["message_id"])):
+        elif card and (row := self.store.plan_by_card(card)):
             self._note("answer", row["number"], text)
+        elif card and (row := self.store.errand_by_card(card)):
+            self._note("again", row["number"], text)
         else:
-            picture = self._picture(message)
-            if text or picture:
-                self.store.add_item(text, picture, update_id)
+            self._keep_message(message, text, update_id)
+
+    def _keep_message(self, message: dict, text: str, update_id: int) -> None:
+        kind = content(message)
+        if kind == "file":
+            document = message["document"]
+            words = self.api.download(document["file_id"]).decode("utf-8", errors="replace")
+            text = f"{text}\n[{document['file_name']}]\n{words}".strip()
+        unread = next((name for name in cards.CANNOT_READ if message.get(name)), "") if kind in ("", "text") else ""
+        if unread:
+            self._send(cards.CANNOT_READ[unread], reply_to_message_id=message.get("message_id"))
+        if text or kind == "picture":
+            self.store.add_item(text, self._picture(message), update_id)
+            if not self.desk.many():
                 self._last_item = self._clock()
 
     def _picture(self, message: dict) -> bytes | None:
@@ -385,30 +384,22 @@ class Bot:
         return None
 
     # Work
-    def _read_or_ask(self) -> None:
-        """Read the inbox. With more than one repository, ask the owner for the repository first."""
-        count = len(self.store.waiting())
-        if len(self.configs) == 1:
-            self._read(next(iter(self.configs)))
-        elif count:
-            self.store.set("inbox", str(count))
-            self._send(cards.ASK_REPO.format(n=count), reply_markup=cards.repo_buttons("inbox", list(self.configs)))
-
     def _read(self, repo: str, only: int = 0) -> str:
         """Read the messages of the inbox as tasks for one repository."""
-        self._error, self._made = "", 0
+        self._forget_result()
         if repo not in self.configs:
             return "no_repo"
-        count = 1 if only else len(self.store.waiting())
+        count = 1 if only else self.store.waiting_count()
         if not only:
             self._last_item = None
             self.store.set("inbox", "")
+            self.desk.close_offer()
         if not count:
             return ""
         self._unhold("read")
-        self._send(cards.READING.format(n=count))
         try:
             with self._working("", "read"), self._ask.work(f"read:{repo}"):
+                self._tell_step(cards.READING.format(n=count))
                 numbers, warnings = pipeline.run(self.store, self.configs[repo], self._ask, only)
         except NoQuota as error:
             self._hold("read", 0, error, repo=repo, only=only)
@@ -416,9 +407,7 @@ class Bot:
         except (ClaudeError, RepoError) as error:
             self._error = str(error)
             self._send(cards.FAILED.format(error=error))
-            if len(self.configs) > 1:
-                self._read_or_ask()  # The messages are still in the inbox. The owner tries again with a button.
-            return "error"
+            return "error"  # The messages are still in the inbox, so the bot asks for the repository again.
         if not numbers:
             self._send(cards.NOTHING)
         joined = [number for number in numbers if self.store.draft(number)["state"] == "duplicate"]
@@ -454,14 +443,14 @@ class Bot:
             self._send(cards.NO_REPEATS)
 
     # Actions of the owner. Each one returns "" or the reason why it did nothing, a key of `cards.REFUSED`.
-    def _act(self, action: str, number: int, *note: str) -> str:
-        self._error, self._made = "", 0
+    def _act(self, action: str, number: int, *note) -> str:
+        self._forget_result()
         self._unhold(action, number)
         try:
             with self._ask.work(f"{action}:{number}"):
                 return getattr(self, f"_{action}")(number, *note)
         except NoQuota as error:
-            self._hold(action, number, error, note="".join(note))
+            self._hold(action, number, error, note=note[0] if note else "", pictures=list(note[1]) if note else [])
             return "held"
         except (ClaudeError, RepoError, forms.FormError) as error:
             self._error = str(error)
@@ -506,16 +495,20 @@ class Bot:
         if action == "read":
             return self._read(entry["repo"], entry["only"])
         if entry["note"]:
-            return self._note(action, int(number), entry["note"])
+            return self._note(action, int(number), entry["note"], entry.get("pictures", []))
         return self._start(action, int(number))
 
     def _name(self, action: str, number: int) -> str:
-        row = self.store.plan(number) if action in PLAN_ORDERS else self.store.draft(number)
+        find = (self.store.plan if action in PLAN_ORDERS else self.store.errand if action in ERRAND_ORDERS
+                else self.store.draft)
+        row = find(number)
         return row["id"] if row else ""
 
-    def _note(self, action: str, number: int, note: str) -> str:
+    def _note(self, action: str, number: int, note: str, pictures=()) -> str:
         """Change a draft or a plan. Send the result to the phone, because the owner wrote a text."""
-        refused = self._act(action, number, note)
+        if action == "again":
+            return self._again(number, note)
+        refused = self._act(action, number, note, pictures)
         if refused == "error":
             self._send(f"{self._name(action, number)}: {self._error}")
         elif refused and refused != "held":
@@ -541,36 +534,157 @@ class Bot:
                 commands = next((row["commands"] for row in (self._finder.rows() if self._finder else [])
                                  if row["name"] == value and cards.mark(row["commands"]) == mark), "")
             refused = self._repo_order(action, value, commands)
-            self.api.call("answerCallbackQuery", callback_query_id=query["id"], text=cards.REFUSED.get(refused, ""))
+            self._reply(query, cards.REFUSED.get(refused, ""))
             if action != "trust" and not refused:
                 self._list_repos()
             return
-        if action in ("inbox", "move", "go"):
-            self.api.call("answerCallbackQuery", callback_query_id=query["id"])
-            if action == "inbox":
-                self._read(value)
-            elif action == "go":
-                self._go(value)
-            else:
-                number, _, name = value.partition(":")
-                self._note("move", int(number), name)
-            return
-        number, answer = int(value), ""
-        if action in SLOW:
-            # Answer first. Telegram shows an error on the phone when the answer comes late.
-            self.api.call("answerCallbackQuery", callback_query_id=query["id"])
-            self._start(action, number)
-            return
-        if action == "repo":
-            text = cards.MOVE_REPO.format(id=self._name(action, number))
-            self._send(text, reply_markup=cards.repo_buttons(f"move:{number}", list(self.configs)))
-        elif action == "ask":
-            found = pipeline.questions(self.store, number)
-            self._send("\n".join([cards.ASK_BOSS, "", *found]) if found else cards.NO_QUESTIONS)
+        if action in SLOW + ("inbox", "move", "go", "web", "notion", "clear", "todraft", "toplan") + NEXT_WORK:
+            self._reply(query)  # Answer first. Telegram shows an error on the phone when the answer comes late.
+        if action == "inbox":
+            self._read(value)
+        elif action == "go":
+            self._go(value)
+        elif action == "move":
+            number, _, name = value.partition(":")
+            self._note("move", int(number), name)
+        elif action in cards.ERRANDS_OF_INBOX:
+            self._errand_of_inbox(cards.ERRANDS_OF_INBOX[action])
+        elif action == "clear":
+            self._clear()
+        elif action in ("todraft", "toplan"):
+            self._answer_of_inbox(action, int(value))
+        elif action in NEXT_WORK:
+            self._next_of(action, int(value))
+        elif action in SLOW:
+            self._start(action, int(value))
+        elif action == "repo":
+            text = cards.MOVE_REPO.format(id=self._name(action, int(value)))
+            self._send(text, reply_markup=cards.repo_buttons(f"move:{value}", list(self.configs)))
+            self._reply(query)
+        elif action in ("ask", "askplan"):
+            found = (pipeline.questions(self.store, int(value)) if action == "ask" else
+                     [item["text"] for item in self.store.plan(int(value))["plan"]["questions"]])
+            self._send(cards.to_copy(cards.ASK_BOSS, "\n".join(found)) if found else cards.NO_QUESTIONS, parse_mode="HTML")
+            self._reply(query)
         else:
-            refused = self._act(action, number)
-            answer = cards.REFUSED.get(refused, cards.SPLIT if action == "split" else "")
-        self.api.call("answerCallbackQuery", callback_query_id=query["id"], text=answer)
+            refused = self._act(action, int(value))
+            self._reply(query, cards.REFUSED.get(refused, cards.SPLIT if action == "split" else ""))
+
+    def _reply(self, query: dict, text: str = "") -> None:
+        """Answer a button. When the front desk answered it, or when it is too late, send the text as a message."""
+        if not query.get("answered"):
+            query["answered"] = True
+            try:
+                self.api.call("answerCallbackQuery", callback_query_id=query["id"], text=text)
+                return
+            except TelegramError as error:
+                if not error.permanent:
+                    raise
+        if text:
+            self._send(text)
+
+    # Messages that are not a new task
+    def _clear(self) -> str:
+        """Take all messages out of the inbox."""
+        self._forget_result()
+        items = [row["id"] for row in self.store.waiting()]
+        self.store.close_items(items)
+        self.desk.close_offer()
+        self._send(cards.CLEARED.format(n=len(items)), **QUIET)
+        return "" if items else "nothing"
+
+    def _answer_of_inbox(self, action: str, number: int) -> None:
+        """Give the messages of the inbox to a task that waits for an answer."""
+        rows = self.store.waiting()
+        row = self.store.draft(number) if action == "todraft" else self.store.plan(number)
+        if not rows or row is None or row["state"] not in ("draft", "waiting"):
+            self._send(cards.CLOSED)
+            return
+        self.desk.close_offer()
+        note = pipeline.ANSWER_NOTE + "\n".join(item["text"] for item in rows if item["text"])
+        items = [item["id"] for item in rows]
+        pictures = [item["id"] for item in rows if item["picture"]]
+        self.store.close_items(items)
+        order = "correct" if action == "todraft" else "answer"
+        if self._note(order, number, note, pictures) == "error":
+            self.store.close_items(items, None)  # The owner can try again.
+
+    def _errand_of_inbox(self, kind: str) -> str:
+        items = [row["id"] for row in self.store.waiting()]
+        self.desk.close_offer()
+        return self._errand_from(items, kind) if items else "nothing"
+
+    def _errand_from(self, items: list[int], kind: str) -> str:
+        """Start an errand from messages of the inbox."""
+        return self._start("errand", errands.add(self.store, kind, items))
+
+    def _to_notion(self, action: str, number: int) -> str:
+        """Prepare an entry in Notion about a finished plan, or about the result of research."""
+        row = self.store.plan(number) if action == "taskdone" else self.store.errand(number)
+        if row is None or row["state"] not in ("built", "pushed", "done"):
+            return "closed"
+        return self._start("errand", errands.for_notion(self.store, number, plan=action == "taskdone"))
+
+    def _next_of(self, action: str, number: int) -> None:
+        """Use the result of finished work for the next work: a task, an entry in Notion, or a message to the requester."""
+        if action in ("tell", "tellerrand"):
+            source = self.store.errand(number) if action == "tellerrand" else self.store.plan(number)["result"]["summary"]
+            if text := (source or {}).get("reply"):
+                self._send(cards.to_copy(cards.TELL_BOSS, text), parse_mode="HTML")
+        elif action == "totask":
+            self.store.add_item(errands.as_request(self.store.errand(number)), None)
+            if not self.desk.many():
+                self._read(next(iter(self.configs)))
+        else:
+            self._to_notion(action, number)
+
+    def _errand(self, number: int) -> str:
+        """Do the research, or prepare the changes of Notion. This changes nothing outside this computer."""
+        row = self.store.errand(number)
+        if row is None or row["state"] not in ("running", "failed"):
+            return "closed"
+        self.store.move_errand(number, "failed", "running")
+        step = "research_web" if row["kind"] == "research" else "notion"
+        with self._working(row["id"], step):
+            self._progress(row["id"])(step)
+            try:
+                errands.prepare(self.store, row, self._ask)
+            except NoQuota:
+                raise
+            except ClaudeError as error:
+                self.store.move_errand(number, "running", "failed", error=str(error))
+        self._made_errand = row["id"]
+        self._post("errand", number)
+        self._post("report", number)
+        return ""
+
+    def _write(self, number: int) -> str:
+        """Write the approved changes to Notion. Only the owner starts this."""
+        row = self.store.errand(number)
+        if row is None or not self.store.move_errand(number, "waiting", "writing"):
+            return "closed"
+        with self._working(row["id"], "write"):
+            self._progress(row["id"])("write")
+            try:
+                errands.write(self.store, self.store.errand(number), self._ask)
+            finally:
+                self._post("errand", number)
+        return ""
+
+    def _refuse(self, number: int) -> str:
+        done = any(self.store.move_errand(number, state, "rejected") for state in ("waiting", "failed"))
+        self._post("errand_refresh", number)
+        return "" if done else "closed"
+
+    def _again(self, number: int, note: str) -> str:
+        """Continue an errand with a new question or a correction of the owner. The result is a new errand."""
+        row = self.store.errand(number)
+        if row["state"] in ("running", "writing", "replaced") or not note:
+            self._send(cards.CLOSED)
+            return "closed"
+        new = errands.follow(self.store, row, note)
+        self._post("errand_refresh", number)
+        return self._start("errand", new)
 
     def order(self, line: str) -> None:
         """Do one order of the app, and keep the result for the app. The order is one line of JSON."""
@@ -578,48 +692,57 @@ class Bot:
             order = json.loads(line)
             key, action, number = str(order["id"]), order["do"], int(order.get("number", 0))
             note, name, repo = str(order.get("note", "")).strip(), order.get("task", ""), str(order.get("repo", ""))
+            kind = str(order.get("kind", ""))
         except (ValueError, TypeError, KeyError):
             self._say("Ignored an order of the app that has an error.")
             return
         if action == "add":
-            refused = self._add(note, repo)
+            refused = self._add(note, repo, kind)
         elif action == "read":
-            refused = self._read(repo)
+            refused = self._errand_of_inbox(kind) if kind in errands.KINDS else self._read(repo)
+        elif action == "clear":
+            refused = self._clear()
         elif action == "go":
-            # A build needs the question of the app process, so the app gives it as a new order.
-            refused = "closed" if note.startswith(("build:", "push:")) else self._go(note)
+            refused = "closed" if note.startswith(ASKED_FIRST) else self._go(note)
         elif action in ("hide", "show", "trust"):
             refused = self._repo_order(action, repo, note)
-        elif action not in DRAFT_ORDERS + PLAN_ORDERS or self._name(action, number) != name:
+        elif action not in DRAFT_ORDERS + PLAN_ORDERS + ERRAND_ORDERS or self._name(action, number) != name:
             refused = "closed"  # The owner approved a different task than the number says.
-        elif action in ("correct", "answer", "move"):
+        elif action == "totask":
+            refused = self._add(errands.as_request(self.store.errand(number)), repo)
+        elif action in ("tonotion", "taskdone"):
+            refused = self._to_notion(action, number)
+        elif action in ("correct", "answer", "move", "again"):
             refused = self._note(action, number, repo if action == "move" else note)
         else:
             refused = self._start(action, number) if action in SLOW else self._act(action, number)
         reply = {"id": key, "result": refused or "done", "detail": self._error if refused == "error" else "",
-                 "number": self._made}
+                 "number": self._made, "errand": self._made_errand}
         replies = json.loads(self.store.get("replies", "[]"))
         self.store.set("replies", json.dumps((replies + [reply])[-KEPT_REPLIES:]))
 
-    def _add(self, text: str, repo: str) -> str:
+    def _add(self, text: str, repo: str, kind: str = "") -> str:
         """Read a request that the owner wrote in the app. Messages from the phone stay in the inbox."""
-        self._error, self._made = "", 0
+        self._forget_result()
         if not text:
             return "nothing"
+        if kind in errands.KINDS:
+            self.store.add_item(text, None)
+            return self._errand_from([self.store.newest_item()], kind)
         if repo not in self.configs:
             return "no_repo"
         self.store.add_item(text, None)
         return self._read(repo, self.store.newest_item())
 
-    def _move(self, number: int, repo: str) -> str:
+    def _move(self, number: int, repo: str, pictures=()) -> str:
         """Give a draft to a different repository."""
         row = self.store.draft(number)
         if repo not in self.configs:
             return "no_repo"
         if row["state"] != "draft" or row["draft"].get("repo") == repo:
             return "closed"
-        self._send(cards.MOVING.format(id=row["id"], repo=repo))
         with self._working(row["id"], "revise"):
+            self._tell_step(cards.MOVING.format(id=row["id"], repo=repo))
             new = pipeline.move(self.store, self.configs[repo], number, self._ask)
         if not new:
             return "closed"
@@ -660,13 +783,13 @@ class Bot:
         self._refresh_plan(number)
         return "" if dropped else "closed"
 
-    def _correct(self, number: int, note: str) -> str:
+    def _correct(self, number: int, note: str, pictures=()) -> str:
         row = self.store.draft(number)
         if row["state"] != "draft" or not note:
             return "closed"
-        self._send(cards.REVISING.format(id=row["id"]))
         with self._working(row["id"], "revise"):
-            new = pipeline.revise(self.store, self._config(number), number, note, self._ask)
+            self._tell_step(cards.REVISING.format(id=row["id"]))
+            new = pipeline.revise(self.store, self._config(number), number, note, self._ask, pictures)
         if not new:
             return "closed"
         self._made = new
@@ -674,13 +797,13 @@ class Bot:
         self._send_card(new)
         return ""
 
-    def _answer(self, number: int, note: str) -> str:
+    def _answer(self, number: int, note: str, pictures=()) -> str:
         row = self.store.plan(number)
         if row["state"] != "waiting" or not note:
             return "closed"
         with self._working(row["id"], "plan"):
             self._progress(row["id"])("plan")
-            new = rpi.revise_plan(self.store, self._config(row["draft"]), number, note, self._ask, self._progress(row["id"]))
+            new = rpi.revise_plan(self.store, self._config(row["draft"]), number, note, self._ask, self._progress(row["id"]), pictures)
         if not new:
             return "closed"
         self._refresh_plan(number)
@@ -721,37 +844,60 @@ class Bot:
         self._refresh_plan(number)
         return ""
 
-    def _push(self, number: int) -> str:
+    def _push(self, number: int, request: bool = False) -> str:
+        """Send the branch to the remote repository, and make a draft pull request if the owner wants it."""
         row = self.store.plan(number)
-        if row is None or not rpi.push(self.store, number):
+        if row is None or row["state"] not in ("built", "pushed") or not (rpi.push(self.store, number) or request):
             return "closed"
-        self._send(cards.PUSHED.format(id=row["id"], branch=row["branch"]))
+        link, problem = rpi.compare_link(self.store, row), ""
+        if request:
+            try:
+                link = rpi.pull_request(self.store, number)
+            except RepoError as error:
+                problem = str(error)
+        row = self.store.plan(number)
+        self._send(cards.pushed(row, link, bool(request and not problem), problem), reply_markup=cards.pushed_buttons(row, link))
         self._refresh_plan(number)
         return ""
+
+    def _pr(self, number: int) -> str:
+        return self._push(number, request=True)
 
     def recover(self) -> None:
         """Tell the owner about a build that stopped with the program. Do not start it again."""
         for number in self.store.stopped_builds():
             self._send(cards.STOPPED.format(id=self.store.plan(number)["id"]))
+        held = {entry["id"] for entry in self._held()}
+        for state, error in (("running", cards.INTERRUPTED), ("writing", cards.WRITE_INTERRUPTED)):
+            for row in self.store.errands(state):
+                if f"errand:{row['number']}" not in held:
+                    self.store.move_errand(row["number"], state, "failed", error=error)
+                    self._post("errand", row["number"])
 
-    def _listen(self, asks: queue.Queue, events: queue.Queue) -> None:
-        """Wait for Telegram in a thread. Do no work here, and do not use the store."""
+    def _listen(self, events: queue.Queue) -> None:
+        """Wait for Telegram in a thread. The front desk answers, and the updates go to the store for the other thread."""
+        desk, delay = Desk(self.api, Store(self.store.folder), self.owner, self._clock), FIRST_DELAY
         while True:
-            offset, wait, delay = asks.get()
-            time.sleep(delay)
             try:
-                events.put(("updates", self._updates(offset, wait)))
+                desk.take(self._updates(int(desk.store.get("offset", "0")), POLL_SECONDS))
             except Exception as error:
                 events.put(("error", error))
+                self._say(f"{error if isinstance(error, TelegramError) else type(error).__name__} Next try in {delay} s.")
+                time.sleep(delay)
+                delay = min(delay * 2, 300)
+            else:
+                events.put(("news", None))
+                delay = FIRST_DELAY
 
     def forever(self, events: queue.Queue | None = None, until=lambda: False) -> None:
         """Do the work of Telegram and of the app until `until` is true. The app puts ("order", line) in `events`."""
-        events, asks, delay = events or queue.Queue(), queue.Queue(), 5
+        events = events or queue.Queue()
         self.store.set("work", "")
         self.recover()
         if self.api is not None:
-            threading.Thread(target=self._listen, args=(asks, events), daemon=True).start()
-            asks.put((*self._next(), 0))
+            with contextlib.suppress(TelegramError):
+                self.api.call("setMyCommands", commands=[{"command": name, "description": text} for name, text in cards.COMMANDS])
+            threading.Thread(target=self._listen, args=(events,), daemon=True).start()
         while not until():
             try:
                 kind, value = events.get(timeout=IDLE_SECONDS)
@@ -759,21 +905,15 @@ class Bot:
                 kind, value = "", None
             if kind == "order":
                 self.order(value)
-            elif kind == "updates":
-                try:
-                    self._take(value)
-                except TelegramError as error:
-                    kind, value = "error", error
-                else:
-                    delay = 5
-                    if self.store.get("error") != self._problem:
-                        self.store.set("error", self._problem)
-                    asks.put((*self._next(), 0))
-            if kind == "error":
+            elif kind == "error":
                 if not isinstance(value, TelegramError):
                     raise value
                 self.store.set("error", str(value))
-                self._say(f"{value} Next try in {delay} s.")
-                asks.put((*self._next(), delay))
-                delay = min(delay * 2, 300)
+            elif kind == "news" and self.store.get("error") != self._problem:
+                self.store.set("error", self._problem)
+            if self.api is not None:
+                try:
+                    self._take()
+                except TelegramError as error:
+                    self._say(f"{error} The bot tries again.")  # The update stays in the store.
             self._idle()

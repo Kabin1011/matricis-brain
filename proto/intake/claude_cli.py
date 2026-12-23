@@ -3,16 +3,18 @@
 The call uses the sign-in of Claude Code, so it draws from the plan limits. It needs no API key.
 The chat text and the pictures are untrusted. For this reason no call gets a tool that runs a command.
 The steps before the approval of a plan get no tools, or Read, Grep and Glob only. The build step also gets
-Edit and Write, in its own folder.
+Edit and Write, in its own folder. A call for an errand can reach the web or Notion, but then it reads no files.
 """
 from __future__ import annotations
 
 import base64
 import json
+import os
 import re
 import shutil
 import subprocess
 import tempfile
+from dataclasses import dataclass, field
 from pathlib import Path
 
 READ_TOOLS = "Read,Grep,Glob"
@@ -32,6 +34,17 @@ class LimitError(ClaudeError):
         self.until, self.family = until, family
 
 
+@dataclass(frozen=True)
+class Reach:
+    """What a call can reach outside its folder. Claude Code refuses all other tools without a question."""
+    tools: str = ""  # Built-in tools, for example "WebSearch,WebFetch".
+    allowed: tuple[str, ...] = ()
+    denied: tuple[str, ...] = ()  # The model does not see these tools.
+    settings: dict = field(default_factory=dict)
+    server: str = ""  # Connector of claude.ai that the call needs.
+
+
+WEB = Reach(tools="WebSearch,WebFetch", allowed=("WebSearch", "WebFetch"))
 _LIMIT = re.compile(r"\b(usage|session|weekly|rate|opus|sonnet) limit|limit reached|hit your .*limit", re.I)
 
 
@@ -53,11 +66,20 @@ def user_message(text: str, pictures: list[bytes]) -> str:
     return json.dumps({"type": "user", "message": {"role": "user", "content": content}}) + "\n"
 
 
-def command(exe: str, model: str, system_file: str, schema: dict, tools: str) -> list[str]:
-    edit = ["--permission-mode", "acceptEdits"] if tools == WRITE_TOOLS else []
-    return [exe, "-p", *edit, "--model", model, "--system-prompt-file", system_file,
-            "--json-schema", json.dumps(schema), "--tools", tools,
-            "--restricted", "--strict-mcp-config", "--disable-slash-commands", "--no-session-persistence",
+def command(exe: str, model: str, system_file: str, schema: dict, tools: str, reach: Reach | None = None,
+            settings_file: str = "") -> list[str]:
+    limits = ["--restricted", "--strict-mcp-config"]
+    if tools == WRITE_TOOLS:
+        limits += ["--permission-mode", "acceptEdits"]
+    if reach:
+        tools = reach.tools
+        limits = ["--restricted", "--strict-mcp-config"] if not reach.server else []
+        # Without the settings of the user, the call has no plugin, no hook and no permission of the user.
+        limits += ["--setting-sources", "", "--settings", settings_file, "--permission-mode", "dontAsk"]
+        limits += ["--allowedTools", ",".join(reach.allowed)] if reach.allowed else []
+        limits += ["--disallowedTools", ",".join(reach.denied)] if reach.denied else []
+    return [exe, "-p", "--model", model, "--system-prompt-file", system_file,
+            "--json-schema", json.dumps(schema), "--tools", tools, *limits, "--disable-slash-commands", "--no-session-persistence",
             "--input-format", "stream-json", "--output-format", "stream-json", "--verbose"]
 
 
@@ -94,6 +116,34 @@ def parse(output: str) -> tuple[dict, dict]:
     return final["structured_output"], stats
 
 
+def trace(output: str, server: str = "") -> list[dict]:
+    """Return each tool call: the id, the tool, its input, the text of its result, and if it failed or was refused."""
+    calls, order = {}, []
+    for line in output.splitlines():
+        try:
+            event = json.loads(line)
+        except ValueError:
+            continue
+        if not isinstance(event, dict):
+            continue
+        if server and event.get("type") == "system" and event.get("subtype") == "init":
+            states = {item.get("name"): item.get("status") for item in event.get("mcp_servers", [])}
+            if states.get(server) != "connected":
+                raise ClaudeError(f"{server} is not connected ({states.get(server, 'not found')}). "
+                                  "Connect it at https://claude.ai/customize/connectors with the account of Claude Code.")
+        content = (event.get("message") or {}).get("content") if event.get("type") in ("assistant", "user") else None
+        for part in content if isinstance(content, list) else []:
+            if part.get("type") == "tool_use":
+                call = {"id": part["id"], "tool": part["name"], "input": part["input"], "text": "", "failed": True}
+                calls[part["id"]] = call
+                order.append(call)
+            elif part.get("type") == "tool_result" and part.get("tool_use_id") in calls:
+                inner = part.get("content")
+                text = inner if isinstance(inner, str) else "\n".join(str(item.get("text", "")) for item in inner or [])
+                calls[part["tool_use_id"]].update(text=text, failed=bool(part.get("is_error")))
+    return [call for call in order if call["tool"] != "StructuredOutput"]
+
+
 def find_claude() -> str:
     """Return the path of the native program.
 
@@ -112,22 +162,32 @@ def find_claude() -> str:
 
 
 def ask(system: str, text: str, pictures: list[bytes], schema: dict, *, model: str = "sonnet",
-        folder: Path | None = None, write: bool = False, timeout: int = 900) -> tuple[dict, dict]:
-    """Run one call. With `folder`, the call can read the files in this folder. With `write`, it can change them."""
+        folder: Path | None = None, write: bool = False, timeout: int = 900, reach: Reach | None = None) -> tuple[dict, dict]:
+    """Run one call. With `folder`, the call can read the files in this folder. With `write`, it can change them.
+
+    With `reach`, the call can use the web or a connector, and the statistics have its tool calls in "trace".
+    """
     exe = find_claude()
     tools = (WRITE_TOOLS if write else READ_TOOLS) if folder else ""
     with tempfile.TemporaryDirectory() as scratch:
         system_file = Path(scratch, "system.txt")
         system_file.write_text(system, encoding="utf-8")
+        settings_file = Path(scratch, "settings.json")
+        settings_file.write_text(json.dumps(reach.settings if reach else {}), encoding="utf-8")
+        # Without this variable, the call starts before the connector is ready, and the tools are then missing.
+        env = dict(os.environ, MCP_CONNECTION_NONBLOCKING="0") if reach and reach.server else None
         try:
             done = subprocess.run(
-                command(exe, model, str(system_file), schema, tools),
+                command(exe, model, str(system_file), schema, tools, reach, str(settings_file)),
                 input=user_message(text, pictures).encode("utf-8"), capture_output=True,
-                timeout=timeout, cwd=folder or scratch)
+                timeout=timeout, cwd=folder or scratch, env=env)
         except subprocess.TimeoutExpired as error:
             raise ClaudeError(f"The command did not stop in {timeout} s.") from error
+    output = done.stdout.decode("utf-8", errors="replace")
     try:
-        return parse(done.stdout.decode("utf-8", errors="replace"))
+        calls = trace(output, reach.server) if reach else []
+        result, stats = parse(output)
+        return result, dict(stats, trace=calls) if reach else stats
     except LimitError:
         raise
     except ClaudeError as error:
