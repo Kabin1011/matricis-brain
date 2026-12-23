@@ -41,6 +41,10 @@ class Api:
             # The address holds the token. Do not put it in the message or in the traceback.
             code = getattr(error, "code", 0)
             detail = str(code or type(error).__name__)
+        if code == 409:
+            detail = "409. Another copy of the bot is running. Close one of them."
+        elif code == 401:
+            detail = "401. The token is not correct."
         raise TelegramError(f"Telegram request failed: {detail}", permanent=code in (400, 403, 404))
 
     def call(self, method: str, http_timeout: int = 30, **values):
@@ -50,6 +54,23 @@ class Api:
     def download(self, file_id: str) -> bytes:
         info = self.call("getFile", file_id=file_id)
         return self._open(f"file/bot{self._token}/{info['file_path']}", None, 60)
+
+
+def pair(api: Api, code: str, timeout: int = POLL_SECONDS) -> dict:
+    """Wait until a person sends the code to the bot in a private chat. Return this person.
+
+    The code is only on the screen of the laptop. Thus another person who finds the bot cannot become the owner.
+    """
+    offset = 0
+    while True:
+        for update in api.call("getUpdates", http_timeout=timeout + 10, timeout=timeout, offset=offset,
+                               allowed_updates=["message"]):
+            offset = update["update_id"] + 1
+            message = update.get("message", {})
+            if message.get("chat", {}).get("type") == "private" and message.get("text", "").strip() == code:
+                # Confirm this update, so that the bot does not read the code as work.
+                api.call("getUpdates", offset=offset, timeout=0)
+                return message["from"]
 
 
 class Bot:

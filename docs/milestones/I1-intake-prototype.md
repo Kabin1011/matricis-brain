@@ -1,6 +1,6 @@
 # I1: intake prototype
 
-Date: 22 December 2026. State: prototype. The owner has not decided if it becomes a part of Matricis.
+Date: 22 December 2026. State: prototype. On 23 December 2026 the owner selected the Telegram bot for the next 10 real chats.
 
 ## Purpose
 
@@ -47,3 +47,6 @@ Run 2 used the same screenshots, so it shows that the repairs work. It is not a 
 
     python -m unittest discover -s proto/intake/tests
     python proto/intake/intake.py --help
+    python proto/intake/intake.py bot --repo <path> --skip <build output>
+
+The first start of the bot asks for the token and pairs one Telegram account with a code.

@@ -7,17 +7,22 @@
   python proto/intake/intake.py edit <number> "<note>"
   python proto/intake/intake.py bot [--repo <path>] [--ref origin/main] [--skip <path>]
 
-The data goes to %USERPROFILE%\\.matricis\\intake. For the bot, put the token in the file telegram-token
-in this folder, and your Telegram user id in the file telegram-owner.
+The data goes to %USERPROFILE%\\.matricis\\intake.
+The first start of the bot asks for the token from BotFather and shows a code. Send the code to the bot.
+The bot then answers this Telegram account only. To start again, delete the file telegram.json.
 """
 from __future__ import annotations
 
 import argparse
+import getpass
+import json
+import secrets
 import sys
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
+import cards  # noqa: E402
 import model  # noqa: E402
 import pipeline  # noqa: E402
 import telegram  # noqa: E402
@@ -49,11 +54,22 @@ def parser() -> argparse.ArgumentParser:
     return main
 
 
-def secret(folder: Path, name: str) -> str:
-    path = folder / name
-    if not path.is_file():
-        raise SystemExit(f"Put the value in this file: {path}")
-    return path.read_text(encoding="utf-8-sig").strip()
+def connect(folder: Path, read_token=getpass.getpass, make_api=telegram.Api) -> tuple[telegram.Api, int]:
+    """Return the connection and the owner. The first time, ask for the token and pair the phone."""
+    path = folder / "telegram.json"
+    if path.is_file():
+        saved = json.loads(path.read_text(encoding="utf-8"))
+        return make_api(saved["token"]), saved["owner"]
+    token = read_token("Paste the token from BotFather (the screen does not show it), then press Enter: ").strip()
+    api = make_api(token)
+    name = api.call("getMe")["username"]
+    code = f"{secrets.randbelow(10**6):06d}"
+    print(f"Open https://t.me/{name} on your phone, press Start, and send this code: {code}", flush=True)
+    owner = telegram.pair(api, code)["id"]
+    path.write_text(json.dumps({"token": token, "owner": owner}), encoding="utf-8")
+    api.call("sendMessage", chat_id=owner, text=cards.HELP)
+    print("Paired. The bot answers this account only.")
+    return api, owner
 
 
 def show_batch(store: Store, numbers: list[int], warnings: list[str]) -> None:
@@ -80,8 +96,9 @@ def main(argv: list[str] | None = None) -> int:
                 store.add_item("", path.read_bytes())
             show_batch(store, *pipeline.run(store, config))
         elif args.command == "bot":
-            api = telegram.Api(secret(args.data, "telegram-token"))
-            telegram.Bot(api, store, config, int(secret(args.data, "telegram-owner"))).forever()
+            api, owner = connect(args.data)
+            print("The bot is running. Keep this window open. Press Ctrl+C to stop.", flush=True)
+            telegram.Bot(api, store, config, owner).forever()
         elif args.command == "list":
             for row in store.drafts(args.state):
                 print(f"{row['number']:>4}  {row['state']:<9} {row['draft']['type']:<12} {row['draft']['title']}")
@@ -97,7 +114,7 @@ def main(argv: list[str] | None = None) -> int:
             elif args.command == "edit":
                 number = pipeline.revise(store, config, args.number, args.note)
                 print(model.task_markdown(store.draft(number)) if number else "This draft is closed already.")
-    except (ClaudeError, RepoError) as error:
+    except (ClaudeError, RepoError, telegram.TelegramError) as error:
         print(f"ERROR: {error}", file=sys.stderr)
         return 1
     except KeyboardInterrupt:

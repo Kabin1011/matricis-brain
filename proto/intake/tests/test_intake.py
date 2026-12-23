@@ -19,6 +19,7 @@ sys.path.insert(0, str(INTAKE))
 
 import cards  # noqa: E402
 import claude_cli  # noqa: E402
+import intake  # noqa: E402
 import model  # noqa: E402
 import pipeline  # noqa: E402
 import repo  # noqa: E402
@@ -295,6 +296,8 @@ class TelegramServer(BaseHTTPRequestHandler):
         result = True
         if method == "getUpdates":
             result = [item for item in state["updates"] if item["update_id"] >= body["offset"]]
+        elif method == "getMe":
+            result = {"username": "test_bot"}
         elif method == "getFile":
             result = {"file_path": "photos/1.png"}
         else:
@@ -412,6 +415,24 @@ class BotTests(Base):
         self.assertNotIn("SECRET", str(caught.exception))
         self.assertIsNone(caught.exception.__cause__ or caught.exception.__context__)
 
+    def test_first_start_pairs_the_person_who_sends_the_code(self):
+        self.push(sender=7, text="000000")
+        self.push(sender=7, text="123456", chat={"id": -1, "type": "group"})
+        self.push(text=" 123456 ")
+        with mock.patch("secrets.randbelow", return_value=123456), contextlib.redirect_stdout(io.StringIO()) as out:
+            api, owner = intake.connect(self.root, lambda prompt: "SECRET\n", lambda token: self.api)
+        self.assertEqual(owner, OWNER)
+        self.assertIn("https://t.me/test_bot", out.getvalue())
+        self.assertNotIn("SECRET", out.getvalue())
+        again = intake.connect(self.root, self.fail, lambda token: token)
+        self.assertEqual(again, ("SECRET", OWNER))
+
+    def test_wrong_token_is_not_kept(self):
+        self.state["fail"] = {"getMe": 401}
+        with self.assertRaisesRegex(telegram.TelegramError, "token is not correct"):
+            intake.connect(self.root, lambda prompt: "bad", lambda token: self.api)
+        self.assertFalse((self.root / "telegram.json").exists())
+
     def test_question_button(self):
         self.read_two_drafts()
         self.press("ask:1")
@@ -421,7 +442,6 @@ class BotTests(Base):
 
 class CommandLineTests(Base):
     def test_list_and_reject(self):
-        import intake
         self.store.add_item("x", None)
         pipeline.run(self.store, pipeline.Config(), FakeClaude(extraction()))
         out = io.TextIOWrapper(io.BytesIO(), encoding="utf-8")
