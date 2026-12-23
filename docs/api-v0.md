@@ -26,7 +26,11 @@ The daemon `matricisd` is one process for each user (D-005). It listens on `127.
 | `POST /v0/index` | `{"repo_root":string}` | index results with `indexed` and `skipped` path rows; a single repo also has `repo_id` and `units` |
 | `GET /v0/status` | none | live sessions, claims, open overlaps |
 | `GET /ui` | none | main page: tasks of the intake bot, state of the bot, session events and file conflicts; the page has no action; token from the URL fragment, or put in the page for a direct user page load (D-013); the page keeps it in localStorage |
-| `GET /ui/diagnostics` | none | page with the session graph, latency and counts; same token rules as `/ui` |
+| `GET /ui/changes` | none | page with the components of each commit (D-021); same token rules as `/ui` |
+| `GET /ui/diagnostics` | none | 308 redirect to `/ui/changes` |
+| `GET /v0/ui/repos` | none | `repos`: `id` and `name` of the repositories that Matricis knows and that exist on the disk, last used first |
+| `GET /v0/ui/commits?repo=ID&skip=N` | none | `commits` (150 at most, all local and remote branches, newest first) and `more`. A commit has `sha`, `parents`, `refs`, `author`, `at` (Unix seconds), `subject`, `body`, `agents`, `session_url`, `file_count` and `sessions` |
+| `GET /v0/ui/commits/{sha}?repo=ID&scope=PATH` | none | `commit`, `scope`, `components` and `links` at this commit, compared with its first parent. `scope` is an open folder; without it, the reply has the first level. 404 if Matricis does not have the repository or the commit |
 | `GET /v0/ui/state` | none | `recording` (`missing`, `last_event`, `last_session`), `hook_errors_24h` (events that did not reach the daemon), `sessions`, `overlaps`; `missing` is true when a Claude Code session file is more than 15 minutes newer than the last hook event |
 | `GET /v0/ui/tasks` | none | `available`, `bot` (`state`: `running`, `stopped` or `not_set_up`; `error`; `work`) and the newest 200 tasks: `number`, `id`, `title`, `type`, `column` (`waiting`, `working`, `ready`, `closed`), `note`, `changed` (Unix seconds), `cost_usd`, `step` (only for the task that the bot works on) |
 | `GET /v0/ui/tasks/{number}` | none | one task: the fields above, `repeats` (later requests that the bot joined to it: `id`, `adds`), `draft`, `plan` (the newest plan and the last build result, or null) and `versions`; 404 if the task does not exist |
@@ -59,6 +63,26 @@ shell command.
 It also contains `behaviour` when the unit has behaviour text for its current source hash.
 The router ranks FTS5 columns with weights `rel_path=3`, `summary=1`, and `behaviour=1`.
 The behaviour text is optional and is omitted when it is not available.
+
+## Components of a commit (`/ui/changes`)
+
+All data comes from git objects and the event log. The daemon does not change the repository, does not
+read the working tree and does not use a model.
+
+- First level: a component is a routing unit (a package folder, or a folder with source files). If there
+  are more than 28 units, deep units join their parent folder.
+- An open folder: a component is a file or a subfolder. Small subfolders open while the diagram has 30
+  components or fewer. Above 60 components, the least changed ones become one box ("Other files").
+- `status`: `created`, `changed`, `deleted` or `unchanged`. A folder or file that moved is one `changed`
+  component with `moved_from`.
+- `changes`: the changed files with line counts, and the functions, types and classes that are new or gone.
+  The name scan reads Rust, Python, Go, C#, JavaScript and TypeScript, line by line. It can miss a name.
+- `links`: imports between components, for Rust, Python, JavaScript and TypeScript. Calls over HTTP and
+  started programs give no link.
+- `agents`: only from the commit message (`Co-Authored-By`, `Claude-Session`) or the git author. If the
+  message names no known agent, the list is empty and the page shows "Agent not recorded".
+- `sessions`: sessions in the event log that edited the same files in the 3 days before the commit. This is
+  evidence, not proof, because the event log has no commit id.
 
 ## Hook client (`matricis-hook <claude_code|codex>`)
 

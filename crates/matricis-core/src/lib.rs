@@ -4,9 +4,13 @@
 //! - `coord`: coordination engine. It must give the same results as spec/reference/coord_model.py
 //!   for all scenarios in spec/scenarios.
 //! - `store`: SQLite store (WAL, FTS5), migrations, integrity check, backup.
+//! - `facts`: what one source file is, defines and imports.
+//! - `history`: components of a repository at one commit, and what the commit changed.
 //! - `router`: routing units, deterministic summaries, FTS5 route() (port of proto/router).
 
 pub mod coord;
+pub mod facts;
+pub mod history;
 pub mod router;
 pub mod store;
 

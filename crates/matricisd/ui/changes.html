@@ -1,0 +1,597 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="matricis-token" content="">
+<title>Matricis changes</title>
+<style>
+/*THEME*/
+* { box-sizing: border-box; }
+[hidden] { display: none !important; }
+body { margin: 0; height: 100vh; display: grid; grid-template-rows: auto auto minmax(0, 1fr); background: var(--bg); color: var(--text); font: 14px/1.5 system-ui, sans-serif; }
+a { color: var(--accent); }
+h1 { font-size: 18px; margin: 0; }
+h2 { font-size: 15px; line-height: 1.35; margin: 0; overflow-wrap: anywhere; }
+h3 { font-size: 13px; margin: 18px 0 6px; }
+p { margin: 6px 0 0; overflow-wrap: anywhere; }
+code, .mono { font-family: ui-monospace, "Cascadia Mono", Consolas, monospace; font-size: 12px; overflow-wrap: anywhere; }
+.muted { color: var(--muted); font-size: 12px; }
+button, select, input { font: inherit; color: var(--text); background: var(--raised); border: 1px solid var(--control); border-radius: 6px; padding: 5px 10px; }
+button { cursor: pointer; }
+button:hover, select:hover { border-color: var(--muted); }
+:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
+header { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 16px; padding: 10px 16px; border-bottom: 1px solid var(--line); }
+header label { display: flex; align-items: center; gap: 8px; margin-left: auto; }
+#message { padding: 8px 16px; border-bottom: 1px solid var(--bad); color: var(--bad); }
+main { grid-row: 3; min-height: 0; display: grid; grid-template-columns: 320px minmax(0, 1fr) 320px; }
+
+/* Commits */
+.history { min-height: 0; display: flex; flex-direction: column; border-right: 1px solid var(--line); }
+.find { padding: 10px; border-bottom: 1px solid var(--line); }
+.find input { width: 100%; }
+#commits { flex: 1; min-height: 0; overflow: auto; position: relative; }
+.commit { display: flex; width: 100%; height: 62px; padding: 0 10px 0 0; border: 0; border-radius: 0; background: none; text-align: left; }
+.commit:hover { background: var(--panel); }
+.commit[aria-current="true"] { background: var(--raised); box-shadow: inset 2px 0 var(--accent); }
+.commit:focus-visible { outline-offset: -2px; }
+.commit svg { flex: none; }
+.commit span { display: block; min-width: 0; flex: 1; align-self: center; }
+.commit b, .commit i { display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-style: normal; }
+.commit b { font-weight: 500; font-size: 13px; }
+.commit i { color: var(--muted); font-size: 12px; }
+.commit .ref { color: var(--accent); }
+#more { width: calc(100% - 20px); margin: 10px; }
+
+/* Diagram */
+.stage { min-width: 0; min-height: 0; display: flex; flex-direction: column; }
+.bar { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 14px; padding: 10px 14px; border-bottom: 1px solid var(--line); }
+#crumbs { display: flex; flex-wrap: wrap; align-items: center; gap: 2px 6px; }
+#crumbs button { padding: 0; border: 0; background: none; color: var(--accent); }
+.tools { margin-left: auto; display: flex; gap: 6px; }
+.tools button { min-width: 32px; }
+#canvas { flex: 1; min-height: 0; width: 100%; display: block; cursor: grab; touch-action: none; }
+#canvas.panning { cursor: grabbing; }
+#canvas text { pointer-events: none; }
+.key { display: flex; flex-wrap: wrap; gap: 4px 18px; padding: 8px 14px; border-top: 1px solid var(--line); color: var(--muted); font-size: 12px; }
+.key span { display: inline-flex; align-items: center; gap: 6px; }
+.badge { flex: none; display: inline-grid; place-items: center; width: 15px; height: 15px; border-radius: 3px; color: var(--bg); font: 700 12px/1 system-ui, sans-serif; }
+.badge.created { background: var(--created); }
+.badge.changed { background: var(--changed); }
+.badge.deleted { background: var(--deleted); color: var(--text); }
+.badge.unchanged { border: 1px solid var(--control); }
+
+.box { cursor: pointer; }
+.box:focus { outline: none; }
+.box rect { fill: var(--panel); stroke: var(--control); stroke-width: 1; }
+.box .name { fill: var(--text); font: 500 13px ui-monospace, "Cascadia Mono", Consolas, monospace; }
+.box .line { fill: var(--muted); font: 12px system-ui, sans-serif; }
+.box.created .frame { fill: color-mix(in srgb, var(--created) 20%, var(--bg)); stroke: var(--created); stroke-width: 2; }
+.box.changed .frame { fill: color-mix(in srgb, var(--changed) 20%, var(--bg)); stroke: var(--changed); stroke-width: 2; }
+.box.deleted .frame { fill: color-mix(in srgb, var(--deleted) 16%, var(--bg)); stroke: var(--deleted); stroke-width: 2; stroke-dasharray: 6 4; }
+.box.created .line, .box.changed .line, .box.deleted .line { fill: var(--text); }
+.box:hover .frame { stroke: var(--text); }
+.box .ring { fill: none; stroke: none; }
+.box:focus-visible .ring, .box[aria-pressed="true"] .ring { stroke: var(--accent); stroke-width: 2; }
+.box .mark { stroke: none; }
+.box.created .mark { fill: var(--created); }
+.box.changed .mark { fill: var(--changed); }
+.box.deleted .mark { fill: var(--deleted); }
+.box .sign { fill: var(--bg); font: 700 13px system-ui, sans-serif; text-anchor: middle; }
+.box.deleted .sign { fill: var(--text); }
+.link { fill: none; stroke: var(--control); stroke-width: 1.2; }
+.link.created { stroke: var(--created); stroke-width: 2; }
+.link.deleted { stroke: var(--deleted); stroke-width: 2; stroke-dasharray: 6 4; }
+.link.chained { display: none; }
+.focus .link { opacity: 0.25; }
+.focus .link.chained.near { display: inline; }
+.focus .link.near { opacity: 1; }
+.focus .link.unchanged.near { stroke: var(--accent); stroke-width: 1.8; }
+.shelf { fill: var(--muted); font: 12px system-ui, sans-serif; }
+
+/* Details */
+#details { min-height: 0; overflow: auto; padding: 14px 16px 32px; border-left: 1px solid var(--line); background: var(--panel); }
+#details .text { white-space: pre-wrap; }
+.rows { margin: 0; padding: 0; list-style: none; }
+.rows li + li { margin-top: 2px; }
+.row { display: flex; gap: 8px; align-items: baseline; width: 100%; padding: 5px 0; border: 0; background: none; text-align: left; }
+.row .badge { align-self: center; }
+.row code { flex: 1; min-width: 0; }
+button.row:hover code { color: var(--accent); }
+.count { white-space: nowrap; font-variant-numeric: tabular-nums; color: var(--muted); font-size: 12px; }
+.names { margin: 0 0 8px 23px; color: var(--muted); font-size: 12px; }
+.actions { display: flex; gap: 8px; margin-top: 12px; }
+.status { display: flex; align-items: center; gap: 8px; margin-top: 6px; }
+
+@media (max-width: 1060px) {
+  body { height: auto; }
+  main { grid-template-columns: 260px minmax(0, 1fr); }
+  .history, .stage { height: 72vh; }
+  #details { grid-column: 1 / -1; border-left: 0; border-top: 1px solid var(--line); }
+}
+@media (max-width: 700px) {
+  main { grid-template-columns: minmax(0, 1fr); }
+  .history { height: 236px; border-right: 0; border-bottom: 1px solid var(--line); }
+  .stage { height: 70vh; }
+  header label { margin-left: 0; }
+}
+</style>
+</head>
+<body>
+<header><h1>Matricis</h1><a href="/ui">Tasks</a><span aria-current="page">Changes</span><label>Repository <select id="repo"></select></label></header>
+<div id="message" role="alert" hidden></div>
+<main>
+<section class="history" aria-label="Commits">
+<div class="find"><input id="find" type="search" placeholder="Find words or a commit id" aria-label="Find a commit by its words or its id"></div>
+<div id="commits"></div>
+</section>
+<section class="stage" aria-label="Component diagram">
+<div class="bar"><nav id="crumbs" aria-label="Open folder"></nav><span id="summary" class="muted" role="status"></span><span class="tools"><button id="smaller" type="button" aria-label="Zoom out">&minus;</button><button id="larger" type="button" aria-label="Zoom in">+</button><button id="fit" type="button">Fit</button></span></div>
+<svg id="canvas" role="group" aria-label="Components at the selected commit"></svg>
+<div class="key"><span><i class="badge changed">~</i>changed</span><span><i class="badge created">+</i>created</span><span><i class="badge deleted">&minus;</i>deleted</span><span><i class="badge unchanged"></i>not changed</span><span>Arrow: imports. Select a component to see all its arrows.</span><span>Double-click a folder to open it.</span></div>
+</section>
+<aside id="details" aria-label="Details"></aside>
+</main>
+<script>
+(() => { "use strict";
+/*AUTH*/
+const REFRESH_MS = 15000;
+const BOX = { width: 212, height: 70, gap: 24, row: 58 };
+const ROW = 62, LANE = 13;
+const SIGNS = { created: "+", changed: "~", deleted: "\u2212" };
+const TOOLS = { claude_code: "Claude Code", codex: "Codex" };
+const byId = id => document.getElementById(id);
+const canvas = byId("canvas"), details = byId("details"), list = byId("commits"), message = byId("message");
+const address = new URLSearchParams(location.search);
+const state = { repo: address.get("repo") || "", sha: address.get("commit") || "", scope: address.get("scope") || "", commits: [], more: false, view: null, selected: null, zoom: null, trail: [] };
+/** Views by address. The commits of git do not change, so a view stays correct. */
+const views = new Map();
+let request = 0;
+
+// ---- Page elements. Text always goes to the page as a text node. ----
+function make(space, name, attributes, children) {
+  const item = space ? document.createElementNS(space, name) : document.createElement(name);
+  for (const [key, value] of Object.entries(attributes || {})) {
+    if (key.startsWith("on")) item.addEventListener(key.slice(2), value);
+    else if (value !== null && value !== undefined) item.setAttribute(key, value);
+  }
+  item.append(...children.flat(3).filter(child => child !== null && child !== undefined && child !== ""));
+  return item;
+}
+const el = (name, attributes, ...children) => make(null, name, attributes, children);
+const svg = (name, attributes, ...children) => make("http://www.w3.org/2000/svg", name, attributes, children);
+const plural = (count, one, more = one + "s") => count + " " + (count === 1 ? one : more);
+const when = seconds => new Date(seconds * 1000).toLocaleString([], { dateStyle: "medium", timeStyle: "short" });
+const badge = status => el("span", { class: "badge " + status, "aria-hidden": "true" }, SIGNS[status] || "");
+const pen = document.createElement("canvas").getContext("2d");
+/** Cut a text so that it is not wider than the box. */
+function cut(text, width, font, fromStart = false) {
+  pen.font = font;
+  if (pen.measureText(text).width <= width) return text;
+  let low = 0, high = text.length;
+  while (low < high) {
+    const middle = Math.ceil((low + high) / 2);
+    const part = fromStart ? "\u2026" + text.slice(-middle) : text.slice(0, middle) + "\u2026";
+    if (pen.measureText(part).width <= width) low = middle; else high = middle - 1;
+  }
+  return fromStart ? "\u2026" + text.slice(-low) : text.slice(0, low).trimEnd() + "\u2026";
+}
+function showError(error) { message.textContent = error ? error.message : ""; message.hidden = !error; }
+
+// ---- Agents. A commit without a record stays "not recorded". ----
+function agentText(commit) {
+  if (commit.agents.length) return commit.agents.join(", ");
+  if (!commit.sessions.length) return "Agent not recorded";
+  return "Event log: " + commit.sessions.map(item => (TOOLS[item.tool] || item.tool) + " (" + item.files + " of " + plural(commit.file_count, "file") + ")").join(", ");
+}
+function sessionLines(sessions, of) {
+  return sessions.map(item => el("p", { class: "muted" }, "The Matricis event log shows that ", (TOOLS[item.tool] || item.tool), " session ", el("code", null, item.id), " edited " + plural(item.files, "file") + " of this " + of + " in the 3 days before it."));
+}
+
+// ---- Commit list with the branch lines ----
+/** Give each commit a lane, and each row the lines that go through it. */
+function lanes(commits) {
+  let open = [];
+  return commits.map(commit => {
+    const before = [...open];
+    let lane = open.indexOf(commit.sha);
+    if (lane < 0) { lane = open.indexOf(null); if (lane < 0) lane = open.length; }
+    open = open.map(sha => sha === commit.sha ? null : sha);
+    const targets = commit.parents.map((parent, index) => {
+      let target = open.indexOf(parent);
+      if (target < 0) { target = index === 0 ? lane : open.indexOf(null); if (target < 0) target = open.length; open[target] = parent; }
+      return target;
+    });
+    for (let index = 0; index < open.length; index++) if (open[index] === undefined) open[index] = null;
+    while (open.length && open[open.length - 1] === null) open.pop();
+    return { lane, before, after: [...open], targets, sha: commit.sha };
+  });
+}
+function laneMark(row, width) {
+  const x = lane => 14 + lane * LANE, middle = ROW / 2, paths = [];
+  row.before.forEach((sha, lane) => {
+    if (sha === null) return;
+    if (sha === row.sha) paths.push(`M${x(lane)} 0C${x(lane)} ${middle / 2} ${x(row.lane)} ${middle / 2} ${x(row.lane)} ${middle}`);
+    else paths.push(`M${x(lane)} 0V${ROW}`);
+  });
+  row.targets.forEach(lane => paths.push(`M${x(row.lane)} ${middle}C${x(row.lane)} ${middle * 1.5} ${x(lane)} ${middle * 1.5} ${x(lane)} ${ROW}`));
+  return svg("svg", { width, height: ROW, "aria-hidden": "true" },
+    svg("path", { d: paths.join("") || "M0 0", fill: "none", stroke: "var(--control)", "stroke-width": 1.5 }),
+    svg("circle", { cx: x(row.lane), cy: middle, r: 4.5, fill: row.sha === state.sha ? "var(--accent)" : "var(--bg)", stroke: row.sha === state.sha ? "var(--accent)" : "var(--muted)", "stroke-width": 1.5 }));
+}
+function visibleCommits() {
+  const words = byId("find").value.trim().toLowerCase();
+  if (!words) return state.commits;
+  return state.commits.filter(commit => commit.sha.startsWith(words) || [commit.subject, commit.author, agentText(commit), ...commit.refs].join(" ").toLowerCase().includes(words));
+}
+function drawCommits() {
+  const commits = visibleCommits(), filtered = commits.length !== state.commits.length;
+  const rows = lanes(commits), focused = list.contains(document.activeElement);
+  const width = filtered ? 14 : 28 + LANE * Math.min(6, Math.max(0, ...rows.map(row => Math.max(row.lane, row.after.length - 1, row.before.length - 1))));
+  list.replaceChildren(...commits.map((commit, index) => el("button", { class: "commit", type: "button", "data-sha": commit.sha, "aria-current": commit.sha === state.sha, title: commit.subject, onclick: () => choose(commit.sha) },
+    filtered ? svg("svg", { width, height: ROW }) : laneMark(rows[index], width),
+    el("span", null, el("b", null, commit.subject || "(no message)"), el("i", null, agentText(commit) + ", " + when(commit.at)),
+      el("i", null, el("code", null, commit.sha.slice(0, 7)), " " + plural(commit.file_count, "file") + " ", commit.refs.length ? el("span", { class: "ref", style: "display:inline" }, commit.refs.join(", ")) : "")))));
+  if (!commits.length) list.append(el("p", { class: "muted", style: "padding:0 14px" }, state.commits.length ? "No commit in this list has these words. Enter a full commit id to open it." : "No commits."));
+  if (state.more && !filtered) list.append(el("button", { id: "more", type: "button", onclick: loadMore }, "Show older commits"));
+  const current = list.querySelector('[aria-current="true"]');
+  if (current && focused) current.focus();
+}
+
+// ---- Layout of the diagram ----
+const isTest = item => /(^|\/)(tests?|__tests__)(\/|$)/.test(item.id) || (!item.folder && /(^test_|[._-](test|spec)\.)/.test(item.id.split("/").pop()));
+const ids = items => new Set(items.map(item => item.id));
+/** The newest commit gives the places. Thus a component keeps its place when the commit changes. */
+function withNewest(view, newest) {
+  const own = ids(view.components);
+  const overlaps = id => [...own].some(other => other !== "." && id !== "." && (other.startsWith(id + "/") || id.startsWith(other + "/")));
+  const sameLevel = !newest ? [] : newest.components.filter(item => !own.has(item.id));
+  // On the first level, a unit can be in the folder of another unit. On a lower level it cannot.
+  const extra = view.scope && sameLevel.some(item => overlaps(item.id)) ? [] : sameLevel;
+  const components = [...view.components, ...extra].sort((a, b) => a.id < b.id ? -1 : 1), known = ids(components);
+  const links = new Map();
+  for (const link of [...(newest ? newest.links : []), ...view.links]) if (known.has(link.from) && known.has(link.to)) links.set(link.from + "\n" + link.to, link);
+  return { components, links: [...links.values()] };
+}
+function layout(view, newest) {
+  const all = withNewest(view, newest), tests = new Set(all.components.filter(isTest).map(item => item.id));
+  const links = all.links.filter(link => !tests.has(link.from) && !tests.has(link.to));
+  const linked = new Set(links.flatMap(link => [link.from, link.to]));
+  const nodes = all.components.filter(item => linked.has(item.id)).map(item => item.id);
+  const out = new Map(nodes.map(id => [id, []]));
+  links.forEach(link => out.get(link.from).push(link.to));
+  // Ranks: an importer stands above the components that it imports. A link that closes a circle goes up.
+  const done = new Map(), order = [], back = new Set();
+  const visit = id => { done.set(id, 1); for (const next of out.get(id)) { if (done.get(next) === 1) back.add(id + "\n" + next); else if (!done.has(next)) visit(next); } done.set(id, 2); order.unshift(id); };
+  nodes.forEach(id => { if (!done.has(id)) visit(id); });
+  // Hide an arrow when a chain of other arrows goes to the same component, or when it closes a circle.
+  // It shows when the reader selects one of its two components.
+  const pairs = new Set(links.map(link => link.from + "\n" + link.to)), reach = new Map();
+  [...order].reverse().forEach(id => { const next = out.get(id).filter(to => !back.has(id + "\n" + to)); reach.set(id, new Set(next.flatMap(to => [to, ...reach.get(to)]))); });
+  const chained = ({ from, to }) => out.get(from).some(next => next !== to && !back.has(from + "\n" + next) && reach.get(next).has(to));
+  const mutual = link => pairs.has(link.to + "\n" + link.from);
+  const forward = links.filter(link => !back.has(link.from + "\n" + link.to)), down = forward.filter(link => !chained(link));
+  const rank = new Map(nodes.map(id => [id, 0]));
+  for (let pass = 0; pass < nodes.length; pass++) { let moved = false; forward.forEach(({ from, to }) => { if (rank.get(to) <= rank.get(from)) { rank.set(to, rank.get(from) + 1); moved = true; } }); if (!moved) break; }
+  // A component with one importer level stands directly above its first import.
+  [...order].reverse().forEach(id => { const next = forward.filter(link => link.from === id).map(link => rank.get(link.to)); if (next.length && !forward.some(link => link.to === id)) rank.set(id, Math.min(...next) - 1); });
+  const aspect = Math.max(0.6, canvas.clientWidth / Math.max(1, canvas.clientHeight));
+  const perRow = Math.max(2, Math.min(8, Math.round(Math.sqrt(all.components.length * aspect * (BOX.height + BOX.row) / (BOX.width + BOX.gap)))));
+  const rows = [];
+  for (let level = 0; level <= Math.max(-1, ...rank.values()); level++) {
+    const here = order.filter(id => rank.get(id) === level);
+    for (let start = 0; start < here.length; start += perRow) rows.push(here.slice(start, start + perRow).map(id => ({ id, width: BOX.width })));
+  }
+  const place = new Map();
+  rows.forEach((row, index) => row.forEach(node => { node.row = index; node.up = []; node.down = []; place.set(node.id, node); }));
+  // A link that passes a row gets a free channel in this row, so no line goes behind a box.
+  const routes = down.map(link => {
+    const chain = [place.get(link.from)], last = place.get(link.to);
+    for (let row = chain[0].row + 1; row < last.row; row++) { const node = { width: 10, row, up: [], down: [] }; rows[row].push(node); chain.push(node); }
+    chain.push(last);
+    for (let index = 1; index < chain.length; index++) { chain[index - 1].down.push(chain[index]); chain[index].up.push(chain[index - 1]); }
+    return { link, chain };
+  });
+  const settle = row => row.forEach((node, index) => { node.at = index; });
+  rows.forEach(settle);
+  const crossings = () => { let count = 0; rows.slice(1).forEach(row => { const ends = row.flatMap(node => node.up.map(up => [up.at, node.at])); for (let i = 0; i < ends.length; i++) for (let j = 0; j < i; j++) if ((ends[i][0] - ends[j][0]) * (ends[i][1] - ends[j][1]) < 0) count++; }); return count; };
+  let best = { count: crossings(), rows: rows.map(row => [...row]) };
+  for (let pass = 0; pass < 16 && best.count; pass++) {
+    const downwards = pass % 2 === 0;
+    (downwards ? rows : [...rows].reverse()).forEach(row => {
+      const size = other => rows[other.row].length;
+      row.forEach(node => { const near = downwards ? node.up : node.down; node.key = near.length ? near.reduce((sum, other) => sum + (other.at + 0.5) / size(other), 0) / near.length : (node.at + 0.5) / row.length; });
+      row.sort((a, b) => a.key - b.key || a.at - b.at); settle(row);
+    });
+    const count = crossings();
+    if (count < best.count) best = { count, rows: rows.map(row => [...row]) };
+  }
+  best.rows.forEach((row, index) => { rows[index] = row; settle(row); });
+  // Distances: move each box to the middle of its neighbours, and keep the order and the gaps.
+  const space = (a, b) => (a.width + b.width) / 2 + (a.id && b.id ? BOX.gap : 14);
+  rows.forEach(row => { let x = 0; row.forEach((node, index) => { x += index ? space(row[index - 1], node) : 0; node.x = x; }); row.forEach(node => { node.x -= x / 2; }); });
+  const half = Math.max(0, ...rows.map(row => row.length ? row[row.length - 1].x : 0));
+  for (let pass = 0; pass < 24; pass++) rows.forEach(row => {
+    // No box goes past the ends of the widest row. Without this limit, a large graph drifts apart.
+    const wish = row.map(node => { const near = [...node.up, ...node.down], middle = near.length ? near.reduce((sum, other) => sum + other.x, 0) / near.length : node.x; return Math.max(-half, Math.min(half, middle)); });
+    const left = [], right = [];
+    row.forEach((node, index) => { left[index] = index ? Math.max(wish[index], left[index - 1] + space(row[index - 1], node)) : wish[index]; });
+    for (let index = row.length - 1; index >= 0; index--) right[index] = index < row.length - 1 ? Math.min(wish[index], right[index + 1] - space(row[index], row[index + 1])) : wish[index];
+    row.forEach((node, index) => { node.x = (left[index] + right[index]) / 2; });
+  });
+  const boxes = new Map(), shelves = [], top = row => row * (BOX.height + BOX.row);
+  place.forEach((node, id) => boxes.set(id, { x: Math.round(node.x - BOX.width / 2), y: top(node.row) }));
+  const minX = boxes.size ? Math.min(...[...boxes.values()].map(box => box.x)) : 0;
+  let y = rows.length ? top(rows.length) - BOX.row + 40 : 0;
+  // Components without arrows stand below the graph.
+  [["No imports between these components", all.components.filter(item => !linked.has(item.id) && !tests.has(item.id))], ["Tests", all.components.filter(item => tests.has(item.id))]].forEach(([title, items]) => {
+    if (!items.length) return;
+    shelves.push({ title, x: minX, y: y + 12, ids: items.map(item => item.id) }); y += 24;
+    items.forEach((item, index) => boxes.set(item.id, { x: minX + (index % perRow) * (BOX.width + BOX.gap), y: y + Math.floor(index / perRow) * (BOX.height + 16) }));
+    y += Math.ceil(items.length / perRow) * (BOX.height + 16) + 20;
+  });
+  // Lines: the ends on one side of a box have different points.
+  const port = (node, others, other) => { const sorted = [...others].sort((a, b) => a.x - b.x); return node.x + (node.id ? ((sorted.indexOf(other) + 1) / (sorted.length + 1) - 0.5) * (BOX.width - 40) : 0); };
+  const lines = routes.map(({ link, chain }) => {
+    let path = "";
+    for (let index = 1; index < chain.length; index++) {
+      const a = chain[index - 1], b = chain[index], x1 = port(a, a.down, b), x2 = port(b, b.up, a);
+      const y1 = top(a.row) + BOX.height, y2 = top(b.row) - (index === chain.length - 1 ? 3 : 0), middle = (y1 + y2) / 2;
+      const start = y1 + (index === 1 && mutual(link) ? 3 : 0);
+      path += (index === 1 ? `M${x1} ${start}` : `L${x1} ${y1}`) + `C${x1} ${middle} ${x2} ${middle} ${x2} ${y2}`;
+    }
+    return { from: link.from, to: link.to, path, start: mutual(link) };
+  });
+  const shown = new Set(lines.map(line => line.from + "\n" + line.to));
+  lines.unshift(...links.filter(link => !shown.has(link.from + "\n" + link.to)).map(link => {
+    const a = boxes.get(link.from), b = boxes.get(link.to), below = b.y > a.y;
+    const x1 = a.x + BOX.width / 2, x2 = b.x + BOX.width / 2, y1 = below ? a.y + BOX.height : a.y, y2 = below ? b.y - 3 : b.y + BOX.height + 3, middle = (y1 + y2) / 2;
+    return { from: link.from, to: link.to, path: `M${x1} ${y1}C${x1} ${middle} ${x2} ${middle} ${x2} ${y2}`, chained: true };
+  }));
+  const xs = [...boxes.values()].flatMap(box => [box.x, box.x + BOX.width]);
+  return { boxes, lines, shelves, bounds: { x: Math.min(0, ...xs), y: 0, width: Math.max(1, Math.max(...xs) - Math.min(0, ...xs)), height: Math.max(1, y - 20) } };
+}
+
+// ---- Diagram ----
+const inScope = id => id === "." ? "Main folder files" : id.endsWith("/*") ? "Other files" : state.view.scope && state.view.scope !== "." ? id.slice(state.view.scope.length + 1) : id;
+function lineText(item) {
+  const sum = key => item.changes.reduce((total, change) => total + (change[key] || 0), 0);
+  return item.changes.length ? "+" + sum("added") + " \u2212" + sum("removed") : "";
+}
+/** The two short lines under the name. They come from git and from the files, not from a model. */
+function boxText(item) {
+  const fileName = change => change.path.split("/").pop();
+  if (item.status === "unchanged") return [item.about, item.folder ? plural(item.files, "file") : ""].filter(Boolean).concat("", "");
+  const names = item.changes.flatMap(change => change.new_names), gone = item.changes.flatMap(change => change.gone_names);
+  const kind = { created: "new file", changed: "changed file", deleted: "deleted file" }[item.status];
+  const first = item.folder ? plural(item.changes.length, kind) + ", " + lineText(item) : lineText(item);
+  if (!item.changes.length) return ["Files moved to another folder", ""];
+  if (item.moved_from) return [first, "Moved from " + item.moved_from];
+  if (item.folder) return [first, item.changes.map(fileName).join(", ")];
+  if (item.status !== "deleted" && names.length && item.status !== "created") return [first, "New: " + names.join(", ")];
+  if (item.status === "changed" && gone.length) return [first, "Removed: " + gone.join(", ")];
+  return [first, item.about];
+}
+let drawn = null;
+function drawDiagram() {
+  const view = state.view, plan = layout(view, views.get(viewKey(state.commits[0]?.sha, view.scope)));
+  const links = new Map(view.links.map(link => [link.from + "\n" + link.to, link]));
+  const present = ids(view.components);
+  const arrow = (id, color) => svg("marker", { id, viewBox: "0 0 8 8", refX: 6, refY: 4, markerWidth: 8, markerHeight: 8, markerUnits: "userSpaceOnUse", orient: "auto-start-reverse" }, svg("path", { d: "M0 0L8 4L0 8z", fill: color }));
+  const world = svg("g", { id: "world" });
+  plan.lines.forEach(line => {
+    const link = links.get(line.from + "\n" + line.to);
+    if (!link) return;
+    const head = `url(#arrow-${link.status})`;
+    world.append(svg("path", { class: "link " + link.status + (line.chained && link.status === "unchanged" ? " chained" : ""), d: line.path, "data-from": line.from, "data-to": line.to, "marker-start": line.start ? head : null, "marker-end": head }));
+  });
+  plan.shelves.filter(shelf => shelf.ids.some(id => present.has(id))).forEach(shelf => world.append(svg("text", { class: "shelf", x: shelf.x, y: shelf.y }, shelf.title)));
+  [...view.components].sort((a, b) => { const p = plan.boxes.get(a.id), q = plan.boxes.get(b.id); return p.y - q.y || p.x - q.x; }).forEach(item => {
+    const { x, y } = plan.boxes.get(item.id), [first, second] = boxText(item), inner = BOX.width - 24, marked = item.status !== "unchanged";
+    world.append(svg("g", { class: "box " + item.status, transform: `translate(${x} ${y})`, tabindex: 0, role: "button", "aria-pressed": false, "data-id": item.id, "aria-label": inScope(item.id) + ", " + (marked ? item.status : "not changed") + (item.folder ? ", folder" : ""),
+      onclick: () => select(item.id), ondblclick: () => { if (item.folder) open(item.id); },
+      onkeydown: event => { if (event.key === "Enter" || event.key === " ") { event.preventDefault(); if (state.selected === item.id && item.folder) open(item.id); else select(item.id); } } },
+      svg("title", null, item.id + (item.about ? "\n" + item.about : "")),
+      item.folder ? svg("rect", { x: 5, y: -5, width: BOX.width - 10, height: 20, rx: 5 }) : "",
+      svg("rect", { class: "frame", width: BOX.width, height: BOX.height, rx: 6 }), svg("rect", { class: "ring", x: -4, y: -4, width: BOX.width + 8, height: BOX.height + 8, rx: 9 }),
+      svg("text", { class: "name", x: 12, y: 22 }, cut(inScope(item.id), inner - (marked ? 20 : 0), '500 13px ui-monospace, "Cascadia Mono", Consolas, monospace', true)),
+      svg("text", { class: "line", x: 12, y: 41 }, cut(first, inner, "12px system-ui, sans-serif")), svg("text", { class: "line", x: 12, y: 58 }, cut(second, inner, "12px system-ui, sans-serif")),
+      marked ? [svg("rect", { class: "mark", x: BOX.width - 26, y: 9, width: 16, height: 16, rx: 3 }), svg("text", { class: "sign", x: BOX.width - 18, y: 21.5 }, SIGNS[item.status])] : ""));
+  });
+  canvas.replaceChildren(svg("defs", null, arrow("arrow-unchanged", "var(--control)"), arrow("arrow-created", "var(--created)"), arrow("arrow-deleted", "var(--deleted)")), world);
+  const size = JSON.stringify([state.repo, view.scope, plan.bounds]);
+  if (!state.zoom || drawn !== size) { state.bounds = plan.bounds; fit(); }
+  drawn = size; move(); mark();
+}
+function move() { byId("world")?.setAttribute("transform", `translate(${state.zoom.x} ${state.zoom.y}) scale(${state.zoom.scale})`); }
+/** Put the diagram in the middle. If the text gets too small, show the changed components, except when the reader asks for all. */
+function fit(all = false) {
+  if (!state.bounds) return;
+  const { x, y, width, height } = state.bounds, margin = 28, w = canvas.clientWidth, h = canvas.clientHeight;
+  const scale = Math.max(all ? 0.15 : 0.5, Math.min(1.15, (w - 2 * margin) / width, (h - 2 * margin) / height));
+  if (!all && (width * scale > w || height * scale > h)) {
+    const marked = [...canvas.querySelectorAll(".box:not(.unchanged)")].map(box => box.transform.baseVal[0].matrix);
+    if (marked.length) {
+      const zoomed = 0.8, average = key => marked.reduce((sum, place) => sum + place[key], 0) / marked.length;
+      state.zoom = { scale: zoomed, x: w / 2 - (average("e") + BOX.width / 2) * zoomed, y: h / 2 - (average("f") + BOX.height / 2) * zoomed };
+      return move();
+    }
+  }
+  state.zoom = { scale, x: width * scale > w - 2 * margin ? margin - x * scale : (w - width * scale) / 2 - x * scale, y: height * scale > h - 2 * margin ? margin - y * scale : (h - height * scale) / 2 - y * scale };
+  move();
+}
+function zoom(factor, x = canvas.clientWidth / 2, y = canvas.clientHeight / 2) {
+  if (!state.zoom) return;
+  const scale = Math.max(0.15, Math.min(2.5, state.zoom.scale * factor)), change = scale / state.zoom.scale;
+  state.zoom = { scale, x: x - (x - state.zoom.x) * change, y: y - (y - state.zoom.y) * change }; move();
+}
+/** Mark the selected component and its arrows. */
+function mark() {
+  const world = byId("world"); if (!world) return;
+  world.classList.toggle("focus", Boolean(state.selected));
+  world.querySelectorAll(".box").forEach(box => box.setAttribute("aria-pressed", box.dataset.id === state.selected));
+  world.querySelectorAll(".link").forEach(link => link.classList.toggle("near", link.dataset.from === state.selected || link.dataset.to === state.selected));
+}
+
+// ---- Details ----
+const pick = (item, count = "") => el("li", null, el("button", { class: "row", type: "button", onclick: () => select(item.id) }, badge(item.status), el("code", null, inScope(item.id)), el("span", { class: "count" }, count)));
+function commitDetails() {
+  const { commit, components } = state.view, marked = components.filter(item => item.status !== "unchanged");
+  const order = ["created", "changed", "deleted"];
+  marked.sort((a, b) => order.indexOf(a.status) - order.indexOf(b.status));
+  const parent = commit.parents[0];
+  return [el("h2", null, commit.subject || "(no message)"),
+    el("p", { class: "muted" }, el("code", null, commit.sha.slice(0, 12)), ", " + when(commit.at)),
+    el("h3", null, "Agent"), el("p", null, commit.agents.join(", ") || "Not recorded in the commit", commit.session_url ? [" (", el("a", { href: commit.session_url, target: "_blank", rel: "noreferrer" }, "session"), ")"] : ""),
+    el("p", { class: "muted" }, commit.agents.length ? "The commit message names the agent. Git author: " + commit.author + "." : "The commit message names no agent. Git author: " + commit.author + "."),
+    sessionLines(commit.sessions, "commit"),
+    // Git messages have a line break at a fixed width. Keep only empty lines and list lines.
+    commit.body ? [el("h3", null, "Description"), el("p", { class: "text" }, commit.body.replace(/([^\n])\n(?!\n|\s*[-*\d]) */g, "$1 "))] : "",
+    el("h3", null, marked.length ? plural(marked.length, "component") + " with a change" : "Components"),
+    marked.length ? el("ul", { class: "rows" }, marked.map(item => pick(item, lineText(item)))) : el("p", { class: "muted" }, state.view.scope ? "This commit changes nothing in this folder." : "This commit changes no file."),
+    el("p", { class: "muted" }, !parent ? "This is a first commit. All its components are new." : ["Compared with ", el("code", null, parent.slice(0, 7)), commit.parents.length > 1 ? ", the first parent of this merge." : ", the commit before it."])];
+}
+function componentDetails(item) {
+  const uses = state.view.links.filter(link => link.from === item.id && link.status !== "deleted").map(link => link.to);
+  const usedBy = state.view.links.filter(link => link.to === item.id && link.status !== "deleted").map(link => link.from);
+  const related = (title, names) => names.length ? [el("h3", null, title), el("ul", { class: "rows" }, names.map(id => pick(state.view.components.find(other => other.id === id))))] : "";
+  const words = { created: "Created in this commit", changed: "Changed in this commit", deleted: "Deleted in this commit", unchanged: "Not changed in this commit" };
+  return [el("h2", { class: "mono", style: "font-size:14px" }, item.id === "." ? "Main folder files" : item.id),
+    el("div", { class: "status" }, badge(item.status), words[item.status]),
+    item.moved_from ? el("p", null, "Moved from ", el("code", null, item.moved_from), ".") : "",
+    item.about ? el("p", null, item.about) : "", item.folder ? el("p", { class: "muted" }, plural(item.files, "file")) : "",
+    el("div", { class: "actions" }, item.folder && !item.id.endsWith("/*") ? el("button", { type: "button", onclick: () => open(item.id) }, "Open the folder") : "", el("button", { type: "button", onclick: () => select(null) }, "Show the commit")),
+    item.changes.length ? [el("h3", null, "What changed"), el("ul", { class: "rows" }, item.changes.map(change => el("li", null,
+      el("div", { class: "row" }, badge(change.status), el("code", null, item.folder && item.id !== "." && change.path.startsWith(item.id + "/") ? change.path.slice(item.id.length + 1) : change.path), el("span", { class: "count" }, change.added === null ? "binary" : "+" + change.added + " \u2212" + change.removed)),
+      change.moved_from && !item.moved_from ? el("p", { class: "names" }, "Moved from " + change.moved_from) : "",
+      change.new_names.length ? el("p", { class: "names" }, "New: " + change.new_names.join(", ")) : "",
+      change.gone_names.length && change.status !== "deleted" ? el("p", { class: "names" }, "Removed: " + change.gone_names.join(", ")) : ""))),
+      el("p", { class: "muted" }, "Agent of the commit: " + (state.view.commit.agents.join(", ") || "not recorded") + "."), sessionLines(item.sessions, "component")] : "",
+    related("Imports", uses), related("Imported by", usedBy)];
+}
+function drawDetails() {
+  const item = state.view.components.find(other => other.id === state.selected);
+  details.replaceChildren(...(item ? componentDetails(item) : commitDetails()).flat(3).filter(Boolean));
+  details.scrollTop = 0;
+}
+function drawBar() {
+  const { components, scope } = state.view, count = status => components.filter(item => item.status === status).length;
+  const name = byId("repo").selectedOptions[0]?.textContent || "Repository";
+  const levels = [["", name], ...state.trail.map((id, index) => [id, id === "." ? "Main folder files" : index ? id.slice(state.trail[index - 1].length + 1) : id])];
+  byId("crumbs").replaceChildren(...levels.flatMap(([id, text], index) => [index ? el("span", { class: "muted" }, "/") : "", id === scope ? el("strong", null, text) : el("button", { type: "button", onclick: () => open(id) }, text)]).filter(Boolean));
+  const changes = ["changed", "created", "deleted"].filter(status => count(status)).map(status => count(status) + " " + status);
+  byId("summary").textContent = !components.length ? "This folder does not exist at this commit." : plural(components.length - count("deleted"), "component") + (changes.length ? ": " + changes.join(", ") : ", no change here");
+}
+
+// ---- Actions ----
+function select(id) { state.selected = id; mark(); drawDetails(); }
+function open(scope) {
+  const index = state.trail.indexOf(scope);
+  state.trail = !scope ? [] : index < 0 ? [...state.trail, scope] : state.trail.slice(0, index + 1);
+  state.scope = scope; state.selected = null; state.zoom = null; show();
+}
+function choose(sha) { state.sha = sha; show(); }
+const viewKey = (sha, scope) => [state.repo, sha, scope].join("\n");
+async function load(sha, scope) {
+  const key = viewKey(sha, scope);
+  if (!views.has(key)) {
+    const view = await get("/v0/ui/commits/" + encodeURIComponent(sha) + "?" + new URLSearchParams({ repo: state.repo, scope }));
+    if (views.size > 200) views.clear();
+    views.set(key, view);
+  }
+  return views.get(key);
+}
+/** Show the selected commit. A later request wins over an earlier one. */
+async function show() {
+  const own = ++request;
+  drawCommits();
+  try {
+    if (!state.sha) return;
+    const [view] = await Promise.all([load(state.sha, state.scope), state.commits[0] && load(state.commits[0].sha, state.scope)]);
+    if (own !== request) return;
+    state.view = view; state.sha = view.commit.sha;
+    if (!view.components.some(item => item.id === state.selected)) state.selected = null;
+    history.replaceState(null, "", location.pathname + "?" + new URLSearchParams({ repo: state.repo, commit: state.sha.slice(0, 12), scope: state.scope }));
+    showError(null); drawCommits(); drawBar(); drawDiagram(); drawDetails();
+    list.querySelector('[aria-current="true"]')?.scrollIntoView({ block: "nearest" });
+  } catch (error) { if (own === request) showError(error); }
+}
+const page = skip => get("/v0/ui/commits?" + new URLSearchParams({ repo: state.repo, skip }));
+async function loadMore() {
+  try { const next = await page(state.commits.length), known = new Set(state.commits.map(commit => commit.sha)); state.commits.push(...next.commits.filter(commit => !known.has(commit.sha))); state.more = next.more; drawCommits(); } catch (error) { showError(error); }
+}
+async function openRepo(id, keep) {
+  request++; state.repo = id; state.commits = []; state.view = null; state.selected = null; state.zoom = null; drawn = null;
+  if (!keep) { state.sha = ""; state.scope = ""; }
+  state.trail = state.scope ? [state.scope] : [];
+  canvas.replaceChildren(); details.replaceChildren(); byId("crumbs").replaceChildren(); byId("summary").textContent = "Loading.";
+  try {
+    const first = await page(0);
+    if (state.repo !== id) return;
+    state.commits = first.commits; state.more = first.more;
+    const wanted = state.commits.find(commit => state.sha && commit.sha.startsWith(state.sha));
+    state.sha = wanted ? wanted.sha : state.sha || state.commits[0]?.sha || "";
+    if (!state.sha) byId("summary").textContent = "This repository has no commits.";
+    await show();
+  } catch (error) { showError(error); byId("summary").textContent = ""; }
+}
+/** Look for new commits. The page keeps the selection, or follows the newest commit if it was selected. */
+async function refresh() {
+  if (document.hidden || !state.repo || byId("find").value) return;
+  try {
+    const repo = state.repo, next = await page(0), newest = state.commits[0]?.sha;
+    if (repo !== state.repo || !next.commits.length) return;
+    const refs = items => items.map(commit => commit.sha + commit.refs).join();
+    if (refs(next.commits) === refs(state.commits.slice(0, next.commits.length))) return;
+    const follow = state.sha === newest;
+    state.commits = next.commits; state.more = next.more;
+    if (follow) state.sha = next.commits[0].sha;
+    await show();
+  } catch (error) { showError(error); }
+}
+
+byId("repo").addEventListener("change", event => openRepo(event.target.value, false));
+byId("find").addEventListener("input", drawCommits);
+byId("find").addEventListener("keydown", event => {
+  if (event.key !== "Enter") return;
+  const text = event.target.value.trim(), found = visibleCommits();
+  if (found.length) choose(found[0].sha); else if (/^[0-9a-f]{7,64}$/i.test(text)) choose(text.toLowerCase());
+});
+list.addEventListener("keydown", event => {
+  const step = { ArrowDown: 1, ArrowUp: -1 }[event.key]; if (!step) return;
+  event.preventDefault();
+  const commits = visibleCommits(), next = commits[commits.findIndex(commit => commit.sha === state.sha) + step];
+  if (next) choose(next.sha);
+});
+byId("fit").addEventListener("click", () => fit(true));
+byId("larger").addEventListener("click", () => zoom(1.2));
+byId("smaller").addEventListener("click", () => zoom(1 / 1.2));
+canvas.addEventListener("wheel", event => { event.preventDefault(); const area = canvas.getBoundingClientRect(); zoom(Math.exp(-event.deltaY * 0.0015), event.clientX - area.left, event.clientY - area.top); }, { passive: false });
+let drag = null;
+canvas.addEventListener("pointerdown", event => { if (event.button === 0 && state.zoom) drag = { x: event.clientX, y: event.clientY, from: state.zoom, moved: false }; });
+addEventListener("pointermove", event => {
+  if (!drag) return;
+  const x = event.clientX - drag.x, y = event.clientY - drag.y;
+  if (!drag.moved && Math.hypot(x, y) < 5) return;
+  drag.moved = true; canvas.classList.add("panning"); state.zoom = { ...drag.from, x: drag.from.x + x, y: drag.from.y + y }; move();
+});
+addEventListener("pointerup", () => { canvas.classList.remove("panning"); if (drag?.moved) canvas.addEventListener("click", event => event.stopPropagation(), { capture: true, once: true }); drag = null; });
+canvas.addEventListener("click", event => { if (event.target === canvas && state.view) select(null); });
+addEventListener("keydown", event => { if (event.key === "Escape" && state.selected) select(null); });
+addEventListener("resize", () => { if (state.view) { state.zoom = null; drawDiagram(); } });
+
+(async () => {
+  try {
+    const { repos } = await get("/v0/ui/repos");
+    byId("repo").append(...repos.map(repo => el("option", { value: repo.id }, repo.name)));
+    if (!repos.length) { byId("summary").textContent = "Matricis knows no repository. Run: matricis index <folder>"; return; }
+    const wanted = repos.find(repo => repo.id === state.repo) || repos[0];
+    byId("repo").value = wanted.id;
+    await openRepo(wanted.id, wanted.id === state.repo);
+  } catch (error) { showError(error); }
+  setInterval(refresh, REFRESH_MS);
+})();
+})();
+</script>
+</body>
+</html>

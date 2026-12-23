@@ -1,19 +1,21 @@
 //! HTTP layer of the daemon: state, middleware and endpoints (docs/api-v0.md).
 
 use crate::activity;
+use crate::changes;
 use crate::config::constant_time_eq;
 use crate::hooks::{self, Engine, HookError, ShellStep};
 use crate::paths;
 use crate::shellwrite::{self, SnapshotStore};
 use crate::tasks;
 use axum::body::Bytes;
-use axum::extract::{DefaultBodyLimit, Path as UrlPath, Request, State};
+use axum::extract::{DefaultBodyLimit, Path as UrlPath, Query, Request, State};
 use axum::http::{header, HeaderMap, HeaderValue, Method, StatusCode};
 use axum::middleware::{self, Next};
-use axum::response::{IntoResponse, Response};
+use axum::response::{IntoResponse, Redirect, Response};
 use axum::routing::{get, post};
 use axum::{Json, Router};
 use chrono::Utc;
+use matricis_core::history::History;
 use matricis_core::{router, store, PROTOCOL_VERSION};
 use rusqlite::{Connection, OptionalExtension};
 use serde::Deserialize;
@@ -91,6 +93,9 @@ struct Shared {
     intake_dir: Mutex<PathBuf>,
     /// Change time of the newest Claude Code session file, and the time of the search.
     last_session: Mutex<Option<(Instant, Option<i64>)>>,
+    /// Facts of the file versions that the changes page read. Only the changes page uses this lock,
+    /// so a slow repository cannot delay a hook. It also permits only one such job at a time.
+    history: Mutex<History>,
     port: AtomicU64,
     /// Hook handlers that run now, by id. Only short locks use it, never together with another lock.
     hooks_in_flight: Mutex<HashMap<u64, InFlight>>,
@@ -128,6 +133,7 @@ impl AppState {
             route_inject: AtomicBool::new(false),
             intake_dir: Mutex::new(PathBuf::new()),
             last_session: Mutex::new(None),
+            history: Mutex::new(History::default()),
             port: AtomicU64::new(crate::config::DEFAULT_PORT as u64),
             hooks_in_flight: Mutex::new(HashMap::new()),
             next_hook_id: AtomicU64::new(1),
@@ -388,10 +394,17 @@ pub fn app(state: AppState) -> Router {
         .route("/v0/status", get(status))
         .route("/v0/shutdown", post(shutdown))
         .route("/ui", get(ui))
-        .route("/ui/diagnostics", get(ui_diagnostics))
+        .route("/ui/changes", get(ui_changes))
+        .route(
+            "/ui/diagnostics",
+            get(|| async { Redirect::permanent("/ui/changes") }),
+        )
         .route("/v0/ui/state", get(ui_state))
         .route("/v0/ui/tasks", get(ui_tasks))
         .route("/v0/ui/tasks/{number}", get(ui_task))
+        .route("/v0/ui/repos", get(ui_repos))
+        .route("/v0/ui/commits", get(ui_commits))
+        .route("/v0/ui/commits/{sha}", get(ui_commit))
         .route("/v0/ui/graph", get(ui_graph))
         .route("/v0/ui/metrics", get(ui_metrics))
         .layer(DefaultBodyLimit::max(MAX_BODY_BYTES))
@@ -425,7 +438,7 @@ fn invalid(pointer: &str, message: &str) -> Response {
 /// Check request origin, host and bearer access.
 async fn guard(State(state): State<AppState>, request: Request, next: Next) -> Response {
     let path = request.uri().path();
-    let is_ui = path == "/ui" || path == "/ui/diagnostics";
+    let is_ui = matches!(path, "/ui" | "/ui/changes" | "/ui/diagnostics");
     let browser_route = is_ui || path.starts_with("/v0/ui/");
     if browser_route
         && !local_browser_headers(&request, state.0.port.load(Ordering::Relaxed) as u16)
@@ -510,7 +523,7 @@ async fn shutdown(State(state): State<AppState>) -> Json<Value> {
 }
 
 static TASKS_HTML: &str = include_str!("../ui/tasks.html");
-static DIAGNOSTICS_HTML: &str = include_str!("../ui/diagnostics.html");
+static CHANGES_HTML: &str = include_str!("../ui/changes.html");
 /// Token code that the two pages share.
 static UI_AUTH: &str = include_str!("../ui/auth.js");
 const UI_AUTH_SLOT: &str = "/*AUTH*/";
@@ -551,8 +564,89 @@ async fn ui(State(state): State<AppState>, headers: HeaderMap) -> Response {
     ui_response(ui_page(TASKS_HTML, &headers, &state.0.token))
 }
 
-async fn ui_diagnostics(State(state): State<AppState>, headers: HeaderMap) -> Response {
-    ui_response(ui_page(DIAGNOSTICS_HTML, &headers, &state.0.token))
+async fn ui_changes(State(state): State<AppState>, headers: HeaderMap) -> Response {
+    ui_response(ui_page(CHANGES_HTML, &headers, &state.0.token))
+}
+
+#[derive(Deserialize)]
+struct ChangesQuery {
+    repo: String,
+    #[serde(default)]
+    skip: usize,
+    /// The open folder. Empty for the first level.
+    #[serde(default)]
+    scope: String,
+}
+
+async fn ui_repos(State(state): State<AppState>) -> Response {
+    read_changes(state, |_, conn| {
+        let repos = changes::repos(conn).map_err(|e| e.to_string())?;
+        Ok(Some(json!({"repos": repos})))
+    })
+    .await
+}
+
+async fn ui_commits(State(state): State<AppState>, Query(query): Query<ChangesQuery>) -> Response {
+    read_changes(state, move |_, conn| {
+        let Some(folder) = changes::root(conn, &query.repo) else {
+            return Ok(None);
+        };
+        changes::commits(conn, &query.repo, &folder, query.skip).map(Some)
+    })
+    .await
+}
+
+async fn ui_commit(
+    State(state): State<AppState>,
+    UrlPath(sha): UrlPath<String>,
+    Query(query): Query<ChangesQuery>,
+) -> Response {
+    read_changes(state, move |state, conn| {
+        let Some(folder) = changes::root(conn, &query.repo) else {
+            return Ok(None);
+        };
+        let mut history = lock(&state.0.history);
+        changes::view(conn, &mut history, &query.repo, &folder, &sha, &query.scope)
+    })
+    .await
+}
+
+/// Run a read for the changes page. It has its own database connection and never takes the locks
+/// that the hooks need, because git can be slow in a large repository.
+async fn read_changes(
+    state: AppState,
+    read: impl FnOnce(&AppState, &Connection) -> Result<Option<Value>, String> + Send + 'static,
+) -> Response {
+    let result = tokio::task::spawn_blocking(move || {
+        let conn = store::open_read_only(&state.0.db_path).map_err(|e| e.to_string())?;
+        read(&state, &conn)
+    })
+    .await;
+    match result {
+        Ok(Ok(Some(mut value))) => {
+            value["protocol_version"] = json!(PROTOCOL_VERSION);
+            // The body has commit messages of private repositories.
+            ([(header::CACHE_CONTROL, "no-store")], Json(value)).into_response()
+        }
+        Ok(Ok(None)) => error_response(
+            StatusCode::NOT_FOUND,
+            "NOT_FOUND",
+            "Matricis does not have this repository or commit.",
+            None,
+        ),
+        Ok(Err(message)) => error_response(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "GIT_FAILED",
+            &message,
+            None,
+        ),
+        Err(_) => error_response(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "INTERNAL",
+            "The changes handler failed.",
+            None,
+        ),
+    }
 }
 
 /// Return what the first page shows about the sessions: are the hook events complete, how many hook
@@ -1202,7 +1296,7 @@ fn live_sessions(conn: &Connection, now: chrono::DateTime<Utc>) -> rusqlite::Res
 #[cfg(test)]
 mod tests {
     use super::{
-        ui_page, HeaderMap, DIAGNOSTICS_HTML, TASKS_HTML, UI_AUTH, UI_AUTH_SLOT, UI_THEME,
+        ui_page, HeaderMap, CHANGES_HTML, TASKS_HTML, UI_AUTH, UI_AUTH_SLOT, UI_THEME,
         UI_THEME_SLOT, UI_TOKEN_SLOT,
     };
 
@@ -1213,19 +1307,20 @@ mod tests {
         assert!(UI_AUTH.contains("localStorage.setItem(TOKEN_KEY"));
         assert!(!UI_AUTH.contains("sessionStorage.setItem"));
         assert!(UI_AUTH.contains("run: matricis ui"));
-        for html in [TASKS_HTML, DIAGNOSTICS_HTML] {
+        for html in [TASKS_HTML, CHANGES_HTML] {
             assert_eq!(html.matches(UI_AUTH_SLOT).count(), 1);
             assert!(ui_page(html, &HeaderMap::new(), "").contains(UI_AUTH));
         }
     }
 
-    /// A page must take its base colors from the shared file. The diagnostics page is not in the
-    /// list, because a page with the component changes replaces it.
+    /// A page must take its base colors from the shared file.
     #[test]
     fn dashboard_pages_share_the_theme() {
-        assert_eq!(TASKS_HTML.matches(UI_THEME_SLOT).count(), 1);
-        assert!(!TASKS_HTML.contains("--bg:"));
-        assert!(ui_page(TASKS_HTML, &HeaderMap::new(), "").contains(UI_THEME));
+        for html in [TASKS_HTML, CHANGES_HTML] {
+            assert_eq!(html.matches(UI_THEME_SLOT).count(), 1);
+            assert!(!html.contains("--bg:"));
+            assert!(ui_page(html, &HeaderMap::new(), "").contains(UI_THEME));
+        }
     }
 
     fn headers(site: &str, dest: &str) -> HeaderMap {
@@ -1238,7 +1333,7 @@ mod tests {
     #[test]
     fn page_has_the_token_only_for_a_user_page_load() {
         let token = "ab".repeat(32);
-        for html in [TASKS_HTML, DIAGNOSTICS_HTML] {
+        for html in [TASKS_HTML, CHANGES_HTML] {
             let page = |headers: &HeaderMap| ui_page(html, headers, &token);
             assert_eq!(html.matches(UI_TOKEN_SLOT).count(), 1);
             for site in ["none", "same-origin"] {

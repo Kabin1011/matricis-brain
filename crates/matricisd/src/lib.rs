@@ -11,6 +11,7 @@
 
 pub mod activity;
 pub mod api;
+pub mod changes;
 pub mod config;
 pub mod hooks;
 pub mod paths;

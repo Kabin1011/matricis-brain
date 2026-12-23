@@ -16,4 +16,9 @@
   --good: #93ad6c;    /* correct, passed; a created component */
   --warn: #e07f3e;    /* attention; a changed component */
   --bad: #db6b5e;     /* problem, failed; a deleted component */
+  /* Marks and borders of the component diagram. The three colors stay different for red-green
+     color blindness. Do not use --deleted for text: it is too dark. */
+  --created: #4bae7f;
+  --changed: #e37d2e;
+  --deleted: #c93b4f;
 }
