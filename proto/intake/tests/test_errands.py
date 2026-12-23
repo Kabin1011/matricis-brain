@@ -280,7 +280,7 @@ class ResearchTests(ErrandBase):
         self.assertEqual((row["id"], row["state"], row["findings"][0]["source"]), ("R-0001", "done", "quoted"))
         self.assertEqual(self.ask.calls[0]["reach"], claude_cli.WEB)
         self.assertIsNone(self.ask.calls[0]["folder"])
-        self.assertIn("đã thấy câu này trên trang", self.texts()[-1])
+        self.assertIn("có câu trích khi đọc trang", self.texts()[-1])
         self.assertIn('<a href="https://docs.example.com/price?x=1">docs.example.com</a>', self.texts()[-1])
         self.assertEqual(self.keys(), ["totask:1", "tonotion:1", "tellerrand:1"])
         self.assertIn("The fee is 2 % of each payment", (self.store.folder / "reports" / "R-0001.md").read_text(encoding="utf-8"))
@@ -288,9 +288,10 @@ class ResearchTests(ErrandBase):
 
     def test_sources_that_the_program_cannot_prove(self):
         findings = [{"url": url, "quote": quote} for url, quote in [
-            (URL, "The fee is 9 %"), (URL, ""), ("https://b.example.com/fees", "x"), ("https://made.up/", "x"), ("javascript:alert(1)", "x")]]
-        errands.check_sources(findings, [SEARCH, FETCH, call("WebFetch", {"url": "https://made.up/"}, "error", True)])
-        self.assertEqual([item["source"] for item in findings], ["opened", "opened", "listed", "unknown", "unknown"])
+            (URL, "The fee is 9 %"), (URL, ""), ("https://b.example.com/fees", "x"), ("https://made.up/", "x"), ("javascript:alert(1)", "x"), ("https://[bad", "x"), ("none", "")]]
+        errands.check_sources(findings, [SEARCH, FETCH, call("WebFetch", {"url": "https://made.up/"}, "error", True),
+                                         call("WebFetch", {}, "x"), call("WebSearch", {}, "https://[bad")])
+        self.assertEqual([item["source"] for item in findings], ["opened", "opened", "listed"] + ["unknown"] * 4)
         self.assertEqual(findings[-1]["url"], "")
 
     def test_next_question_knows_the_first_result(self):

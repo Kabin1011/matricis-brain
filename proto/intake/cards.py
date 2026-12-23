@@ -381,7 +381,7 @@ def pushed_buttons(row: dict, link: str) -> dict:
 ERRAND_KIND = {"research": "Tìm hiểu", "notion": "Notion"}
 ERRAND_STATE = {"running": "ĐANG LÀM", "writing": "ĐANG GHI", "done": "XONG", "failed": "CHƯA XONG",
                 "rejected": "ĐÃ BỎ", "replaced": "ĐÃ THAY BẰNG BẢN MỚI"}
-SOURCE = {"quoted": "đã thấy câu này trên trang", "opened": "đã mở trang, không thấy đúng câu này",
+SOURCE = {"quoted": "có câu trích khi đọc trang", "opened": "đã đọc trang, không thấy đúng câu trích",
           "listed": "chỉ thấy trong kết quả tìm", "unknown": "KHÔNG xác nhận được nguồn"}
 CALL_STATE = {"open": "", "done": "Đã ghi", "failed": "KHÔNG ghi được", "sent": "Đã gửi, chưa rõ kết quả"}
 

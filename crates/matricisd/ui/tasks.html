@@ -870,7 +870,7 @@ function drawDetail(task) {
     body ? planText(task, body) : null,
   ]);
 }
-const SOURCES = { quoted: ["check", "good", "The quote is on the page"], opened: ["alert", "warning", "The page was opened, but the quote was not found"], listed: ["question", "maybe", "Seen in a search result only"], unknown: ["cross", "fail", "Not confirmed. This address was in no result"] };
+const SOURCES = { quoted: ["check", "good", "The quote is in the text that the tool read"], opened: ["alert", "warning", "The page was opened, but the quote was not found"], listed: ["question", "maybe", "Seen in a search result only"], unknown: ["cross", "fail", "Not confirmed. This address was in no result"] };
 const CALLS = { "update-page": "Change a page", "create-pages": "Make a new page", "create-comment": "Add a comment" };
 const CALL_STATES = { open: "", done: "Written", failed: "Not written", sent: "Sent, but the result is not known" };
 // Show the full input of a call. The owner must see all that the bot writes.
@@ -886,7 +886,7 @@ function input(value) {
 }
 function research(body) {
   const source = item => el("div", { class: "card " + (SOURCES[item.source] || SOURCES.unknown)[1] }, icon((SOURCES[item.source] || SOURCES.unknown)[0]), el("span", null, item.claim),
-    el("small", null, item.url ? [web(item.url, new URL(item.url).hostname), ". "] : null, (SOURCES[item.source] || SOURCES.unknown)[2], item.quote ? ": \"" + item.quote + "\"" : ""));
+    el("small", null, item.url ? [web(item.url, item.url.split("/")[2]), ". "] : null, (SOURCES[item.source] || SOURCES.unknown)[2], item.quote ? ": \"" + item.quote + "\"" : ""));
   return [
     el("p", { class: "answer" }, body.answer), lines("What to do", body.advice), toRequester(body.reply),
     cards("Evidence", many(body.findings).map(source)),

@@ -47,9 +47,10 @@ The laptop needs no change for this. On mains power it does not sleep, also with
 - The call can use WebSearch and WebFetch. It gets no file, no code and no connector. A page with hidden
   instructions can thus not send private data of the computer to other people. The question itself stays a risk:
   the model writes the search words. The prompt forbids names of persons and of private projects.
-- The program reads the list of tool calls, and gives each source one of four marks: the quote is on the page, the page
-  was opened but the quote is not there, seen in a search result only, or not confirmed.
-  The mark proves that the page has the quote. It does not prove that the conclusion is correct.
+- The program reads the list of tool calls, and gives each source one of four marks: the quote is in the text of the
+  page, the page was opened but the quote is not there, seen in a search result only, or not confirmed.
+  WebFetch can give a short version of the page that a small model made. Thus the mark finds an invented source, but it
+  is not a full proof of the words, and it does not prove that the conclusion is correct.
 
 ### Changes in Notion
 
@@ -72,11 +73,11 @@ The bot uses the Notion connector of the owner's Claude account. It has no token
 
 | Live request | Time | Cost at API prices | Result |
 |---|---|---|---|
-| Compare the card fees of two payment services | 57 s | 0.14 USD | 5 of 5 quotes are on the pages |
+| Compare the card fees of two payment services | 57 s | 0.14 USD | 5 of 5 quotes are in the text of the pages |
 | Make a new page | 8 s | 0.14 USD | 1 correct change |
 | Close one task in a database | 23 s | 0.25 USD | 1 correct change, with the exact name of the option |
 | Change a page that does not exist | 7 s | 0.14 USD | No change, and a question |
-| A second question for research | 36 s | 0.06 USD | 8 of 8 quotes are on the pages |
+| A second question for research | 36 s | 0.06 USD | 8 of 8 quotes are in the text of the pages |
 | The hook with one approved call | - | 0.002 USD | The first call ran, the second was refused |
 | The hook with a broken list, and without a list | - | 0.002 USD | All calls refused |
 

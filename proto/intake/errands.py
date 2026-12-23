@@ -165,15 +165,21 @@ def _flat(text: str) -> str:
 
 
 def _address(url: str) -> str:
-    part = urllib.parse.urlsplit(url.strip())
-    return f"{(part.hostname or '').removeprefix('www.')}{part.path.rstrip('/')}?{part.query}".casefold()
+    """Return the address in a form that can be compared, or "" when it is not an address of the web."""
+    try:
+        part = urllib.parse.urlsplit(url.strip())
+    except ValueError:
+        return ""
+    if part.scheme not in ("https", "http") or not part.hostname:
+        return ""
+    return f"{part.hostname.removeprefix('www.')}{part.path.rstrip('/')}?{part.query}".casefold()
 
 
 def check_sources(findings: list[dict], trace: list[dict]) -> None:
     """Write in each finding what the program can prove about its source.
 
-    "quoted": the call opened the page, and the quote is in its text. "opened": it opened the page, but the quote is not
-    there. "listed": the address is in a search result only. "unknown": the address was never in a result.
+    "quoted": the call opened the page, and the quote is in the text that the tool gave. This can be a short version of
+    the page that a small model made. "opened": it opened the page, but the quote is not there. "listed": the address is in a search result only. "unknown": the address was never in a result.
     """
     pages: dict[str, str] = {}
     for call in trace:
@@ -184,12 +190,12 @@ def check_sources(findings: list[dict], trace: list[dict]) -> None:
               for url in re.findall(r"https?://[^\s\"'<>)\]\\]+", call["text"])}
     for item in findings:
         key, quote = _address(item["url"]), _flat(item["quote"])
-        if key in pages:
+        if not key:
+            item["url"], item["source"] = "", "unknown"
+        elif key in pages:
             item["source"] = "quoted" if quote and quote in pages[key] else "opened"
         else:
             item["source"] = "listed" if key in listed else "unknown"
-        if not item["url"].startswith(("https://", "http://")):
-            item["url"], item["source"] = "", "unknown"
 
 
 def _input(row: dict, note: str = "") -> str:
@@ -230,7 +236,7 @@ def _keep(store: Store, number: int) -> None:
     (folder / f"{row['id']}.md").write_text(report(row), encoding="utf-8")
 
 
-SOURCES = {"quoted": "the quote is on the page", "opened": "the page was opened, but the quote was not found",
+SOURCES = {"quoted": "the quote is in the text that the tool read from the page", "opened": "the page was opened, but the quote was not found",
            "listed": "seen in a search result only", "unknown": "NOT CONFIRMED: this address was in no result"}
 
 
