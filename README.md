@@ -30,6 +30,9 @@ gives no such warning.
     `proto/intake/agents.py`. An agent is `opus`, `sonnet`, `haiku` or `codex`.
 - The bot also offers each repository that a session of Claude Code or Codex uses. "Repositories" in the window and
   `/repo` in Telegram show the list. Hide a repository there, and allow its commands before the first build.
+- `/viec` shows what the bot does and what waits for you. `/tim` does research on the web. `/notion` prepares changes in
+  Notion, and writes them after your approval. It uses the Notion connector of the Claude account.
+  See `docs/milestones/I2-work-away-from-the-computer.md`.
 
 ## Development
 
