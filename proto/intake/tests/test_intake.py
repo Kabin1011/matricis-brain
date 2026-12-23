@@ -1312,7 +1312,8 @@ class CommandLineTests(Base):
                 return bot
             return mock.Mock()
 
-        with mock.patch.object(telegram, "Bot", bot):
+        # On Windows, the thread of `_beat` keeps the database open, and the test cannot delete its folder.
+        with mock.patch.object(telegram, "Bot", bot), mock.patch.object(intake, "_beat"):
             self.assertEqual(intake.service(self.store, self.store.folder, events), 0)
         self.assertEqual(self.store.draft(1)["state"], "rejected")
         self.assertEqual([made[0], type(made[1])], [None, telegram.Api])

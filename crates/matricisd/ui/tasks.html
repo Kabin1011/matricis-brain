@@ -405,13 +405,17 @@ let composer = null;        // The text box stays the same element, so a redraw 
 const orderKey = task => task ? task.id : "";
 function give(task, action, number, { note = "", name = orderKey(task), repo = "" } = {}) {
   const id = crypto.randomUUID();
-  orders.set(orderKey(task), { id, action, at: Date.now(), text: "Sent to the bot.", waits: true });
+  // For a build and a push, the time starts after the answer in the dialog. The owner can read the plan first.
+  const asks = action === "build" || action === "push";
+  orders.set(orderKey(task), { id, action, at: asks ? Infinity : Date.now(), text: asks ? "Answer the question in the dialog." : "Sent to the bot.", waits: true });
   app.postMessage(JSON.stringify({ id, do: action, number, task: name, note, repo }));
   redraw();
   setTimeout(poll, 700);
 }
 // The app calls this function when the owner answers "No", or when the bot is paused.
 window.orderStopped = id => { for (const [key, order] of orders) if (order.id === id) orders.delete(key); redraw(); };
+// The app calls this function when the bot has the order.
+window.orderSent = id => { for (const order of orders.values()) if (order.id === id && order.waits) Object.assign(order, { at: Date.now(), text: "Sent to the bot." }); redraw(); };
 // Read the results of the bot. Select the new task or the new version.
 function readReplies(data) {
   const replies = new Map(many(data.bot.replies).map(reply => [reply.id, reply]));
@@ -434,7 +438,7 @@ function readReplies(data) {
 }
 function orderText(order) {
   if (!order) return null;
-  return el("p", { class: "result " + (order.waits ? "muted" : "warn"), role: "status" }, order.waits && botBusy ? "The bot does this after its current step." : order.text);
+  return el("p", { class: "result " + (order.waits ? "muted" : "warn"), role: "status" }, order.waits && botBusy && order.at !== Infinity ? "The bot does this after its current step." : order.text);
 }
 // The same choices as the buttons under the cards in Telegram.
 function choices(task) {

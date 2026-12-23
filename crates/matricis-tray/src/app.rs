@@ -240,11 +240,15 @@ impl App {
                 message_over(self.window.get(), &question, kind) != IDYES
             })
         };
-        if !refused {
+        let answer = if refused {
+            "orderStopped"
+        } else {
             self.order(Order::Bot(order.line));
-        } else if let Some(view) = self.view.borrow().as_ref() {
+            "orderSent"
+        };
+        if let Some(view) = self.view.borrow().as_ref() {
             // `page_order` permits only letters, digits and hyphens in the id.
-            let _ = view.evaluate_script(&format!("orderStopped('{}')", order.id));
+            let _ = view.evaluate_script(&format!("{answer}('{}')", order.id));
         }
     }
 
