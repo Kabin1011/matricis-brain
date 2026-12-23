@@ -4,6 +4,8 @@
 //! window at each opening and removes it at each closing, so a closed window uses no memory.
 
 use crate::supervisor::{self, Order, State};
+use crate::updates::{News, Updates};
+use crate::win32::*;
 use matricis_cli::{daemon, open_dashboard};
 use raw_window_handle::{
     HandleError, HasWindowHandle, RawWindowHandle, Win32WindowHandle, WindowHandle,
@@ -18,7 +20,6 @@ use std::ptr::{null, null_mut};
 use std::sync::mpsc::{channel, Sender};
 use std::sync::{Arc, Mutex};
 use std::thread::JoinHandle;
-use win32::*;
 use wry::{WebContext, WebView, WebViewBuilder};
 
 const ID_OPEN: usize = 10;
@@ -27,12 +28,15 @@ const ID_CONNECT: usize = 12;
 const ID_SETTINGS: usize = 13;
 const ID_LOG: usize = 14;
 const ID_QUIT: usize = 15;
+const ID_UPDATE: usize = 16;
+const ID_VERSION: usize = 17;
 const TIMER: usize = 1;
 /// The build script puts the icon in the program with this number.
 const APP_ICON: usize = 1;
 const WM_TRAY: u32 = WM_APP + 1;
 const WM_SHOW: u32 = WM_APP + 2;
 const WM_ORDER: u32 = WM_APP + 3;
+const WM_NEWS: u32 = WM_APP + 4;
 /// The colors `--bg` and `--text` of `theme.css` for the dark and the light mode, in the order blue,
 /// green, red of Windows.
 static DARK: [u32; 2] = [0x001e_1e1e, 0x00ff_ffff];
@@ -55,6 +59,7 @@ struct App {
     shown: RefCell<String>,
     /// Messages of the page that wait for `WM_ORDER`.
     page_messages: RefCell<VecDeque<String>>,
+    updates: Updates,
     /// Message that Explorer sends after a restart. The icon is then gone.
     taskbar_created: u32,
 }
@@ -271,6 +276,11 @@ impl App {
 
     fn menu(&self) {
         let state = self.state();
+        let update = self.updates.newer().map_or_else(
+            || "Check for an update".into(),
+            |version| format!("Update to {version}"),
+        );
+        let version = format!("Version {}", matricis_core::VERSION);
         let pause = if state.bot_paused {
             "Start the bot"
         } else {
@@ -287,9 +297,16 @@ impl App {
                 (ID_SETTINGS, "Bot settings"),
                 (ID_LOG, "Bot log"),
                 (0, ""),
+                (ID_VERSION, &version),
+                (ID_UPDATE, &update),
+                (0, ""),
                 (ID_QUIT, "Quit Matricis"),
             ] {
-                let kind = if id == 0 { MF_SEPARATOR } else { MF_STRING };
+                let kind = match id {
+                    0 => MF_SEPARATOR,
+                    ID_VERSION => MF_STRING | MF_GRAYED,
+                    _ => MF_STRING,
+                };
                 AppendMenuW(menu, kind, id, wide(text).as_ptr());
             }
             SetMenuDefaultItem(menu, ID_OPEN as u32, 0);
@@ -350,12 +367,81 @@ impl App {
                 Ok(())
             }),
             ID_LOG => self.with_bot(|_, data| notepad(&data.join("bot.log"))),
+            ID_UPDATE => self.update(),
             ID_QUIT if self.may_stop_the_bot() => {
                 // SAFETY: the window belongs to this thread.
                 unsafe { DestroyWindow(self.tray) };
             }
             _ => {}
         }
+    }
+
+    /// Install the newer version after a question. If no newer version is known, ask GitHub first.
+    fn update(&self) {
+        let Some(version) = self.updates.newer() else {
+            self.updates.check();
+            return;
+        };
+        if ask(&format!(
+            "Do you want to install version {version} now?\n\nMatricis closes, and opens again after some seconds. If the new version does not start, this version comes back."
+        )) {
+            self.updates.download();
+        }
+    }
+
+    /// Handle one result of the thread that speaks to GitHub.
+    fn news(&self) {
+        match self.updates.next() {
+            Some(News::Found(version)) => self.balloon(
+                "A new version of Matricis",
+                &format!("Select this message to install version {version}."),
+            ),
+            Some(News::Ask) => self.update(),
+            Some(News::Newest) => self.tell(&format!(
+                "Version {} is the newest version.",
+                matricis_core::VERSION
+            )),
+            Some(News::Failed(error)) => self.tell(&format!("The update is not possible: {error}")),
+            Some(News::Ready(setup)) => {
+                if !self.may_stop_the_bot() {
+                    return;
+                }
+                // The owner agreed to stop the bot, so the setup program must not refuse.
+                match Command::new(&setup).arg("--force").spawn() {
+                    // SAFETY: the window belongs to this thread.
+                    Ok(_) => unsafe {
+                        DestroyWindow(self.tray);
+                    },
+                    Err(error) => self.tell(&format!("Cannot start the setup program: {error}")),
+                }
+            }
+            None => {}
+        }
+    }
+
+    /// Show a notification of Windows.
+    fn balloon(&self, title: &str, text: &str) {
+        let mut icon = self.icon.borrow_mut();
+        let copy = |target: &mut [u16], text: &str| {
+            target.fill(0);
+            // The last place stays zero.
+            for (place, unit) in target
+                .iter_mut()
+                .rev()
+                .skip(1)
+                .rev()
+                .zip(text.encode_utf16())
+            {
+                *place = unit;
+            }
+        };
+        copy(&mut icon.title, title);
+        copy(&mut icon.info, text);
+        icon.flags |= NIF_INFO;
+        // SAFETY: the structure lives during the call and `cb` has its size.
+        unsafe { Shell_NotifyIconW(NIM_MODIFY, &mut *icon) };
+        // The next change of the icon must not show the message again.
+        icon.flags &= !NIF_INFO;
     }
 
     fn may_stop_the_bot(&self) -> bool {
@@ -479,6 +565,8 @@ unsafe extern "system" fn tray_proc(hwnd: HWnd, message: u32, w: usize, l: isize
         WM_COMMAND => with_app(|app| app.command(w & 0xffff)),
         WM_SHOW => with_app(App::show),
         WM_ORDER => with_app(App::page_order),
+        WM_NEWS => with_app(App::news),
+        WM_TRAY if l as u32 == NIN_BALLOONUSERCLICK => with_app(App::update),
         WM_TRAY if l as u32 == WM_LBUTTONUP => with_app(App::show),
         WM_TRAY if l as u32 == WM_RBUTTONUP => with_app(App::menu),
         WM_DESTROY => {
@@ -627,7 +715,7 @@ pub fn run(background: bool) {
         }));
         let (orders, receiver) = channel();
         let state = Arc::clone(&shared);
-        let worker = std::thread::spawn(move || supervisor::run(&receiver, &state));
+        let worker = std::thread::spawn(move || supervisor::run_always(&receiver, &state));
         let cache = daemon::Target::from_env()
             .ok()
             .map(|target| target.dir.join("webview"));
@@ -644,6 +732,13 @@ pub fn run(background: bool) {
             context: RefCell::new(WebContext::new(cache)),
             shown: RefCell::new(String::new()),
             page_messages: RefCell::new(VecDeque::new()),
+            updates: Updates::new({
+                let tray = tray as isize;
+                // SAFETY: a post to a window that does not exist fails and has no other effect.
+                move || {
+                    PostMessageW(tray as HWnd, WM_NEWS, 0, 0);
+                }
+            }),
             taskbar_created: RegisterWindowMessageW(wide("TaskbarCreated").as_ptr()),
         }));
         APP.with(|slot| *slot.borrow_mut() = Some(app));
@@ -658,194 +753,4 @@ pub fn run(background: bool) {
             DispatchMessageW(&msg);
         }
     }
-}
-
-/// The part of the Win32 interface that the app uses.
-mod win32 {
-    use std::ffi::c_void;
-
-    pub type HWnd = *mut c_void;
-    pub type HIcon = *mut c_void;
-    pub type WndProc = unsafe extern "system" fn(HWnd, u32, usize, isize) -> isize;
-
-    #[repr(C)]
-    pub struct Point {
-        pub x: i32,
-        pub y: i32,
-    }
-    #[repr(C)]
-    #[derive(Default)]
-    pub struct Rect {
-        pub left: i32,
-        pub top: i32,
-        pub right: i32,
-        pub bottom: i32,
-    }
-    #[repr(C)]
-    pub struct Msg {
-        hwnd: HWnd,
-        message: u32,
-        wparam: usize,
-        lparam: isize,
-        time: u32,
-        point: Point,
-    }
-    #[repr(C)]
-    pub struct WndClass {
-        pub style: u32,
-        pub proc: Option<WndProc>,
-        pub extra: i32,
-        pub wnd_extra: i32,
-        pub instance: *mut c_void,
-        pub icon: HIcon,
-        pub cursor: *mut c_void,
-        pub brush: *mut c_void,
-        pub menu: *const u16,
-        pub name: *const u16,
-    }
-    #[repr(C)]
-    pub struct Notify {
-        pub cb: u32,
-        pub hwnd: HWnd,
-        pub id: u32,
-        pub flags: u32,
-        pub callback: u32,
-        pub icon: HIcon,
-        pub tip: [u16; 128],
-        state: u32,
-        state_mask: u32,
-        info: [u16; 256],
-        timeout: u32,
-        title: [u16; 64],
-        info_flags: u32,
-    }
-    #[repr(C)]
-    pub struct IconInfo {
-        pub icon: i32,
-        pub x: u32,
-        pub y: u32,
-        pub mask: *mut c_void,
-        pub colour: *mut c_void,
-    }
-
-    #[link(name = "user32")]
-    extern "system" {
-        pub fn RegisterClassW(class: *const WndClass) -> u16;
-        pub fn CreateWindowExW(
-            ex: u32,
-            class: *const u16,
-            title: *const u16,
-            style: u32,
-            x: i32,
-            y: i32,
-            w: i32,
-            h: i32,
-            parent: HWnd,
-            menu: *mut c_void,
-            instance: *mut c_void,
-            param: *mut c_void,
-        ) -> HWnd;
-        pub fn DestroyWindow(hwnd: HWnd) -> i32;
-        pub fn ShowWindow(hwnd: HWnd, command: i32) -> i32;
-        pub fn IsIconic(hwnd: HWnd) -> i32;
-        pub fn SetForegroundWindow(hwnd: HWnd) -> i32;
-        pub fn AllowSetForegroundWindow(process: u32) -> i32;
-        pub fn FindWindowW(class: *const u16, title: *const u16) -> HWnd;
-        pub fn PostMessageW(hwnd: HWnd, msg: u32, w: usize, l: isize) -> i32;
-        pub fn RegisterWindowMessageW(name: *const u16) -> u32;
-        pub fn DefWindowProcW(hwnd: HWnd, msg: u32, w: usize, l: isize) -> isize;
-        pub fn GetMessageW(msg: *mut Msg, hwnd: HWnd, min: u32, max: u32) -> i32;
-        pub fn TranslateMessage(msg: *const Msg) -> i32;
-        pub fn DispatchMessageW(msg: *const Msg) -> isize;
-        pub fn PostQuitMessage(code: i32);
-        pub fn SetTimer(hwnd: HWnd, id: usize, ms: u32, proc: Option<WndProc>) -> usize;
-        pub fn CreatePopupMenu() -> *mut c_void;
-        pub fn AppendMenuW(menu: *mut c_void, flags: u32, id: usize, text: *const u16) -> i32;
-        pub fn SetMenuDefaultItem(menu: *mut c_void, item: u32, by_position: u32) -> i32;
-        pub fn TrackPopupMenu(
-            menu: *mut c_void,
-            flags: u32,
-            x: i32,
-            y: i32,
-            reserved: i32,
-            hwnd: HWnd,
-            rect: *const c_void,
-        ) -> i32;
-        pub fn DestroyMenu(menu: *mut c_void) -> i32;
-        pub fn GetCursorPos(point: *mut Point) -> i32;
-        pub fn MessageBoxW(hwnd: HWnd, text: *const u16, title: *const u16, kind: u32) -> i32;
-        pub fn CreateIconIndirect(info: *const IconInfo) -> HIcon;
-        pub fn LoadIconW(instance: *mut c_void, name: *const u16) -> HIcon;
-        pub fn LoadCursorW(instance: *mut c_void, name: *const u16) -> *mut c_void;
-        pub fn GetDpiForSystem() -> u32;
-        pub fn SystemParametersInfoW(action: u32, w: u32, value: *mut c_void, flags: u32) -> i32;
-        pub fn SetProcessDpiAwarenessContext(context: isize) -> i32;
-    }
-    #[link(name = "shell32")]
-    extern "system" {
-        pub fn Shell_NotifyIconW(action: u32, data: *mut Notify) -> i32;
-    }
-    #[link(name = "kernel32")]
-    extern "system" {
-        pub fn CreateMutexW(attributes: *mut c_void, owner: i32, name: *const u16) -> *mut c_void;
-        pub fn GetLastError() -> u32;
-        pub fn GetModuleHandleW(name: *const u16) -> *mut c_void;
-    }
-    #[link(name = "gdi32")]
-    extern "system" {
-        pub fn CreateBitmap(w: i32, h: i32, planes: u32, bits: u32, data: *const c_void) -> HIcon;
-        pub fn CreateSolidBrush(colour: u32) -> *mut c_void;
-        pub fn DeleteObject(object: *mut c_void) -> i32;
-    }
-    #[link(name = "advapi32")]
-    extern "system" {
-        pub fn RegGetValueW(
-            key: *mut c_void,
-            path: *const u16,
-            name: *const u16,
-            flags: u32,
-            kind: *mut u32,
-            value: *mut c_void,
-            size: *mut u32,
-        ) -> i32;
-    }
-    #[link(name = "dwmapi")]
-    extern "system" {
-        pub fn DwmSetWindowAttribute(hwnd: HWnd, id: u32, value: *const c_void, size: u32) -> i32;
-    }
-
-    pub const WM_DESTROY: u32 = 0x0002;
-    pub const WM_SETTINGCHANGE: u32 = 0x001a;
-    pub const WM_COMMAND: u32 = 0x0111;
-    pub const WM_TIMER: u32 = 0x0113;
-    pub const WM_LBUTTONUP: u32 = 0x0202;
-    pub const WM_RBUTTONUP: u32 = 0x0205;
-    pub const WM_APP: u32 = 0x8000;
-    pub const NIM_ADD: u32 = 0;
-    pub const NIM_MODIFY: u32 = 1;
-    pub const NIM_DELETE: u32 = 2;
-    pub const NIF_MESSAGE: u32 = 1;
-    pub const NIF_ICON: u32 = 2;
-    pub const NIF_TIP: u32 = 4;
-    pub const MF_STRING: u32 = 0;
-    pub const MF_SEPARATOR: u32 = 0x800;
-    pub const TPM_RIGHTBUTTON: u32 = 2;
-    pub const MB_YESNO: u32 = 4;
-    pub const MB_DEFBUTTON2: u32 = 0x100;
-    pub const MB_SETFOREGROUND: u32 = 0x1_0000;
-    pub const IDYES: i32 = 6;
-    pub const SW_SHOW: i32 = 5;
-    pub const SW_RESTORE: i32 = 9;
-    pub const WS_OVERLAPPEDWINDOW: u32 = 0x00cf_0000;
-    pub const SPI_GETWORKAREA: u32 = 0x30;
-    pub const IDC_ARROW: usize = 32512;
-    pub const ASFW_ANY: u32 = u32::MAX;
-    pub const ERROR_ALREADY_EXISTS: u32 = 183;
-    pub const PER_MONITOR_V2: isize = -4;
-    pub const HKEY_CURRENT_USER: *mut c_void = 0x8000_0001u32 as i32 as isize as *mut c_void;
-    pub const RRF_RT_REG_DWORD: u32 = 0x10;
-    /// DWMWA_USE_IMMERSIVE_DARK_MODE
-    pub const DARK_TITLE: u32 = 20;
-    pub const TITLE_COLOR: u32 = 35;
-    pub const TITLE_TEXT_COLOR: u32 = 36;
 }

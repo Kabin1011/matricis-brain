@@ -21,6 +21,17 @@ pub struct Release {
     sha256: String,
 }
 
+impl Release {
+    #[doc(hidden)]
+    pub fn for_test(version: &str) -> Self {
+        Self {
+            version: version.into(),
+            url: String::new(),
+            sha256: String::new(),
+        }
+    }
+}
+
 /// Ask GitHub for the newest release. Return `None` if this program is not older.
 pub fn check() -> Result<Option<Release>, String> {
     let reply = curl(&["--max-time", "20", API])?;

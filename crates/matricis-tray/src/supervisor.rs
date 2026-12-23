@@ -260,11 +260,7 @@ impl Bot {
     }
 
     fn log_file(&self) -> io::Result<fs::File> {
-        let path = self.log_path();
-        if fs::metadata(&path).is_ok_and(|file| file.len() > LOG_LIMIT) {
-            let _ = fs::rename(&path, path.with_extension("old.log"));
-        }
-        fs::OpenOptions::new().create(true).append(true).open(path)
+        log_file(&self.log_path())
     }
 
     fn log(&self, text: &str) {
@@ -342,8 +338,43 @@ fn read_state(target: &daemon::Target, paused: bool) -> State {
     state
 }
 
+/// The app has no console, so a crash is not visible. Write its reason to `app.log`.
+pub fn log_panics() {
+    let usual = std::panic::take_hook();
+    std::panic::set_hook(Box::new(move |info| {
+        if let Ok(target) = daemon::Target::from_env() {
+            let line = format!(
+                "{} version {}: {info}",
+                chrono::Local::now().to_rfc3339(),
+                matricis_core::VERSION
+            );
+            let _ =
+                log_file(&target.dir.join("app.log")).and_then(|mut file| writeln!(file, "{line}"));
+        }
+        usual(info);
+    }));
+}
+
+/// Open a log file to add lines. A large file gets the name `.old.log`.
+fn log_file(path: &Path) -> io::Result<fs::File> {
+    if fs::metadata(path).is_ok_and(|file| file.len() > LOG_LIMIT) {
+        let _ = fs::rename(path, path.with_extension("old.log"));
+    }
+    fs::OpenOptions::new().create(true).append(true).open(path)
+}
+
+/// Keep `run` alive. After a crash, the drop of the bot ends its processes, and `run` starts again.
+pub fn run_always(orders: &Receiver<Order>, shared: &Mutex<State>) {
+    let call = || run(orders, shared);
+    while std::panic::catch_unwind(std::panic::AssertUnwindSafe(call)).is_err() {
+        shared.lock().unwrap_or_else(|e| e.into_inner()).problem =
+            Some("a part of the app starts again after an error".into());
+        std::thread::sleep(FIRST_DELAY);
+    }
+}
+
 /// Run until the order `Quit`. Put each new state in `shared`.
-pub fn run(orders: &Receiver<Order>, shared: &Mutex<State>) {
+fn run(orders: &Receiver<Order>, shared: &Mutex<State>) {
     let Ok(target) = daemon::Target::from_env() else {
         return;
     };

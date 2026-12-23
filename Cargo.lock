@@ -895,7 +895,9 @@ dependencies = [
 name = "matricis-tray"
 version = "0.1.0"
 dependencies = [
+ "chrono",
  "matricis-cli",
+ "matricis-core",
  "matricisd",
  "raw-window-handle",
  "serde_json",
