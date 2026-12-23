@@ -33,6 +33,9 @@ main { grid-row: 3; min-height: 0; display: grid; grid-template-columns: 320px m
 #commits { flex: 1; min-height: 0; overflow: auto; position: relative; }
 .commit { display: flex; width: 100%; height: 62px; padding: 0 10px 0 0; border: 0; border-radius: 0; background: none; text-align: left; }
 .commit:hover { background: var(--panel); }
+header a { color: var(--muted); text-decoration: none; }
+header a:hover { color: var(--text); }
+header [aria-current="page"] { box-shadow: 0 2px var(--accent); }
 .commit[aria-current="true"] { background: var(--raised); box-shadow: inset 2px 0 var(--accent); }
 .commit:focus-visible { outline-offset: -2px; }
 .commit svg { flex: none; }
