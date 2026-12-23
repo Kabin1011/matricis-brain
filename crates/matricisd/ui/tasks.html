@@ -83,7 +83,7 @@ h3 + p { margin-top: 4px; }
 .steps .failed { border-color: var(--bad); color: var(--bad); font-weight: 600; }
 
 /* Cards: one icon, one short text. The line of the border and the icon show the kind. */
-.cards { display: grid; grid-template-columns: repeat(auto-fill, minmax(min(100%, 260px), 1fr)); gap: 8px; margin: 8px 0 0; }
+.cards { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 260px), 1fr)); gap: 8px; margin: 8px 0 0; }
 .card { display: grid; grid-template-columns: 16px minmax(0, 1fr); gap: 0 10px; align-content: start; padding: 10px 12px; border: 1px solid var(--line); border-radius: 6px; background: var(--raised); line-height: 1.5; }
 .card .icon { margin-top: 3px; }
 .card small { grid-column: 2; color: var(--muted); font-size: 13px; }
@@ -129,7 +129,8 @@ h3 + p { margin-top: 4px; }
 .node small.good { color: var(--good); }
 .node small.warn { color: var(--warn); }
 .node small.bad { color: var(--bad); }
-.node .path { display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+/* A long path loses its start, because the end shows the difference. */
+.node .path { display: block; overflow: hidden; direction: rtl; text-align: left; text-overflow: ellipsis; white-space: nowrap; }
 .node .key .icon { margin-top: 1px; }
 .node.A { border-color: var(--created); background: color-mix(in srgb, var(--created) 14%, var(--bg)); }
 .node.M { border-color: var(--changed); background: color-mix(in srgb, var(--changed) 14%, var(--bg)); }
@@ -139,7 +140,10 @@ h3 + p { margin-top: 4px; }
 .lanes > svg path { fill: none; stroke: var(--control); stroke-width: 1.5; }
 .tracing .lanes > svg path { opacity: 0.25; }
 .tracing .lanes > svg path.near { opacity: 1; stroke: var(--accent); stroke-width: 2; }
-.readout { min-height: 76px; margin-top: 10px; max-width: 80ch; }
+.readout { margin-top: 10px; }
+.readout > * { max-width: 80ch; }
+/* The text of the selected box stays in view, also when the map is higher than the window. */
+.tracing .readout { position: sticky; bottom: 0; z-index: 1; max-height: 40vh; padding: 10px 14px 12px; overflow-y: auto; border: 1px solid var(--accent); border-radius: 6px; background: var(--raised); }
 .readout b { display: block; font-weight: 600; }
 
 .bars { display: grid; grid-template-columns: max-content minmax(60px, 1fr) max-content max-content; gap: 6px 12px; align-items: center; margin-top: 8px; font-size: 13px; font-variant-numeric: tabular-nums; }
@@ -152,7 +156,8 @@ h3 + p { margin-top: 4px; }
 .marked li { display: grid; grid-template-columns: 16px minmax(0, 1fr); gap: 0 10px; }
 .marked .icon { margin-top: 4px; color: var(--muted); }
 .asText { margin-top: 28px; padding-top: 14px; border-top: 1px solid var(--line); }
-.asText > summary { color: var(--accent); }
+.asText > summary, .facts-found > summary { color: var(--accent); }
+.facts-found { margin-top: 24px; }
 .asText > div { max-width: 80ch; }
 .columns { display: grid; gap: 24px 40px; margin-top: 28px; }
 .columns > div { min-width: 0; }
@@ -170,6 +175,7 @@ pre { max-height: 320px; margin: 6px 0; padding: 12px; overflow: auto; border-ra
 summary { cursor: pointer; }
 @container (min-width: 500px) {
   .lanes { grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 0 32px; }
+  .linked { display: none; }
   .lanes > svg { position: absolute; inset: 0; display: block; width: 100%; height: 100%; pointer-events: none; }
 }
 @container (max-width: 499px) { .steps .icon { display: none; } }
@@ -181,6 +187,8 @@ summary { cursor: pointer; }
   main { display: flex; flex-direction: column; height: 100vh; }
   .work { display: grid; flex: 1; grid-template-columns: 340px minmax(0, 1fr); gap: 24px; min-height: 0; }
   #board, #detail { overflow-y: auto; }
+  /* A redraw replaces the rows. Without this line, the browser then moves the list. */
+  #board { overflow-anchor: none; }
   #board { margin-left: -12px; padding: 20px 8px 24px 0; }
   #detail { margin: 16px 0; }
 }
@@ -371,9 +379,10 @@ function planGraph(body) {
   const plan = body.plan || {}, result = body.result, report = new Map(many(result && result.report && result.report.steps).map(step => [step.number, step]));
   const tests = many(plan.tests), testFiles = new Set(tests.map(test => clean(test.file)));
   const changed = new Map(many(result && result.files).map(([state, path]) => [clean(path), state]));
-  const links = [], files = new Map();
+  const links = [], ties = [], files = new Map();
   const needs = many(plan.requirements).map(item => {
     const own = tests.filter(test => test.requirement === item.id);
+    own.forEach(test => ties.push(["r:" + item.id, "f:" + clean(test.file)]));
     return { key: "r:" + item.id, mark: item.id, name: item.text, foot: own.length ? ["", "test", plural(own.length, "test")] : ["warn", "alert", "No test"],
       head: item.id, text: [item.text, ...own.map(test => "Test: " + test.check)], files: own.map(test => test.file) };
   });
@@ -392,13 +401,15 @@ function planGraph(body) {
     return { key: "f:" + path, icon: testFiles.has(path) ? "test" : "file", name: path.slice(cut), path: path.slice(0, cut), style: state || (result ? "none" : ""),
       foot: words && [strange ? "warn" : "", strange ? "alert" : { A: "check", M: "change", D: "cross" }[state] || "ban", words], head: path.slice(cut), text: [words && words + "."], files: [path] };
   });
-  return { left: needs, middle: steps, right: boxes, links, hidden: Math.max(0, others.length - EXTRA_FILES) };
+  return { left: needs, middle: steps, right: boxes, links, ties, hidden: Math.max(0, others.length - EXTRA_FILES) };
 }
 // Follow the lines from one box to the results on the left and to the files on the right.
-function trace(links, key) {
+// A requirement and the file of its test are near each other without a line.
+function trace({ links, ties }, key) {
   const near = new Set([key]), lines = new Set();
   const walk = (from, to) => { let grows = true, side = new Set([key]); while (grows) { grows = false; links.forEach((link, index) => { if (side.has(link[from]) && !lines.has(index)) { lines.add(index); side.add(link[to]); near.add(link[to]); grows = true; } }); } };
   walk(0, 1); walk(1, 0);
+  ties.forEach(([need, file]) => { if (key === need) near.add(file); if (key === file) near.add(need); });
   return { near, lines };
 }
 let sizes = null;
@@ -416,8 +427,9 @@ function placeGraph(task) {
     if (place.line) box.at.push(place.line);
     box.text.push((place.line ? "Line " + place.line + ": " : "") + place.reason);
   });
+  boxes.forEach((box, path) => { box.text.push(...many(task.draft.findings).filter(text => text.includes(path))); });
   boxes.forEach(box => { if (box.at.length) box.foot = ["", "pin", (box.at.length > 1 ? "Lines " : "Line ") + box.at.join(", ")]; });
-  return { left: [{ key: root, icon: TYPE_ICONS[task.type] || "box", name: task.title, head: task.title, text: [], files: [] }], middle: [...folders.values()], right: [...boxes.values()], links, hidden: 0 };
+  return { left: [{ key: root, icon: TYPE_ICONS[task.type] || "box", name: task.title, head: task.title, text: [], files: [] }], middle: [...folders.values()], right: [...boxes.values()], links, ties: [], hidden: 0 };
 }
 const planMap = body => drawMap(planGraph(body), "Plan map", ["Must be true", "Steps", "Files"], [el("b", null, "Approach"), el("p", null, (body.plan || {}).approach || "")]);
 const placeMap = task => { const graph = placeGraph(task); return drawMap(graph, "Places in the code", ["Request", "Folders", "Files"], [el("p", { class: "muted" }, "The bot found " + plural(graph.right.length, "file") + ". Select a file to see the reason.")]); };
@@ -425,9 +437,9 @@ function drawMap(graph, title, names, start) {
   if (!graph.middle.length) return null;
   const drawing = svg("svg", { "aria-hidden": "true" }), readout = el("div", { class: "readout", role: "status" }), buttons = new Map();
   const node = item => {
-    const button = el("button", { class: "node " + (item.style || ""), type: "button", "aria-pressed": "false", onclick: () => { traced = traced === item.key ? null : item.key; show(); } },
+    const button = el("button", { class: "node " + (item.style || ""), type: "button", "aria-pressed": "false", onclick: () => { traced = traced === item.key ? null : item.key; show(); uncover(button); } },
       el("span", { class: "key" }, item.icon ? icon(item.icon) : item.mark), el("span", { class: "name" }, item.name),
-      item.path ? el("small", null, el("span", { class: "path" }, item.path)) : null,
+      item.path ? el("small", null, el("span", { class: "path" }, el("bdi", { dir: "ltr" }, item.path))) : null,
       item.foot ? el("small", { class: item.foot[0] }, icon(item.foot[1]), item.foot[2]) : null);
     buttons.set(item.key, button);
     return button;
@@ -439,11 +451,17 @@ function drawMap(graph, title, names, start) {
   const all = new Map([...graph.left, ...graph.middle, ...graph.right].map(item => [item.key, item]));
   let paths = [];
   function show() {
-    const item = all.get(traced), { near, lines } = item ? trace(graph.links, traced) : { near: new Set(), lines: new Set() };
+    const item = all.get(traced), { near, lines } = item ? trace(graph, traced) : { near: new Set(), lines: new Set() };
     figure.classList.toggle("tracing", Boolean(item));
     buttons.forEach((button, key) => { button.setAttribute("aria-pressed", String(key === traced)); button.classList.toggle("near", near.has(key)); });
     paths.forEach((path, index) => path.classList.toggle("near", lines.has(index)));
-    readout.replaceChildren(...item ? [el("b", null, item.head), ...item.text.filter(Boolean).map(text => el("p", null, text)), files(item.files)].filter(Boolean) : start);
+    readout.replaceChildren(...item ? [el("b", null, item.head), ...item.text.filter(Boolean).map(text => el("p", null, text)), files(item.files),
+      near.size > 1 ? el("p", { class: "linked muted" }, "Linked: " + [...near].filter(key => key !== traced && all.has(key)).map(key => all.get(key).head).join("; ")) : null].filter(Boolean) : start);
+  }
+  // Move the page if the text of the box covers the box.
+  function uncover(button) {
+    const covered = button.getBoundingClientRect().bottom + 12 - readout.getBoundingClientRect().top;
+    if (traced && covered > 0) (matchMedia("(min-width: 900px)").matches ? panel : document.scrollingElement).scrollBy(0, covered);
   }
   function draw() {
     const base = lanes.getBoundingClientRect(), box = key => buttons.get(key).getBoundingClientRect();
@@ -509,6 +527,10 @@ function request(draft) {
   if (!draft.form || rows.length < 2) return lines("Task", draft.what);
   return [el("h4", null, "Task"), el("dl", { class: "form" }, rows.map(([name, value]) => [el("dt", null, name), el("dd", { class: "text" }, value)]))];
 }
+function findings(draft) {
+  const facts = many(draft.findings);
+  return facts.length ? el("details", { class: "facts-found" }, el("summary", null, "Found in the code: " + plural(facts.length, "note")), list(facts)) : null;
+}
 function needs(task) {
   const missing = many(task.draft && task.draft.missing);
   const questions = task.plan ? many(task.plan.plan && task.plan.plan.questions) : many(task.draft && task.draft.questions).slice(missing.length);
@@ -538,7 +560,7 @@ function drawDetail(task) {
     cards("Warnings", warnings.map(text => card("alert", "warning", text))),
     ...cards("Causes", causes),
     el("div", { class: "columns" },
-      el("div", null, request(draft), body ? null : marked("Found in the code", "check", draft.findings), body ? costs(body) : null),
+      el("div", null, request(draft), body ? null : findings(draft), body ? costs(body) : null),
       el("div", null, body ? [marked("Risks", "alert", plan.risks), marked("Not in scope", "ban", plan.not_in_scope)] : null, reason)),
     body ? planText(task, body) : null,
   ].flat().filter(Boolean));
