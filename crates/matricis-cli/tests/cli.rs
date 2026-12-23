@@ -175,7 +175,7 @@ fn install_then_uninstall_round_trip() {
     // The script of an older version goes away. Only Windows has shortcuts.
     assert!(!sandbox.startup().join("matricisd.vbs").exists());
     assert_eq!(
-        sandbox.startup().join("Matricis.lnk").is_file(),
+        sandbox.startup().join("Matricis at logon.lnk").is_file(),
         cfg!(windows)
     );
     assert!(sandbox.bin().join("intake").join("intake.py").is_file());
@@ -232,7 +232,7 @@ fn install_then_uninstall_round_trip() {
         serde_json::from_str::<Value>(WEEK0_SETTINGS).unwrap()
     );
     assert_eq!(read_json(&sandbox.codex()), json!({}));
-    assert!(!sandbox.startup().join("Matricis.lnk").exists());
+    assert!(!sandbox.startup().join("Matricis at logon.lnk").exists());
     assert!(
         sandbox.bin().join("matricisd.exe").is_file(),
         "programs stay"

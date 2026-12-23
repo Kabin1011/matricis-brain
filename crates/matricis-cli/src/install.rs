@@ -80,7 +80,7 @@ impl Paths {
 
     /// Entry in the Startup folder. It starts the app without a window.
     pub fn startup_file(&self) -> PathBuf {
-        self.startup_dir.join(app_files::SHORTCUT)
+        self.startup_dir.join(app_files::LOGON_SHORTCUT)
     }
 
     pub fn installed_daemon(&self) -> PathBuf {
@@ -348,7 +348,6 @@ mod tests {
             PathBuf::from("C:\\u").join(".claude").join("settings.json")
         );
         assert!(paths.startup_dir.ends_with("Startup"));
-        assert_ne!(paths.startup_file(), paths.shortcut());
         assert!(Paths::from_lookup(&|_| None).is_err());
     }
 

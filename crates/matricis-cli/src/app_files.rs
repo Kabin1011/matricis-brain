@@ -36,6 +36,8 @@ pub const BOT_FILES: [(&str, &str); 22] = bot_files![
 ];
 
 pub const SHORTCUT: &str = "Matricis.lnk";
+/// A different name, so that a search in the Start Menu does not find two entries "Matricis".
+pub const LOGON_SHORTCUT: &str = "Matricis at logon.lnk";
 
 /// Write the files of the bot into `dir`.
 pub fn write_bot(dir: &Path) -> Result<(), String> {

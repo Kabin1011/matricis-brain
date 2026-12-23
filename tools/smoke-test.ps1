@@ -57,7 +57,7 @@ try {
     Assert (Select-String -Quiet 'matricis-hook.exe' $env:MATRICIS_CODEX_HOOKS) 'Codex has the hooks'
     Assert (-not (Test-Path (Join-Path $start 'matricisd.vbs'))) 'the old start script is gone'
     $shell = New-Object -ComObject WScript.Shell
-    $link = $shell.CreateShortcut((Join-Path $start 'Matricis.lnk'))
+    $link = $shell.CreateShortcut((Join-Path $start 'Matricis at logon.lnk'))
     Assert ($link.TargetPath -eq (Join-Path $bin 'matricis-tray.exe') -and $link.Arguments -eq '--background') 'the app starts at logon'
     Assert (Test-Path (Join-Path $root 'Start Menu\Programs\Matricis.lnk')) 'the Start Menu has the app'
     Wait-For 'the window is open' { (Get-App).MainWindowTitle -eq 'Matricis' }
@@ -101,7 +101,7 @@ try {
     Write-Host '== uninstall'
     Assert ((Invoke-Program (Join-Path $bin 'matricis.exe') 'uninstall') -eq 0) 'the uninstall succeeds'
     Assert (-not (Select-String -Quiet 'matricis-hook.exe' $env:MATRICIS_CLAUDE_SETTINGS)) 'the hooks are gone'
-    Assert (-not (Test-Path (Join-Path $start 'Matricis.lnk'))) 'the start at logon is gone'
+    Assert (-not (Test-Path (Join-Path $start 'Matricis at logon.lnk'))) 'the start at logon is gone'
     $crash = Join-Path $data 'app.log'
     Assert (-not (Test-Path $crash)) 'the app had no crash'
 }
