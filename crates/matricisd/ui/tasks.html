@@ -175,7 +175,6 @@ pre { max-height: 320px; margin: 6px 0; padding: 12px; overflow: auto; border-ra
 summary { cursor: pointer; }
 @container (min-width: 500px) {
   .lanes { grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 0 32px; }
-  .linked { display: none; }
   .lanes > svg { position: absolute; inset: 0; display: block; width: 100%; height: 100%; pointer-events: none; }
 }
 @container (max-width: 499px) { .steps .icon { display: none; } }
@@ -189,6 +188,8 @@ summary { cursor: pointer; }
   #board, #detail { overflow-y: auto; }
   /* A redraw replaces the rows. Without this line, the browser then moves the list. */
   #board { overflow-anchor: none; }
+  /* The bottom padding of the pane is not a part of the area of a sticky box. */
+  .tracing .readout { bottom: -40px; }
   #board { margin-left: -12px; padding: 20px 8px 24px 0; }
   #detail { margin: 16px 0; }
 }
@@ -456,12 +457,14 @@ function drawMap(graph, title, names, start) {
     buttons.forEach((button, key) => { button.setAttribute("aria-pressed", String(key === traced)); button.classList.toggle("near", near.has(key)); });
     paths.forEach((path, index) => path.classList.toggle("near", lines.has(index)));
     readout.replaceChildren(...item ? [el("b", null, item.head), ...item.text.filter(Boolean).map(text => el("p", null, text)), files(item.files),
-      near.size > 1 ? el("p", { class: "linked muted" }, "Linked: " + [...near].filter(key => key !== traced && all.has(key)).map(key => all.get(key).head).join("; ")) : null].filter(Boolean) : start);
+      near.size > 1 ? el("p", { class: "muted" }, "Linked: " + [...near].filter(key => key !== traced && all.has(key)).map(key => key.startsWith("s:") ? "step " + all.get(key).mark : all.get(key).head).join(", ")) : null].filter(Boolean) : start);
   }
   // Move the page if the text of the box covers the box.
   function uncover(button) {
-    const covered = button.getBoundingClientRect().bottom + 12 - readout.getBoundingClientRect().top;
-    if (traced && covered > 0) (matchMedia("(min-width: 900px)").matches ? panel : document.scrollingElement).scrollBy(0, covered);
+    const wide = matchMedia("(min-width: 900px)").matches, end = wide ? panel.getBoundingClientRect().bottom : innerHeight;
+    // At the start of the map, the browser cannot hold the text at the bottom yet. Use its final position.
+    const covered = button.getBoundingClientRect().bottom + 12 - Math.min(readout.getBoundingClientRect().top, end - readout.offsetHeight);
+    if (traced && covered > 0) (wide ? panel : document.scrollingElement).scrollBy(0, covered);
   }
   function draw() {
     const base = lanes.getBoundingClientRect(), box = key => buttons.get(key).getBoundingClientRect();
@@ -535,9 +538,10 @@ function needs(task) {
   const missing = many(task.draft && task.draft.missing);
   const questions = task.plan ? many(task.plan.plan && task.plan.plan.questions) : many(task.draft && task.draft.questions).slice(missing.length);
   if (task.column !== "waiting" || !(missing.length || questions.length)) return null;
-  const sorted = [...questions].sort((a, b) => Number(Boolean(b.blocking)) - Number(Boolean(a.blocking)));
-  return el("div", { class: "ask" }, el("h4", null, "Needs an answer. Reply to the card in Telegram."), el("div", { class: "cards" },
-    sorted.map(item => item.blocking ? card("stop", "stops", item.text, "Stops the work") : card("question", "", item.text)), missing.map(label => card("box", "maybe", label, "Empty field"))));
+  const stops = questions.filter(item => item.blocking), others = questions.filter(item => !item.blocking);
+  return el("div", { class: "ask" }, el("h4", null, "Needs an answer. Reply to the card in Telegram."),
+    stops.length ? el("div", { class: "cards" }, stops.map(item => card("stop", "stops", item.text, "Stops the work"))) : null,
+    others.length || missing.length ? el("div", { class: "cards" }, others.map(item => card("question", "", item.text)), missing.map(label => card("box", "maybe", label, "Empty field"))) : null);
 }
 function drawDetail(task) {
   const draft = task.draft || {}, body = task.plan, plan = (body && body.plan) || {};
