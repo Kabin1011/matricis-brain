@@ -25,6 +25,8 @@ First, copy the chat into "messages", in order, with ids m1, m2 and so on.
   Copy important labels exactly. Use an empty string when the message has no picture.
 - "sender": in most chat apps, the messages on the right side are from the owner.
 - "cut": true when the edge of the screenshot hides a part of the text. Do not guess the hidden part.
+A note from the owner on a picture is not a chat message. Do not copy it into "messages". Obey it only when it
+says how to write the drafts, for example which problem to use.
 A new screenshot can repeat the last messages of the one before it. Copy such a message one time.
 
 Then write "drafts". Make one draft for each separate problem or request.
@@ -93,14 +95,19 @@ def run(store: Store, config: Config, ask=claude_cli.ask) -> tuple[list[int], li
     if not items:
         return [], []
     pictures = [item["picture"] for item in items if item["picture"]]
-    texts = [item["text"] for item in items if item["text"]]
+    texts = [item["text"] for item in items if item["text"] and not item["picture"]]
+    notes = [item["text"] for item in items if item["text"] and item["picture"]]
     text = f"There are {len(pictures)} screenshots."
+    if notes:
+        text += "\nThe owner wrote these notes on the pictures:\n" + "\n---\n".join(notes)
     if texts:
         text += "\nText that the owner copied or forwarded from the chat:\n" + "\n---\n".join(texts)
     result, stats = ask(EXTRACT_PROMPT, text, pictures, model.EXTRACT_SCHEMA, model=config.model)
     all_stats = [dict(stats, step="extract")]
     messages, drafts = result["messages"], result["drafts"]
     warnings = model.check_extract(result)
+    # A note can ask for work. Do not let it disappear without an answer.
+    warnings += [f"Your note: {note} (This tool only writes drafts. It starts no work.)" for note in notes]
     commit = ""
     if config.repo and drafts:
         commit, folder = repository.export(config.repo, config.ref, store.folder / "source", config.skip)

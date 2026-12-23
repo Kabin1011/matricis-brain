@@ -223,6 +223,17 @@ class PipelineTests(Base):
         self.assertEqual(row["draft"]["findings"], ["src/clock.py adds one hour."])
         self.assertEqual((row["quotes"], row["draft"]["size"]), (["đồng hồ bị trễ"], "S"))
 
+    def test_note_on_a_picture_is_not_chat_text_and_gets_an_answer(self):
+        self.store.add_item("do only the first one", PNG)
+        self.store.add_item("đồng hồ bị trễ", None)
+        ask = FakeClaude(extraction())
+        _, warnings = pipeline.run(self.store, pipeline.Config(), ask)
+        notes, chat = ask.calls[0]["text"].split("Text that the owner copied")
+        self.assertIn("do only the first one", notes)
+        self.assertIn("đồng hồ bị trễ", chat)
+        self.assertNotIn("do only the first one", chat)
+        self.assertIn("It starts no work", warnings[0])
+
     def test_messages_stay_when_a_step_fails(self):
         self.store.add_item("x", None)
         config = pipeline.Config(self.make_repo(), "main")

@@ -43,7 +43,11 @@ Run 2 used the same screenshots, so it shows that the repairs work. It is not a 
   A third live run with this option, on 23 December 2026, named no build output.
 - The third run read a small product name in a screenshot incorrectly. Send a screenshot as a file, not as a photo,
   because Telegram makes photos smaller. Check names before you approve a draft.
-- The bot passed its tests against a local copy of the Bot API. It did not run against Telegram.
+- Three runs gave three different code locations for the cause of one request. Check a cause before you repair it.
+- The first version ignored a note that the owner wrote on a picture. The bot now answers such a note.
+
+The bot ran against Telegram for the first time on 23 December 2026. It got five pictures from the phone,
+and it sent four cards 65 seconds after the last picture.
 
 ## Run
 
