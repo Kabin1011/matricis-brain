@@ -22,7 +22,7 @@ The owner used the bot in one direction only: a message became a task. Data from
 | Sends the answers | Changes the task or the plan one time, with all answers. It can then start the research and the plan. |
 | Selects **All 7 questions in one list** below `/tasks`, or asks for the list in own words | Sends all open questions of all tasks as plain text that the owner can copy. Each question has a number and its ready answers. |
 | Sends one reply, for example the words of the boss, or "1a 2b" | Puts each part below its question and shows all answers. The owner changes an answer, or sends all of them to the tasks with one button. |
-| Types a question, or uses `/ask` or **Ask Claude** | Answers in a few seconds. For a question about code, it reads one commit and names the places. |
+| Types a question, or selects **Ask Claude** below a new message | Answers in a few seconds. For a question about code, it reads one commit and names the places. |
 | Selects **Web research** below an answer | Starts research (D-030). |
 
 The window of the app has the same functions: "Ask Claude" in the sidebar, a form for the questions of a task, and
@@ -48,6 +48,24 @@ The window of the app has the same functions: "Ask Claude" in the sidebar, a for
   4. A short text that looks like a question goes to step 1. Step 1 can say that it is work. Then the usual question comes.
   Each answer to a typed text has the button "Not a question. Make a task", and the inbox question has "Ask Claude".
 - The app gives a question to the bot as the order `ask`. The bot takes it directly from its input, and not after its present job.
+
+## Commands
+
+The bot has two commands, `/tasks` and `/help` (D-038). The names before that, for example `/ask` and `/research`, get a short
+answer and make no work. The table shows how to do the same work now.
+
+| Before | Now |
+|---|---|
+| `/ask` and the button "Ask Claude" below the text box | Type the question. |
+| `/research`, `/notion` | Send the text, then select "Web research" or "Update Notion". |
+| `/notion nhớ: ...` | Send `nhớ: ...`, then select "Update Notion". |
+| `/forms` | `/help`, then "Forms for requester". |
+| `/repos` | "Repositories" in the window. The message about a new repository has a button that hides it. |
+| `/compare` | The bot compares new tasks without a command. |
+| `/read` | The bot asks what a new message is for. |
+
+Limit: with only one repository, the bot asks no question about a new message. "Web research" and "Update Notion" for a new
+message are then only in the window.
 
 ## Rules
 

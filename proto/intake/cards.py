@@ -20,42 +20,30 @@ STATE = {"approved": "ĐÃ DUYỆT", "rejected": "ĐÃ BỎ", "replaced": "ĐÃ 
 TYPE = {"bug": "Lỗi", "change": "Thay đổi", "investigate": "Cần điều tra", "question": "Câu hỏi"}
 
 HELP = ("Gửi hoặc chia sẻ tin của sếp vào đây: chữ, ảnh chụp, file chữ. Tôi hỏi ngay các tin đó là việc gì, "
-        "và làm khi bạn chọn.\n\n"
-        "/tasks: các task đang mở. Bấm một task để duyệt, trả lời câu hỏi của nó, hoặc bỏ.\n"
-        "/ask câu hỏi: hỏi tôi về tiến độ, về một repo, hoặc cách làm một việc. Bạn cũng có thể gõ thẳng câu hỏi. "
-        "Tôi trả lời cả khi đang bận, và không sửa gì. Bảo tôi \"gom hết câu hỏi\" thì tôi gửi mọi câu hỏi đang mở, "
-        "rồi bạn trả lời lại trong một tin.\n"
-        "/research câu hỏi: tìm hiểu trên web, có nguồn.\n"
-        "/notion việc cần đổi: tôi soạn thay đổi, bạn duyệt rồi tôi mới ghi.\n"
-        "/forms: hai mẫu để sếp điền (báo lỗi, đề xuất thay đổi).\n"
-        "/repos: các repo để giao task, ẩn hoặc hiện.\n"
-        "/compare: so lại ngay các task đang mở (tôi cũng tự so khi có task mới).\n\n"
+        "và làm khi bạn chọn: task cho một repo, tìm trên web, hoặc cập nhật Notion.\n\n"
+        "Muốn hỏi thì gõ thẳng, không cần lệnh. Tôi trả lời cả khi đang bận, và không sửa gì. Ví dụ:\n"
+        "• Task nào nên làm trước?\n"
+        "• Gom hết câu hỏi của các task để tôi đi hỏi sếp. (Có câu trả lời thì gửi lại trong một tin.)\n"
+        "• Tuần này repo có gì mới?\n"
+        "• Nên dùng Stripe hay Paddle?\n\n"
+        "Bấm Tasks để xem các task đang mở. Bấm một task để duyệt, trả lời câu hỏi của nó, hoặc bỏ.\n"
         "Muốn sửa một thẻ: trả lời (reply) vào thẻ, nói cần sửa gì.\n"
+        "Tin bắt đầu bằng \"nhớ:\" rồi chọn Update Notion: tôi nhớ ghi chú đó cho mọi lần cập nhật Notion.\n"
+        "Ẩn hoặc hiện repo: trong app trên máy tính.\n\n"
         "Tôi chỉ sửa code sau khi bạn duyệt plan, và chỉ ghi vào Notion sau khi bạn duyệt thay đổi.")
-# The menu of Telegram.
-COMMANDS = (("tasks", "Show the open tasks"), ("ask", "Ask Claude a question"),
-            ("research", "Research a question on the web"), ("notion", "Prepare a change in Notion"),
-            ("forms", "Get the forms for a requester"), ("repos", "Show or hide repositories"),
-            ("compare", "Find tasks that are the same"), ("read", "Read the new messages now"), ("help", "Show the instructions"))
-# The names before D-035. They continue to work.
-OLD_COMMANDS = {"/viec": "/tasks", "/cho": "/tasks", "/hoi": "/ask", "/tim": "/research", "/mau": "/forms", "/repo": "/repos",
-                "/trung": "/compare", "/xong": "/read"}
-ERRAND_COMMANDS = {"/research": "research", "/notion": "notion"}
-# The two buttons that stay below the text box of Telegram.
+# The menu of Telegram. The owner wants no more commands: a typed text does the other work (D-038).
+COMMANDS = (("tasks", "Show the open tasks"), ("help", "Show the instructions"))
+NO_COMMAND = "Tôi chỉ còn hai lệnh: /tasks và /help. Việc khác thì gõ thẳng, không cần dấu /."
 SHOW_TASKS, ASK = "Tasks", "Ask Claude"
-KEYBOARD = {"keyboard": [[{"text": SHOW_TASKS}, {"text": ASK}]], "resize_keyboard": True, "is_persistent": True}
-NEWS = ("Bản mới có thêm hai việc, ở hai nút dưới ô nhập:\n\n"
-        "• Tasks: xem các task đang mở. Bấm một task để duyệt, bỏ, hoặc trả lời từng câu hỏi của nó bằng nút.\n"
-        "• Ask Claude: hỏi về tiến độ, về code của một repo, hoặc cách làm. Bạn cũng có thể gõ thẳng câu hỏi. Tôi chỉ đọc và trả lời.\n\n"
-        "Các lệnh và nút giờ dùng tiếng Anh. Lệnh cũ như /viec vẫn chạy.")
+# The button that stays below the text box of Telegram.
+KEYBOARD = {"keyboard": [[{"text": SHOW_TASKS}]], "resize_keyboard": True, "is_persistent": True}
+NEWS = ("Bản mới:\n\n"
+        "• Nút Tasks dưới ô nhập: xem các task đang mở. Bấm một task để duyệt, bỏ, hoặc trả lời từng câu hỏi của nó.\n"
+        "• Gõ thẳng câu hỏi về tiến độ, về code của một repo, hoặc cách làm. Tôi chỉ đọc và trả lời.\n"
+        "• Gõ \"gom hết câu hỏi\" để lấy mọi câu hỏi đang mở đi hỏi sếp, rồi gửi lại câu trả lời trong một tin.\n\n"
+        "Chỉ còn hai lệnh: /tasks và /help.")
 ERRANDS_OF_INBOX = {"web": "research", "notion": "notion"}
-ERRAND_HELP = {
-    "research": "Gõ câu hỏi ngay sau lệnh. Ví dụ: /research nên dùng Stripe hay Paddle cho SaaS ở Úc?",
-    "notion": ("Gõ việc cần đổi ngay sau lệnh. Ví dụ: /notion chuyển task đăng nhập sang Done\n\n"
-               "Tạo trang mới thì nói luôn chỗ lưu. Ví dụ: /notion tạo trang Ghi chú họp trong Sprint. Không nói thì tôi hỏi lại.\n\n"
-               "Để tôi khỏi hỏi lại, ghi chú một lần. Ví dụ: /notion nhớ: task của tôi ở database Sprint, người làm là An"),
-}
-REMEMBERED = "Đã nhớ cho mọi lần cập nhật Notion sau này:\n{note}\n\nGõ /notion nhớ: để xoá."
+REMEMBERED = "Đã nhớ cho mọi lần cập nhật Notion sau này:\n{note}\n\nĐể xoá: gõ \"nhớ:\" không kèm gì, rồi chọn Update Notion."
 FORGOTTEN = "Đã xoá ghi chú về Notion."
 CANNOT_READ = {
     "voice": "Tôi chưa nghe được tin thoại. Bạn dùng nút micro của bàn phím để đọc thành chữ nhé.",
@@ -115,8 +103,6 @@ NO_QUESTIONS = "Không có câu hỏi nào."
 CHECK = "Cần bạn xem lại:"
 
 
-COMPARING = "Đang so các task đang mở với nhau. Thường mất dưới một phút."
-NO_REPEATS = "Không thấy task nào trùng nhau."
 JOINED = "Đã gộp vì trùng yêu cầu:"
 JOIN_CLOSED = "Một trong hai task đã được xử lý trước đó, nên không gộp được."
 BOTH_STARTED = ("{key} và {first} có vẻ trùng nhau, nhưng cả hai đã có plan nên tôi không gộp.\nVì sao: {reason}\n"
@@ -125,10 +111,10 @@ SPLIT = "Đã tách ra thành task riêng."
 MOVE_REPO = "{id} thuộc repo nào?"
 MOVING = "{id}: đang chuyển sang {repo} và đọc lại code ở đó."
 NO_REPO = "Không có repo này trong file bot.json."
-NEW_REPOS = "Đã thêm vào danh sách chọn repo, vì bạn đã dùng Claude Code hoặc Codex ở đó:\n{list}\n\nGõ /repos để xem hoặc ẩn."
+NEW_REPOS = "Đã thêm vào danh sách chọn repo, vì bạn đã dùng Claude Code hoặc Codex ở đó:\n{list}\n\nKhông cần thì bấm ẩn ở dưới. Muốn hiện lại, mở app trên máy tính."
 BAD_SETTINGS = "File bot.json có lỗi, nên tôi vẫn dùng cài đặt cũ: {error}"
 ALLOWED = "{repo}: đã cho phép các lệnh. Bấm lại nút Approve plan and build để bắt đầu làm."
-REFUSED = {"old_commands": "Các lệnh đã đổi. Mở /repos hoặc bấm lại nút Approve plan and build để xem lệnh mới.",
+REFUSED = {"old_commands": "Các lệnh đã đổi. Bấm lại nút Approve plan and build để xem lệnh mới.",
            "no_repo": NO_REPO, "closed": CLOSED, "missing": MISSING, "answer_first": ANSWER_FIRST, "join_closed": JOIN_CLOSED}
 
 
@@ -366,7 +352,6 @@ LIST_END = ("Khi có câu trả lời, bấm nút dưới rồi gõ, dán hoặc
             "Tôi ghép vào từng câu và cho bạn xem lại. Bạn bấm gửi thì các task mới đổi.")
 TYPE_ALL = "Gõ, dán hoặc forward tin trả lời vào đây. Một tin trả lời được nhiều câu."
 NO_OPEN = "Không task nào có câu hỏi đang mở."
-MATCHING = "Đang ghép câu trả lời vào từng câu hỏi."
 CHANGED = "Các câu trả lời đã đổi sau tin đó. Bạn xem lại bản này rồi gửi."
 
 
@@ -434,8 +419,6 @@ def review(items: list[dict], ready: dict, row: dict | None = None) -> tuple[str
 
 
 # Questions of the owner to Claude
-ASK_HELP = ("Bạn muốn hỏi gì? Gõ câu hỏi vào đây, ví dụ:\n• Task nào nên làm trước?\n• T-0002 đang vướng gì?\n• Gom hết câu hỏi của các task để tôi đi hỏi sếp.\n"
-            "• Trang Settings của Stride lưu dữ liệu ở đâu?\n• Tuần này repo có gì mới?")
 READS_CODE = "Đang đọc code của {repo}. Thường mất dưới một phút."
 WHICH_REPO = "Câu này cần đọc code. Bạn hỏi về repo nào?"
 NEEDS_WEB = "Câu này cần tìm trên web. Bấm nút dưới, tôi tìm và ghi nguồn."
@@ -515,6 +498,10 @@ def repo_list(rows: list[dict]) -> str:
         state = "đang ẩn" if row["hidden"] else "tự thêm" if row["found"] else "trong bot.json"
         return f"{row['name']} ({state})\n{row['path']}"
     return "\n\n".join(["Các repo để giao task:", *map(line, rows)])
+
+
+def help_buttons() -> dict:
+    return {"inline_keyboard": [[_button("Forms for requester", "forms", 0)]]}
 
 
 def repo_list_buttons(rows: list[dict]) -> dict:

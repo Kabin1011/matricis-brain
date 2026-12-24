@@ -1136,8 +1136,13 @@ class BotTests(BotBase):
             intake.connect(self.root, lambda prompt: "bad", lambda token: self.api)
         self.assertFalse((self.root / "telegram.json").exists())
 
-    def test_blank_forms_command(self):
-        self.push(text="/mau")
+    def test_help_has_the_blank_forms(self):
+        self.push(text="/help")
+        self.bot.step()
+        self.assertEqual(self.texts()[-1], cards.HELP)
+        self.assertIn("forms:0", json.dumps(self.state["sent"][-1][1]["reply_markup"]))
+        self.state["sent"].clear()
+        self.press("forms:0")
         self.bot.step()
         self.assertEqual(self.texts()[1:], [forms.blank(kind) for kind in forms.FIELDS])
 
@@ -1187,11 +1192,11 @@ class BotRepeatTests(BotBase):
         self.assertIn("T-0003 ·", self.texts()[-1])
         self.assertNotIn("Đã được nhắc lại", self.texts("editMessageText")[-1])
 
-    def test_command_joins_the_old_repeats(self):
+    def test_bot_joins_the_old_repeats(self):
         self.read_two_drafts()
         self.send(BUG_FORM)
         self.ask.same = [match("T-0003", "T-0001"), match("T-0002", "T-0001", certain=False)]
-        self.push(text="/trung")
+        self.store.set("compared", "[]")
         self.bot.step()
         self.assertEqual([row["state"] for row in self.store.drafts()], ["draft", "draft", "duplicate"])
         self.assertIn("join:2", self.last_keys())
@@ -1226,25 +1231,16 @@ class BotRepeatTests(BotBase):
         self.assertEqual(len(self.ask.compared), 2)
         self.assertEqual(len(self.texts()), count)
 
-    def test_a_known_doubt_is_shown_again_only_on_the_command(self):
+    def test_a_doubt_is_shown_one_time(self):
         self.read_two_drafts()
         self.ask.same = [match("T-0002", "T-0001", certain=False)]
-        counts = []
-        for command in (None, None, "/trung"):
+        counts = [len(self.texts())]
+        for _ in range(2):
             self.store.set("compared", "[]")
-            if command:
-                self.push(text=command)
             self.bot.step()
             counts.append(len(self.texts()))
-        self.assertEqual(counts[0], counts[1])
-        self.assertGreater(counts[2], counts[1])
-        self.assertNotIn(cards.NO_REPEATS, self.texts())
-
-    def test_command_without_repeats(self):
-        self.read_two_drafts()
-        self.push(text="/trung")
-        self.bot.step()
-        self.assertEqual(self.texts()[-1], cards.NO_REPEATS)
+        self.assertGreater(counts[1], counts[0])
+        self.assertEqual(counts[2], counts[1])
 
 
 class ManyRepoTests(BotBase):
@@ -1655,6 +1651,7 @@ class DiscoverTests(BotBase):
         self.look()
         self.assertEqual(json.loads(self.store.get("repos")), ["stride", "my-app"])
         self.assertIn("my-app: ", self.texts()[-1])
+        self.assertIn("hide:my-app", json.dumps(self.state["sent"][-1][1]["reply_markup"]))
         self.push(text=BUG_FORM)
         self.bot.step()
         self.now += telegram.QUIET_SECONDS
@@ -1728,9 +1725,6 @@ class DiscoverTests(BotBase):
         self.assertEqual(json.loads(self.store.get("repos")), ["stride", "bare"])
         self.assertIsNotNone(self.finder.get("app"), "its tasks can go on")
         self.assertEqual(order("hide", "stride"), "no_repo")
-        self.push(text="/repo")
-        self.bot.step()
-        self.assertIn("app (đang ẩn)", self.texts()[-1])
         self.press("show:app")
         self.bot.step()
         self.assertIn("app", json.loads(self.store.get("repos")))

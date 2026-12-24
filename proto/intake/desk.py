@@ -3,6 +3,7 @@
 A plan or a build can take many minutes, and the bot does one job at a time. The desk runs in the thread that waits
 for Telegram. It keeps each update in the store, and it does only what needs no model and no repository:
   - it asks what new messages are for,
+  - it answers the commands,
   - it says that a pressed button waits for the present job,
   - it shows what the bot does now, and the list of tasks,
   - it goes through the open questions of a task with the owner, or lists the questions of all tasks,
@@ -11,6 +12,7 @@ for Telegram. It keeps each update in the store, and it does only what needs no 
 from __future__ import annotations
 
 import json
+import re
 import time
 
 import board
@@ -28,20 +30,18 @@ FORWARD_SECONDS = 60  # The parts of a forwarded reply come one after the other.
 MOST_ANSWERS = 3  # Tasks that the question about new messages offers.
 
 
-def command(text: str) -> tuple[str, str]:
-    """Return the command of a message with its present name, and the text after it."""
-    if not text.startswith("/"):
-        return "", text
-    name, *rest = text.split(None, 1)
-    name = name.partition("@")[0].lower()
-    return cards.OLD_COMMANDS.get(name, name), rest[0].strip() if rest else ""
+COMMAND = re.compile(r"(/[a-z0-9_]{1,32})(@\w+)?(\s|$)", re.IGNORECASE)
+
+
+def command(text: str) -> str:
+    """Return the command at the start of a message, or "". A path, for example /api/users, is not a command."""
+    found = COMMAND.match(text)
+    return found[1].lower() if found else ""
 
 
 def content(message: dict) -> str:
-    """Return what the bot can read in a message: "command", "reply", "text", "picture", "file" or ""."""
+    """Return what the bot can read in a message: "text", "picture", "file" or ""."""
     document = message.get("document", {})
-    if (message.get("text") or "").startswith("/"):
-        return "command"
     if message.get("photo") or document.get("mime_type", "").startswith("image/"):
         return "picture"
     if document.get("file_name", "").lower().endswith(TEXT_FILES) and document.get("file_size", 0) <= LONGEST_FILE:
@@ -82,7 +82,7 @@ class Desk:
                 kept.append(update)
             elif not self._answer_now(message, update["update_id"]):
                 kept.append(update)
-                asks = asks or (content(message) not in ("", "command") and not self._answers_a_card(message))
+                asks = asks or (content(message) != "" and not self._answers_a_card(message))
         self.store.keep_news(kept, updates[-1]["update_id"] + 1 if updates else 0)
         if asks and self.many():
             self.offer()
@@ -94,15 +94,14 @@ class Desk:
     def _answer_now(self, message: dict, update_id: int) -> bool:
         """Answer a message that needs no work of the bot. Return False for the other messages."""
         text = (message.get("text") or "").strip()
-        name, rest = command(text)
+        name = "" if "forward_origin" in message else command(text)  # Another person does not give commands.
         if name == "/tasks" or text == cards.SHOW_TASKS:
             self.status()
-        elif name == "/ask" and rest:
-            self._ask(rest, message, update_id, sure=True)
-        elif name == "/ask" or text == cards.ASK:
-            self._expect({"for": "talk"})
-            self._send(cards.ASK_HELP)
-        elif name or not text:
+        elif name in ("/start", "/help"):
+            self._send(cards.HELP, reply_markup=cards.KEYBOARD if name == "/start" else cards.help_buttons())
+        elif name:
+            self._send(cards.NO_COMMAND)
+        elif not text:
             return False
         else:
             return self._typed(text, message, update_id)
@@ -128,8 +127,6 @@ class Desk:
             self._ask(text, message, update_id, sure=True, about=row["id"], key=key, change=board.is_open(row))
         elif card and self._answers_a_card(message):
             return False
-        elif waits.get("for") == "talk" and self_made:
-            self._ask(text, message, update_id, sure=True)
         elif waits.get("for") == "answer" and self_made:
             self._own_answer(waits["key"], waits["index"], text)
         elif self_made and talk.wants_list(text):
@@ -189,7 +186,7 @@ class Desk:
         """Return the number of messages in the inbox, with the ones that the bot did not take yet."""
         new = [update["message"] for update in self.store.news() if "message" in update and self.mine(update)]
         return self.store.waiting_count() + sum(
-            content(message) not in ("", "command") and not self._answers_a_card(message) for message in new)
+            content(message) != "" and not self._answers_a_card(message) for message in new)
 
     def offer(self) -> None:
         """Ask what the messages in the inbox are for. There is one question only, below the newest message."""
