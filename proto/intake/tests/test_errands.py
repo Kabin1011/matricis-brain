@@ -523,6 +523,27 @@ class NotionTests(ErrandBase):
         row = self.ask_for("tạo trang thử ở Shop Team", new_page("Shop Team"))
         self.assertEqual((row["calls"], row["ask_place"]), ([], True), "the owner named a place, but the call has none")
 
+    def test_lost_words_of_the_name_come_back(self):
+        """Regression: the owner wrote "tên thử Matricis", and the model made the page "Matricis"."""
+        for words, title, name in [
+            ("tạo trang tên thử Matricis, nội dung: xin chào", "Matricis", "thử Matricis"),
+            ("tạo trang tên là Thử Matricis trong Sprint Work", "Matricis", "Thử Matricis"),
+            ('create a page called "test Matricis" on Shop Team', "Matricis", "test Matricis"),
+            ("tạo trang tên trang là Matricis", "Matricis", "Matricis"),
+            ("đặt tên cho nó là Matricis", "Matricis", "Matricis"),
+            ("tạo trang tên Matricis cho team", "Matricis", "Matricis"),
+            ("tạo trang tên thử Matricis", "Ghi chú", "Ghi chú"),
+            ("trang A tên thử X, trang B tên thử Y", "X", "X"),
+            ("tạo trang ghi chú họp", "họp", "họp"),
+        ]:
+            with self.subTest(words=words):
+                made = {"tool": notion.PREFIX + "create-pages", "input": {"pages": [{"properties": {"Work Item": title, "Status": "Done"}}]}}
+                notion.keep_name(made, words)
+                self.assertEqual(made["input"]["pages"][0]["properties"], {"Work Item": name, "Status": "Done"})
+        row = self.ask_for("tạo trang tên thử Matricis ở Shop Team", new_page("Shop Team", {"page_id": HOME}, title="Matricis"))
+        self.assertIn("Tên trang: thử Matricis", self.texts()[-1])
+        self.assertEqual(notion.title(row["calls"][0]), "thử Matricis")
+
     def test_note_about_the_workspace_can_name_the_place(self):
         self.send("/notion nhớ: trang mới để ở Shop Team")
         self.assertEqual(len(self.ask_for("tạo trang thử", new_page("Shop Team", {"page_id": HOME}))["calls"]), 1)

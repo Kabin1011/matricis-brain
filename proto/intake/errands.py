@@ -297,6 +297,7 @@ def proposal(result: dict, trace: list[dict], words: str) -> dict:
             raise ClaudeError("Notion took a change before the approval. Look at the history of the page in Notion.")
         # In the background, Notion gives no result. The bot must know the result and the address of the page.
         call = {"tool": call["tool"], "input": {key: value for key, value in call["input"].items() if key != "allow_async"}}
+        notion.keep_name(call, words)
         if call not in made:
             made.append(call)
     names, named = notion.known(trace), notion.names_place(result["place"], words)

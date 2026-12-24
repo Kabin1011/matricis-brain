@@ -46,6 +46,9 @@ PRIVATE = "private"  # The place of a new page without a parent.
 _NO_PLACE = set("""a an the to on in into of my me for new page pages note entry create make add write save put call called named
 notion workspace tạo ra thêm viết ghi lưu một 1 trang mới tên là vào lên ở trên trong của tôi mình cho""".split())
 _PRIVATE = re.compile(r"\b(?:trang|bản|page|mục) (?:riêng|private|nháp|cá nhân)\b|\b(?:private|personal|draft) (?:page|section)\b")
+# The name of a new page in a request: tạo trang tên thử A trong B, create a page called "A" in B.
+_NAME = re.compile(r"""\b(?:tên(?:\s+trang)?(?:\s+là)?|gọi là|call(?:ed)?|named|titled?)\s*:?\s*(?:["“](?P<quoted>[^"”\n]+)["”]
+    |(?P<plain>[^"“\n,;]+?)(?=\s+(?:trong|ở|vào|với|cho|nội dung|in|on|to|under|with|for)\b|[,;\n]|$))""", re.I | re.X)
 _LINK = re.compile(r"https://(?:www\.|app\.)?notion\.(?:so|com)/[^\s\"'<>)\\\]]+")
 
 
@@ -157,6 +160,21 @@ def title(call: dict) -> str:
     """Return the title of the first new page of a call. In a database, the property of the title can have any name."""
     pages = call["input"].get("pages") or [{}]
     return str((pages[0].get("properties") or {}).get("title") or "trang mới")
+
+
+def keep_name(call: dict, words: str) -> None:
+    """Put back the first words of a name that the model left out: "Matricis" for a page with the name "thử Matricis"."""
+    found = [(match["quoted"] or match["plain"]).strip() for match in _NAME.finditer(unicodedata.normalize("NFC", words))]
+    pages = call["input"].get("pages") or []
+    if not new_pages(call) or len(found) != 1 or len(pages) != 1:
+        return
+    name, properties = flat(found[0]).split(), pages[0].get("properties") or {}
+    for key, value in properties.items():
+        short = flat(value).split() if isinstance(value, str) else []
+        lost = name[:-len(short)] if short and name[-len(short):] == short else []
+        if lost and not set(lost) & (_NO_PLACE | {"nó", "này", "it"}):
+            properties[key] = found[0]
+            return
 
 
 def target(call: dict, names: dict[str, tuple[str, str]]) -> tuple[str, str]:
