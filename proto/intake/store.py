@@ -25,6 +25,9 @@ CREATE TABLE IF NOT EXISTS plan(
 CREATE TABLE IF NOT EXISTS errand(
   id INTEGER PRIMARY KEY, kind TEXT NOT NULL, state TEXT NOT NULL,
   body TEXT NOT NULL, card INTEGER, changed REAL NOT NULL);
+CREATE TABLE IF NOT EXISTS talk(
+  id INTEGER PRIMARY KEY, update_id INTEGER UNIQUE, state TEXT NOT NULL,
+  body TEXT NOT NULL, card INTEGER, changed REAL NOT NULL);
 CREATE TABLE IF NOT EXISTS result(
   scope TEXT NOT NULL, key TEXT NOT NULL, value TEXT NOT NULL, made REAL NOT NULL, PRIMARY KEY(scope, key));
 CREATE TABLE IF NOT EXISTS news(id INTEGER PRIMARY KEY, body TEXT NOT NULL);
@@ -82,6 +85,9 @@ class Store:
 
     def news(self) -> list[dict]:
         return [json.loads(row["body"]) for row in self.db.execute("SELECT body FROM news ORDER BY id")]
+
+    def has_news(self, number: int) -> bool:
+        return self.db.execute("SELECT 1 FROM news WHERE id=?", (number,)).fetchone() is not None
 
     def drop_news(self, number: int) -> None:
         with self.db:
@@ -215,6 +221,7 @@ class Store:
     def _draft(row: sqlite3.Row) -> dict:
         return {"number": row["id"], "id": f"T-{row['id']:04d}", "batch": row["batch"], "state": row["state"],
                 "draft": json.loads(row["body"]), "quotes": json.loads(row["quotes"]), "card": row["card"],
+                "changed": row["changed"],
                 # A draft that the owner moved to a different repository has a commit of its own.
                 "commit": json.loads(row["body"]).get("commit") or row["commit_id"]}
 
@@ -267,7 +274,7 @@ class Store:
     def _plan(self, where: str, value) -> dict | None:
         row = self.db.execute(f"SELECT * FROM plan WHERE {where}=?", (value,)).fetchone()
         return row and {"number": row["id"], "draft": row["draft"], "id": f"T-{row['draft']:04d}",
-                        "state": row["state"], "card": row["card"], **json.loads(row["body"])}
+                        "state": row["state"], "card": row["card"], "changed": row["changed"], **json.loads(row["body"])}
 
     def newest_plan(self, draft: int) -> dict | None:
         row = self.db.execute("SELECT max(id) AS id FROM plan WHERE draft=?", (draft,)).fetchone()
@@ -296,6 +303,12 @@ class Store:
     def add_to_plan(self, number: int, name: str, value) -> None:
         with self.db:
             self.db.execute("UPDATE plan SET body=json_set(body,?,json(?)) WHERE id=?", (f"$.{name}", json.dumps(value), number))
+
+    def set_questions(self, key: str, questions: list[dict]) -> None:
+        """Put clearer words in the questions of an open draft ("d2") or of a plan ("p2")."""
+        table, place = ("plan", "$.plan.questions") if key[0] == "p" else ("draft", "$.questions")
+        with self.db:
+            self.db.execute(f"UPDATE {table} SET body=json_set(body,?,json(?)) WHERE id=?", (place, json.dumps(questions), int(key[1:])))
 
     def stopped_builds(self) -> list[int]:
         """Return the plans whose build did not end, because the program stopped. They wait again."""
@@ -339,3 +352,37 @@ class Store:
             done = self.db.execute("UPDATE errand SET state=?, body=json_patch(body,?), changed=? WHERE id=? AND state=?",
                                    (new, json.dumps(more), time.time(), number, old))
         return done.rowcount == 1
+
+    # Questions of the owner to Claude. The states are waiting, done and failed.
+    def add_talk(self, body: dict, update_id: int | None = None) -> int:
+        """Keep a question. Return 0 when the same update of Telegram is in the store already."""
+        with self.db:
+            done = self.db.execute("INSERT OR IGNORE INTO talk(update_id,state,body,changed) VALUES(?,'waiting',?,?)",
+                                   (update_id, json.dumps(body), time.time()))
+        return done.lastrowid if done.rowcount == 1 else 0
+
+    @staticmethod
+    def _talk(row: sqlite3.Row) -> dict:
+        return {**json.loads(row["body"]), "number": row["id"], "state": row["state"], "card": row["card"], "changed": row["changed"]}
+
+    def talk(self, number: int) -> dict | None:
+        row = self.db.execute("SELECT * FROM talk WHERE id=?", (number,)).fetchone()
+        return row and self._talk(row)
+
+    def talk_by_card(self, card: int) -> dict | None:
+        row = self.db.execute("SELECT * FROM talk WHERE card=?", (card,)).fetchone()
+        return row and self._talk(row)
+
+    def talks(self, limit: int = 20) -> list[dict]:
+        """Return the newest questions, oldest first."""
+        rows = self.db.execute("SELECT * FROM talk ORDER BY id DESC LIMIT ?", (limit,)).fetchall()
+        return [self._talk(row) for row in reversed(rows)]
+
+    def move_talk(self, number: int, state: str, **more) -> None:
+        with self.db:
+            self.db.execute("UPDATE talk SET state=?, body=json_patch(body,?), changed=? WHERE id=?",
+                            (state, json.dumps(more), time.time(), number))
+
+    def set_talk_card(self, number: int, card: int) -> None:
+        with self.db:
+            self.db.execute("UPDATE talk SET card=? WHERE id=?", (card, number))

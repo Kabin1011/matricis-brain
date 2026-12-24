@@ -111,12 +111,13 @@ The input has the task and the research. The research can be wrong: read the imp
   "commands_of_the_program" are the only commands that run after the work. Say in "risks" which test they do not run.
 - "not_in_scope": what stays the same. Include each part that the task says must not change.
 - "risks": what can break, for example a migration, saved data or another user of the same code.
-- "questions": points that the task, the research and the code do not answer. "blocking" is true when a different
+- "questions": points that the task, the research and the code do not answer. "blocking" is true only when a different
   answer gives a different plan. Do not choose silently. When a document or a test says that the present behaviour
   is intended, and the task asks to change it, ask a blocking question.
   The words of the owner are in "notes" only. When they leave a choice open and it changes only a detail, choose, and
   write in "risks" that this is your choice. Never write that the owner decided something that "notes" does not say.
-- "size": S is less than half a day, M is one or two days, L is more. An L task must be split, so say how."""
+- "size": S is less than half a day, M is one or two days, L is more. An L task must be split, so say how.
+""" + model.QUESTION_RULES
 REVIEW_PROMPT = """You review a plan for one task in a source code repository. The current folder is a copy of one commit.
 You can only read. Another agent wrote the plan. Try to prove that it fails. Do not write a new plan.
 """ + _COMMON + """

@@ -28,6 +28,10 @@ STEPS = {
     "verify": ("codex", "sonnet", "opus"),
     "browser": ("haiku", "sonnet", "codex"),
     "report": ("opus", "codex"),
+    # Questions of the owner to Claude (talk.py, questions.py).
+    "talk": ("haiku", "sonnet", "codex"),
+    "look": ("sonnet", "opus", "codex"),
+    "clarify": ("sonnet", "haiku", "codex"),
     # Errands. Codex cannot do them: its calls have no network and no connector.
     "web": ("sonnet", "opus"),
     "notion": ("haiku", "sonnet"),

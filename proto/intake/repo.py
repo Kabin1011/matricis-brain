@@ -14,10 +14,14 @@ import shutil
 import stat
 import subprocess
 import tarfile
+import threading
 from pathlib import Path
 
 # A name with a slash, for example "feat/new-page". A file path also matches, so git decides.
 _BRANCH = re.compile(r"(?<![\w./:-])[A-Za-z][\w.-]*(?:/[\w.-]+)+")
+
+
+_EXPORT = threading.Lock()  # Two threads can want the same commit at the same time.
 
 
 class RepoError(Exception):
@@ -43,16 +47,17 @@ def export(repo: Path, ref: str, cache: Path, skip: tuple[str, ...] = ()) -> tup
     if skip:
         name += "-" + hashlib.sha256("\n".join(sorted(skip)).encode()).hexdigest()[:8]
     target = cache / name
-    if target.is_dir():
-        return commit, target
-    cache.mkdir(parents=True, exist_ok=True)
-    archive, partial = cache / f"{name}.tar", cache / f"{name}.partial"
-    git(repo, "archive", "--format=tar", "-o", str(archive), commit,
-        "--", ".", *[f":(exclude,top){path}" for path in skip], timeout=300)
-    with tarfile.open(archive) as tar:
-        tar.extractall(partial, filter="data")
-    archive.unlink()
-    partial.rename(target)
+    with _EXPORT:
+        if target.is_dir():
+            return commit, target
+        cache.mkdir(parents=True, exist_ok=True)
+        archive, partial = cache / f"{name}.tar", cache / f"{name}.partial"
+        git(repo, "archive", "--format=tar", "-o", str(archive), commit,
+            "--", ".", *[f":(exclude,top){path}" for path in skip], timeout=300)
+        with tarfile.open(archive) as tar:
+            tar.extractall(partial, filter="data")
+        archive.unlink()
+        partial.rename(target)
     return commit, target
 
 

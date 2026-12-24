@@ -16,6 +16,7 @@ from pathlib import Path
 from claude_cli import ClaudeError
 import forms
 import model
+import questions as open_questions
 import repeats
 import repo as repository
 from store import Store
@@ -44,11 +45,10 @@ Then write "drafts". Make one draft for each separate problem or request.
 - "evidence": the ids of the messages that support this draft.
 - "assumptions": each point that you decided and the chat did not say.
 - "questions": each point where two meanings give different work. When a phrase can have two meanings,
-  do not choose one in "what". Quote the phrase in the question. Write the question in the language
-  and the tone of the chat, so that the owner can send it. "blocking" is true when the work cannot
-  start without the answer.
+  do not choose one in "what".
 Do not invent a deadline, a priority, a cause or a requirement.
-Write all fields except messages and questions in short, simple English sentences."""
+Write all fields except messages and questions in short, simple English sentences.
+""" + model.QUESTION_RULES
 
 GROUND_PROMPT = """You check draft tasks against a source code repository. The current folder is a copy of one commit.
 You can only read. Do not propose a full solution, and do not write code.
@@ -70,9 +70,10 @@ Then return the draft with the same "index" and these fields:
 - "size": S is less than half a day, M is one or two days, L is more. An L task must be split.
 - "done_when": keep the results from the chat. Add a check only when it follows from the code.
 - "assumptions" and "questions": remove a point that the code answers. Add a question when the code shows
-  a choice that only the requester or the owner can make. Keep the language of the questions.
+  a choice that only the requester or the owner can make.
 Keep "title", "type", "what" and "why" true to the chat. Do not turn a finding into a request.
-Write all fields except questions in short, simple English sentences."""
+Write all fields except questions in short, simple English sentences.
+""" + model.QUESTION_RULES
 
 
 @dataclass
@@ -221,14 +222,22 @@ def revise(store: Store, config: Config, number: int, note: str, ask, pictures=(
         # Use the same commit as the first version.
         _, folder = repository.export(config.repo, row["commit"], store.folder / "source", config.skip)
         drafts, _ = _ground([row["draft"]], {}, folder, config, ask, note, shown)
-        return store.replace(number, _with_pictures(drafts[0], pictures), said)
+        return store.replace(number, _with_pictures(_with_answers(drafts[0], row["draft"], note), pictures), said)
     text = json.dumps({"draft": row["draft"], "messages": row["quotes"]}, ensure_ascii=False)
     text += f"\n\nThe owner read the draft and wants this change. Return one draft. Obey the owner:\n{note}"
     result, _ = ask(EXTRACT_PROMPT, text, list(shown), model.EXTRACT_SCHEMA, step="intake")
     if not result["drafts"]:
         raise ClaudeError("The new version has no draft.")
     kept = {key: row["draft"][key] for key in ("evidence", "same", "not_same", "repo", "commit") if key in row["draft"]}
-    return store.replace(number, _with_pictures({**result["drafts"][0], **kept}, pictures), said)
+    draft = _with_answers({**result["drafts"][0], **kept}, row["draft"], note)
+    return store.replace(number, _with_pictures(draft, pictures), said)
+
+
+def _with_answers(draft: dict, old: dict, note: str) -> dict:
+    """Keep the answers of the owner in the task. The research and the plan get the exact words."""
+    new = [note.removeprefix(open_questions.NOTE)] if note.startswith(open_questions.NOTE) else []
+    notes = old.get("notes", []) + new
+    return dict(draft, notes=notes) if notes else draft
 
 
 def _with_pictures(draft: dict, pictures) -> dict:
@@ -266,6 +275,6 @@ def approve(store: Store, number: int) -> Path | None:
 
 def questions(store: Store, batch: int) -> list[str]:
     """Return the open questions of a batch, without the rejected drafts and the old versions."""
-    found = [item["text"] for row in store.drafts() if row["batch"] == batch and row["state"] in ("draft", "approved")
+    found = [open_questions.words(item) for row in store.drafts() if row["batch"] == batch and row["state"] in ("draft", "approved")
              for item in row["draft"]["questions"]]
     return list(dict.fromkeys(found))

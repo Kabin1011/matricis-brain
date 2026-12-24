@@ -14,9 +14,19 @@ STATES = ("draft", "approved", "rejected", "replaced", "duplicate")
 _TEXT = {"type": "string"}
 _TEXTS = {"type": "array", "items": _TEXT}
 _QUESTION = {
-    "type": "object", "additionalProperties": False, "required": ["text", "blocking"],
-    "properties": {"text": _TEXT, "blocking": {"type": "boolean"}},
+    "type": "object", "additionalProperties": False, "required": ["text", "why", "options", "send", "blocking"],
+    "properties": {"text": _TEXT, "why": _TEXT, "options": _TEXTS, "send": _TEXT, "blocking": {"type": "boolean"}},
 }
+# Each prompt that writes questions has these rules. An old question has "text" and "blocking" only.
+QUESTION_RULES = """The owner reads a question on a phone, away from the computer, and did not read the code. The fields of a question:
+- "text": one question in simple Vietnamese, 25 words or fewer. Describe the screen and what a person does on it. Do not
+  use names of files, functions, routes or commits. Do not put two questions in one: use options that cover both.
+- "why": one short Vietnamese sentence that says what the answer changes in the work.
+- "options": 2 to 4 possible answers in Vietnamese, 10 words or fewer each. Each one gives different work. Put the most
+  probable one first. Use an empty list when the answer is a free text. Do not add "other" or "you decide".
+- "send": the same question for the requester, in the language and the tone of the chat, so that the owner can send it.
+  Quote the phrase that has two meanings.
+- "blocking": true when the work cannot start without the answer."""
 
 
 def _object(properties: dict) -> dict:

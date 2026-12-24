@@ -1863,11 +1863,11 @@ class CommandLineTests(Base):
         self.assertEqual(events.qsize(), 1, "the next bot does the other order")
 
     def test_orders_come_from_the_input_and_child_programs_do_not_get_them(self):
-        code = ("import subprocess, sys; sys.path.insert(0, sys.argv[1]); import intake\n"
-                "events = intake.app_orders()\n"
+        code = ("import pathlib, subprocess, sys; sys.path.insert(0, sys.argv[1]); import intake\n"
+                "events = intake.app_orders(pathlib.Path(sys.argv[2]))\n"
                 "child = subprocess.run([sys.executable, '-c', 'import sys; print(len(sys.stdin.read()))'], stdout=-1)\n"
                 "print(events.get(timeout=20)[1].strip(), child.stdout.decode().strip())")
-        done = subprocess.run([sys.executable, "-I", "-X", "utf8", "-c", code, str(INTAKE)], input='{"note": "giờ"}\n'.encode(),
+        done = subprocess.run([sys.executable, "-I", "-X", "utf8", "-c", code, str(INTAKE), str(self.store.folder)], input='{"note": "giờ"}\n'.encode(),
                               capture_output=True, timeout=60)
         self.assertEqual(done.stdout.decode().strip(), '{"note": "giờ"} 0', done.stderr.decode())
 
