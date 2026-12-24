@@ -33,7 +33,7 @@ gives no such warning.
   `/repos` in Telegram show the list. Hide a repository there, and allow its commands before the first build.
 - The agents read and write ASD-STE100 English. A task in a different language is translated one time, and the first
   words stay with the plan. Questions and reports on the phone stay in Vietnamese (D-036).
-- `/questions` lists the open questions of all tasks. Send one reply for them, check it, and send it to the tasks.
+- Ask Claude to collect all open questions, or use the button in `/tasks`. Send one reply for them, check it, and send it to the tasks.
 - `/tasks` lists the open tasks. Select one to approve it, to answer its questions or to reject it. `/ask` answers a question
   about the tasks or about a repository, also while the bot works; a typed question needs no command. "Ask Claude" in the
   window does the same. See `docs/milestones/I3-questions-and-answers.md`.

@@ -20,7 +20,7 @@ The owner used the bot in one direction only: a message became a task. Data from
 | Selects a task | Sends its card with all actions. |
 | Selects **Answer 3 questions** on a card | Shows one question at a time, with ready answers, "Type answer", "You decide" and "Ask requester". |
 | Sends the answers | Changes the task or the plan one time, with all answers. It can then start the research and the plan. |
-| Selects **All 7 questions in one list**, sends `/questions`, or asks for the list in own words | Sends all open questions of all tasks as plain text that the owner can copy. Each question has a number and its ready answers. |
+| Selects **All 7 questions in one list** below `/tasks`, or asks for the list in own words | Sends all open questions of all tasks as plain text that the owner can copy. Each question has a number and its ready answers. |
 | Sends one reply, for example the words of the boss, or "1a 2b" | Puts each part below its question and shows all answers. The owner changes an answer, or sends all of them to the tasks with one button. |
 | Types a question, or uses `/ask` or **Ask Claude** | Answers in a few seconds. For a question about code, it reads one commit and names the places. |
 | Selects **Web research** below an answer | Starts research (D-030). |

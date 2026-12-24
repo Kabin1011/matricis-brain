@@ -22,9 +22,9 @@ TYPE = {"bug": "Lỗi", "change": "Thay đổi", "investigate": "Cần điều t
 HELP = ("Gửi hoặc chia sẻ tin của sếp vào đây: chữ, ảnh chụp, file chữ. Tôi hỏi ngay các tin đó là việc gì, "
         "và làm khi bạn chọn.\n\n"
         "/tasks: các task đang mở. Bấm một task để duyệt, trả lời câu hỏi của nó, hoặc bỏ.\n"
-        "/questions: mọi câu hỏi đang mở, gom thành một danh sách. Có câu trả lời thì gửi lại trong một tin.\n"
         "/ask câu hỏi: hỏi tôi về tiến độ, về một repo, hoặc cách làm một việc. Bạn cũng có thể gõ thẳng câu hỏi. "
-        "Tôi trả lời cả khi đang bận, và không sửa gì.\n"
+        "Tôi trả lời cả khi đang bận, và không sửa gì. Bảo tôi \"gom hết câu hỏi\" thì tôi gửi mọi câu hỏi đang mở, "
+        "rồi bạn trả lời lại trong một tin.\n"
         "/research câu hỏi: tìm hiểu trên web, có nguồn.\n"
         "/notion việc cần đổi: tôi soạn thay đổi, bạn duyệt rồi tôi mới ghi.\n"
         "/forms: hai mẫu để sếp điền (báo lỗi, đề xuất thay đổi).\n"
@@ -33,7 +33,7 @@ HELP = ("Gửi hoặc chia sẻ tin của sếp vào đây: chữ, ảnh chụp,
         "Muốn sửa một thẻ: trả lời (reply) vào thẻ, nói cần sửa gì.\n"
         "Tôi chỉ sửa code sau khi bạn duyệt plan, và chỉ ghi vào Notion sau khi bạn duyệt thay đổi.")
 # The menu of Telegram.
-COMMANDS = (("tasks", "Show the open tasks"), ("questions", "List the open questions of all tasks"), ("ask", "Ask Claude a question"),
+COMMANDS = (("tasks", "Show the open tasks"), ("ask", "Ask Claude a question"),
             ("research", "Research a question on the web"), ("notion", "Prepare a change in Notion"),
             ("forms", "Get the forms for a requester"), ("repos", "Show or hide repositories"),
             ("compare", "Find tasks that are the same"), ("read", "Read the new messages now"), ("help", "Show the instructions"))
@@ -434,7 +434,7 @@ def review(items: list[dict], ready: dict, row: dict | None = None) -> tuple[str
 
 
 # Questions of the owner to Claude
-ASK_HELP = ("Bạn muốn hỏi gì? Gõ câu hỏi vào đây, ví dụ:\n• Task nào nên làm trước?\n• T-0002 đang vướng gì?\n"
+ASK_HELP = ("Bạn muốn hỏi gì? Gõ câu hỏi vào đây, ví dụ:\n• Task nào nên làm trước?\n• T-0002 đang vướng gì?\n• Gom hết câu hỏi của các task để tôi đi hỏi sếp.\n"
             "• Trang Settings của Stride lưu dữ liệu ở đâu?\n• Tuần này repo có gì mới?")
 READS_CODE = "Đang đọc code của {repo}. Thường mất dưới một phút."
 WHICH_REPO = "Câu này cần đọc code. Bạn hỏi về repo nào?"

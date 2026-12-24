@@ -97,8 +97,6 @@ class Desk:
         name, rest = command(text)
         if name == "/tasks" or text == cards.SHOW_TASKS:
             self.status()
-        elif name == "/questions":
-            self._list_questions()
         elif name == "/ask" and rest:
             self._ask(rest, message, update_id, sure=True)
         elif name == "/ask" or text == cards.ASK:

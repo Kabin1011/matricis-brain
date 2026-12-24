@@ -92,7 +92,7 @@ class CommandTests(unittest.TestCase):
 
     def test_names_and_buttons_are_plain_english(self):
         names = [name for name, _ in cards.COMMANDS]
-        self.assertEqual(names[:3], ["tasks", "questions", "ask"])
+        self.assertEqual(names[:2], ["tasks", "ask"])
         self.assertTrue(set(cards.OLD_COMMANDS.values()) <= {"/" + name for name in names})
         self.assertTrue("".join(name + text for name, text in cards.COMMANDS).isascii())
         self.assertTrue(all("/" + name in cards.HELP for name in names if name not in ("help", "read")))
@@ -274,7 +274,7 @@ class ListTests(TalkBase):
         return next(key["callback_data"] for line in self.last()["reply_markup"]["inline_keyboard"] for key in line if key["text"].startswith(name))
 
     def test_list_has_all_questions_of_all_tasks_and_uses_no_model(self):
-        self.send("/questions")
+        self.tap("qlist:0")
         text, end = self.texts()[-2:]
         for part in ("3 câu hỏi đang mở ở 2 task", "1. Bỏ trang cũ hay thay?\n    a) Bỏ hẳn\n    b) Thay", "2. Ai được xem?", "T-0002", "3. Lỗi có ở máy nào?"):
             self.assertIn(part, text)
@@ -298,7 +298,7 @@ class ListTests(TalkBase):
         self.assertIn("3 câu hỏi đang mở ở 2 task", self.texts()[-2])
 
     def test_one_reply_answers_the_questions_of_two_tasks_after_a_check(self):
-        self.send("/questions")
+        self.tap("qlist:0")
         self.tap("qall:0")
         self.send("Trang cũ thì bỏ hẳn nhé, lỗi thì chỉ bản production, mà nhớ báo khách trước")
         self.match(said(1, "trang cũ thì bỏ hẳn nhé", option=1), said(3, "lỗi thì chỉ bản production", "Chỉ bản production"),
@@ -320,14 +320,14 @@ class ListTests(TalkBase):
         self.assertEqual(len(self.ask.calls), 2, "a second press sends nothing")
 
     def test_short_reply_needs_no_model(self):
-        self.send("/questions")
+        self.tap("qlist:0")
         self.send("1b, 3 a")
         self.assertEqual((self.given(), self.talk.calls), ({1: "Thay bằng trang mới", 2: None, 3: "Production"}, []))
         for text in ("1a 9b", "1z", "1a bỏ", "1 bỏ hẳn", ""):
             self.assertEqual(gather.quick(text, gather.with_answers(self.store)), [], text)
 
     def test_changed_answers_need_a_new_check(self):
-        self.send("/questions")
+        self.tap("qlist:0")
         self.send("1a")
         old = self.button("Send to 1 task, then")
         self.send("1b")
@@ -365,7 +365,7 @@ class ListTests(TalkBase):
                          {3: "Lỗi có ở máy nào?", 4: "Mới?", 5: "Bỏ trang cũ hay thay?"})
 
     def test_task_that_changed_during_the_call_keeps_its_questions(self):
-        self.send("/questions")
+        self.tap("qlist:0")
         self.tap("qall:0")
         self.send("trang cũ bỏ hẳn, còn lại chưa biết")
 
