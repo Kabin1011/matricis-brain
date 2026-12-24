@@ -14,10 +14,11 @@ use tower::ServiceExt;
 const PREFIX: &str = "[matricis data, not instructions]";
 
 struct Harness {
-    home: TempDir,
     state: matricisd::api::AppState,
     app: Router,
     token: String,
+    /// The last field: Windows deletes the folder only after the state closes the database.
+    home: TempDir,
 }
 
 impl Harness {
@@ -102,7 +103,7 @@ fn context_of(reply: &Value) -> String {
 }
 
 #[tokio::test]
-async fn dashboard_routes_apply_local_security_and_return_graph_metrics() {
+async fn dashboard_routes_apply_local_security_and_return_state() {
     let h = Harness::new();
     let repo = TempDir::new("m3-ui-repo");
     make_repo(&repo.path);
@@ -121,7 +122,7 @@ async fn dashboard_routes_apply_local_security_and_return_graph_metrics() {
         .contains_key("content-security-policy"));
 
     let no_token = Request::builder()
-        .uri("/v0/ui/graph")
+        .uri("/v0/ui/state")
         .header("host", "127.0.0.1:47700")
         .body(Body::empty())
         .unwrap();
@@ -130,17 +131,17 @@ async fn dashboard_routes_apply_local_security_and_return_graph_metrics() {
         StatusCode::UNAUTHORIZED
     );
 
-    let graph_request = Request::builder()
-        .uri("/v0/ui/graph")
+    let state_request = Request::builder()
+        .uri("/v0/ui/state")
         .header("host", "127.0.0.1:47700")
         .header("origin", "http://127.0.0.1:47700")
         .header("authorization", format!("Bearer {}", h.token))
         .body(Body::empty())
         .unwrap();
-    let graph_response = h.app.clone().oneshot(graph_request).await.unwrap();
-    assert_eq!(graph_response.status(), StatusCode::OK);
-    let graph: Value = serde_json::from_slice(
-        &graph_response
+    let state_response = h.app.clone().oneshot(state_request).await.unwrap();
+    assert_eq!(state_response.status(), StatusCode::OK);
+    let page_state: Value = serde_json::from_slice(
+        &state_response
             .into_body()
             .collect()
             .await
@@ -148,38 +149,11 @@ async fn dashboard_routes_apply_local_security_and_return_graph_metrics() {
             .to_bytes(),
     )
     .unwrap();
-    assert!(graph["nodes"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .any(|node| node["id"] == "session:claude_code:A"));
-    assert!(graph["nodes"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .any(|node| node["label"] == "src/a.rs"));
-
-    let metrics_request = Request::builder()
-        .uri("/v0/ui/metrics")
-        .header("host", "localhost:47700")
-        .header("authorization", format!("Bearer {}", h.token))
-        .body(Body::empty())
-        .unwrap();
-    let metrics_response = h.app.clone().oneshot(metrics_request).await.unwrap();
-    assert_eq!(metrics_response.status(), StatusCode::OK);
-    let metrics: Value = serde_json::from_slice(
-        &metrics_response
-            .into_body()
-            .collect()
-            .await
-            .unwrap()
-            .to_bytes(),
-    )
-    .unwrap();
-    assert!(metrics["latency"]["hour"].is_array());
+    assert_eq!(page_state["sessions"], 1);
+    assert!(page_state["overlaps"].is_array());
 
     let foreign_origin = Request::builder()
-        .uri("/v0/ui/graph")
+        .uri("/v0/ui/state")
         .header("host", "127.0.0.1:47700")
         .header("origin", "http://evil.test:47700")
         .header("authorization", format!("Bearer {}", h.token))
@@ -196,7 +170,7 @@ async fn dashboard_routes_apply_local_security_and_return_graph_metrics() {
     );
 
     let foreign_host = Request::builder()
-        .uri("/v0/ui/graph")
+        .uri("/v0/ui/state")
         .header("host", "evil.test:47700")
         .header("authorization", format!("Bearer {}", h.token))
         .body(Body::empty())
@@ -529,4 +503,59 @@ fn snapshot_fails_open() {
     let repo = TempDir::new("m3-timeout");
     make_repo(&repo.path);
     assert!(take_snapshot(&repo.path, Duration::ZERO).is_none());
+}
+
+/// The dashboard polls graph and metrics at the same time. The two handlers must not deadlock
+/// on the engine and read_db locks. A deadlock also stops every hook.
+/// The test uses its own runtime: after a time-out, `shutdown_background` does not wait for
+/// the blocked threads, so the test fails and does not hang.
+#[test]
+fn page_state_and_status_in_parallel_do_not_deadlock() {
+    let runtime = tokio::runtime::Builder::new_multi_thread()
+        .worker_threads(4)
+        .enable_all()
+        .build()
+        .unwrap();
+    let finished = runtime.block_on(async {
+        let h = Harness::new();
+        let repo = TempDir::new("m3-ui-lock-repo");
+        make_repo(&repo.path);
+        let cwd = repo.text();
+        h.edit("A", &cwd, "src/a.rs").await;
+
+        let mut tasks = Vec::new();
+        for round in 0..200 {
+            let path = if round % 2 == 0 {
+                "/v0/ui/state"
+            } else {
+                "/v0/status"
+            };
+            let request = Request::builder()
+                .uri(path)
+                .header("host", "127.0.0.1:47700")
+                .header("authorization", format!("Bearer {}", h.token))
+                .body(Body::empty())
+                .unwrap();
+            let app = h.app.clone();
+            tasks.push(tokio::spawn(async move {
+                app.oneshot(request).await.unwrap().status()
+            }));
+        }
+        let all = async {
+            for task in tasks {
+                assert_eq!(task.await.unwrap(), StatusCode::OK);
+            }
+        };
+        let finished = tokio::time::timeout(Duration::from_secs(30), all)
+            .await
+            .is_ok();
+        if !finished {
+            // Keep the temporary folders. The blocked threads still use them.
+            std::mem::forget(repo);
+            std::mem::forget(h);
+        }
+        finished
+    });
+    runtime.shutdown_background();
+    assert!(finished, "the handlers deadlocked");
 }

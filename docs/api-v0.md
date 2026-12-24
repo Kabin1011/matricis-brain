@@ -4,11 +4,11 @@ The daemon `matricisd` is one process for each user (D-005). It listens on `127.
 
 ## Configuration
 
-- Folder: `%APPDATA%\matricis\` (env `MATRICIS_HOME` overrides it; tests use it).
+- Folder: `%USERPROFILE%\.matricis\app\` (D-020; env `MATRICIS_HOME` overrides it; tests use it).
 - `config.toml`: `port = 47700` (default if the file or key is missing).
 - `config.toml` can also hold `git_timeout_ms = 150` (20 to 2000). It is the time limit of one git call in the shell-write detection.
 - `token`: one line, 64 lower-case hex characters. The daemon creates it at first start. Only the current user can read it.
-- Database: `%APPDATA%\matricis\matricis.db`.
+- Database: `matricis.db` in this folder.
 
 ## Rules for each request
 
@@ -20,14 +20,20 @@ The daemon `matricisd` is one process for each user (D-005). It listens on `127.
 
 | Method and path | Body | Response |
 |---|---|---|
-| `GET /v0/health` | none | `{"protocol_version":0,"status":"ok"}` |
-| `POST /v0/hook` | `{"tool":"claude_code"|"codex","payload":<raw hook JSON>}` | `HookReply` |
-| `POST /v0/route` | `{"query":string,"repo_id"?:string,"k"?:1..10}` | RouteResult (spec/schemas/route_result.v0) |
+| `GET /v0/health` | none | `{"protocol_version":0,"status":"ok","version":"0.1.0","hooks_in_flight":0,"hooks_stuck":[]}`. `status` is `stuck` when a hook handler runs longer than 10 s. Each `hooks_stuck` item has `event`, `stage` and `age_s` only. |
+| `POST /v0/hook` | `{"tool":"claude_code"|"codex","payload":<raw hook JSON>,"route_inject"?:bool}` | `HookReply` |
+| `POST /v0/route` | `{"query":string,"repo_id"?:string,"cwd"?:string,"k"?:1..10}` | RouteResult (spec/schemas/route_result.v0). Without `repo_id`, `cwd` gives the repo (a worktree maps to its main repo). |
 | `POST /v0/index` | `{"repo_root":string}` | index results with `indexed` and `skipped` path rows; a single repo also has `repo_id` and `units` |
 | `GET /v0/status` | none | live sessions, claims, open overlaps |
-| `GET /ui` | none | local dashboard HTML; token is accepted in the URL fragment only |
-| `GET /v0/ui/graph` | none | graph nodes and edges for live sessions and claims |
-| `GET /v0/ui/metrics` | none | hook latency, route p50/p95, event counts, totals, database size, repository index rows and router evaluation rows |
+| `GET /ui` | none | main page: tasks of the intake bot, state of the bot, session events and file conflicts; the page has buttons only in the window of the app (see below); token from the URL fragment, or put in the page for a direct user page load (D-013); the page keeps it in localStorage |
+| `GET /ui/changes` | none | page with the components of each commit (D-021); same token rules as `/ui` |
+| `GET /ui/diagnostics` | none | 308 redirect to `/ui/changes` |
+| `GET /v0/ui/repos` | none | `repos`: `id` and `name` of the repositories that Matricis knows and that exist on the disk, last used first |
+| `GET /v0/ui/commits?repo=ID&skip=N` | none | `commits` (150 at most, all local and remote branches, newest first) and `more`. A commit has `sha`, `parents`, `refs`, `author`, `at` (Unix seconds), `subject`, `body`, `agents`, `session_url`, `file_count` and `sessions` |
+| `GET /v0/ui/commits/{sha}?repo=ID&scope=PATH` | none | `commit`, `scope`, `components` and `links` at this commit, compared with its first parent. `scope` is an open folder; without it, the reply has the first level. 404 if Matricis does not have the repository or the commit. The `refs` of this commit are always empty; the list has them |
+| `GET /v0/ui/state` | none | `recording` (`missing`, `last_event`, `last_session`), `hook_errors_24h` (events that did not reach the daemon), `sessions`, `overlaps`; `missing` is true when a Claude Code session file is more than 15 minutes newer than the last hook event |
+| `GET /v0/ui/tasks` | none | `available`, `bot` (`state`: `running`, `stopped` or `not_set_up`; `error`; `work`; `telegram`: false if the owner did not connect it; `repos`: names of the repositories that the owner can select; `repo_info`: all repositories with path, state and build commands (D-026); `inbox`: number of messages for which the bot does not know the repository; `held`: work that waits for quota: `id`, `task`, `step`, `until` (Unix seconds); `replies`: the results of the last 20 orders of the app: `id`, `result`, `detail`, `number`) and the newest 200 tasks: `number`, `id`, `title`, `type`, `repo`, `held` (or null), `column` (`waiting`, `working`, `ready`, `closed`), `note`, `changed` (Unix seconds), `cost_usd`, `step` (only for the task that the bot works on) |
+| `GET /v0/ui/tasks/{number}` | none | one task: the fields above, `repeats` (later requests that the bot joined to it: `id`, `adds`), `draft`, `plan` (the newest plan and the last build result, or null) and `versions`; 404 if the task does not exist |
 | `POST /v0/shutdown` | none | `{"protocol_version":0,"stopping":true}`; starts graceful stop |
 
 The dashboard routes require a local `Host` header. The value must be `127.0.0.1:<port>` or
@@ -35,6 +41,18 @@ The dashboard routes require a local `Host` header. The value must be `127.0.0.1
 token. The JSON routes need the bearer token. The page reads the token from `#token=...`, stores it
 in session storage, removes it from the address bar, and sends it only in the authorization header.
 The dashboard has no external network dependency.
+
+The task routes read `intake.db` of the intake bot with read-only access. The folder is `.matricis\intake` in the
+user profile, or `intake_dir = 'folder'` in `config.toml`. If the bot holds the file for more than 0.5 s, the reply is
+503 with the code `INTAKE_NOT_READY`. The reply has task text, but no chat messages, quotes or pictures. The daemon
+does not keep or log this text.
+
+The daemon has no route that starts, approves or rejects a task (D-022). In the window of the app, the page
+gives an order to the app process with `window.ipc`. The app process checks the order, asks the owner in a Windows dialog
+before a build and before a push, and writes one line of JSON to the standard input of the bot:
+`{"id","do","number","task","note","repo"}`. `do` is `add` or `read` (messages of the inbox, for one `repo`), `move` (a draft to a different `repo`), `go` (work of `held`; `note` is its `id`), `plan`, `approve`, `reject`, `join`, `split`, `correct` (a draft),
+`build`, `push`, `drop` or `answer` (a plan). `result` is `done`, `closed`, `missing`, `answer_first`,
+`join_closed`, `nothing`, `no_repo`, `held` or `error`.
 
 Each event row created by a hook stores `dur_us` in its metadata detail. The value is the server-side
 hook handling time in microseconds. It does not contain request text, file content, tool output or a
@@ -50,6 +68,26 @@ shell command.
 It also contains `behaviour` when the unit has behaviour text for its current source hash.
 The router ranks FTS5 columns with weights `rel_path=3`, `summary=1`, and `behaviour=1`.
 The behaviour text is optional and is omitted when it is not available.
+
+## Components of a commit (`/ui/changes`)
+
+All data comes from git objects and the event log. The daemon does not change the repository, does not
+read the working tree and does not use a model.
+
+- First level: a component is a routing unit (a package folder, or a folder with source files). If there
+  are more than 28 units, deep units join their parent folder.
+- An open folder: a component is a file or a subfolder. Small subfolders open while the diagram has 30
+  components or fewer. Above 60 components, the least changed ones become one box ("Other files").
+- `status`: `created`, `changed`, `deleted` or `unchanged`. A folder or file that moved is one `changed`
+  component with `moved_from`.
+- `changes`: the changed files with line counts, and the functions, types and classes that are new or gone.
+  The name scan reads Rust, Python, Go, C#, JavaScript and TypeScript, line by line. It can miss a name.
+- `links`: imports between components, for Rust, Python, JavaScript and TypeScript. Calls over HTTP and
+  started programs give no link.
+- `agents`: only from the commit message (`Co-Authored-By`, `Claude-Session`) or the git author. If the
+  message names no known agent, the list is empty and the page shows "Agent not recorded".
+- `sessions`: sessions in the event log that edited the same files in the 3 days before the commit. This is
+  evidence, not proof, because the event log has no commit id.
 
 ## Hook client (`matricis-hook <claude_code|codex>`)
 
@@ -68,7 +106,7 @@ The behaviour text is optional and is omitted when it is not available.
 | SessionStart | `register` (session = tool + ":" + session_id; repo_id from cwd; worktree = cwd git top level) |
 | UserPromptSubmit | heartbeat; `context` with new overlaps only |
 | PreToolUse | `pre_tool` with paths from tool_input (file_path, path, notebook_path, apply_patch headers) |
-| PostToolUse | `post_tool`; for shell tools, `fs_write` for each changed path, with the writer session (see below) |
+| PostToolUse | `post_tool`; adds the repository of a file that the tool wrote outside the folder of the session (D-026); for shell tools, `fs_write` for each changed path, with the writer session (see below) |
 | Stop, SessionEnd | `end` on SessionEnd; Stop is a heartbeat |
 
 A session that sends a hook event before SessionStart is registered at that event.
@@ -87,3 +125,22 @@ A session that sends a hook event before SessionStart is registered at that even
   - Each owner gets the alert once, in the context of its next UserPromptSubmit or PreToolUse reply.
 - A WARN context is sent again only if the overlap is new or changed. A BLOCK is never held back.
 - The event log has the kinds `FS_WRITE` (counts only) and `ALERT` (writer, owners, relative path). It has no command text.
+
+## Route injection (UserPromptSubmit)
+
+- The hook client reads the env var `MATRICIS_ROUTE_INJECT` (`1`/`on`/`true` or `0`/`off`/`false`) and sends
+  `route_inject` in the hook request. Without the field, the daemon uses `route_inject = true|false` from
+  `config.toml` (default `false`).
+- When injection is on, the daemon routes `payload.prompt` (cut to 4,000 characters) in the repo of `payload.cwd`
+  with k = 3. Results with a score above 0 go into the context text, after any overlap text, inside the same
+  limit of 1,500 characters.
+- The prompt is read only for this route. The event log gets one `ROUTE_INJECT` row with `results` and `dur_us`.
+  It never holds the prompt, the query or the summaries.
+- A router error skips the injection. The hook reply still comes back.
+
+## MCP server (`matricis mcp`)
+
+- stdio, JSON-RPC 2.0, one message on each line. Methods: `initialize`, `ping`, `tools/list`, `tools/call`.
+- One tool: `matricis_route` with `query` (required), `k` (1 to 10, default 5) and `cwd` (default: the server folder).
+- The result text has one line for each folder: `rel_path<TAB>score<TAB>behaviour or summary` (160 characters).
+- If the daemon is off or the token is missing, the result has `isError: true` and tells the agent to search normally.

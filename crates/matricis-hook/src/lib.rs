@@ -31,14 +31,16 @@ pub struct Response {
 }
 
 /// Find the folder of the Matricis configuration.
-/// `MATRICIS_HOME` has priority. Otherwise the folder is `%APPDATA%\matricis`.
-pub fn config_dir(matricis_home: Option<&str>, appdata: Option<&str>) -> Option<PathBuf> {
+/// `MATRICIS_HOME` has priority. Otherwise the folder is `.matricis\app` in the user profile.
+/// The folder is not in AppData: Windows gives each Store app (the Claude desktop app is one) a
+/// private copy of AppData, and the hooks in that app then read an old token.
+pub fn config_dir(matricis_home: Option<&str>, profile: Option<&str>) -> Option<PathBuf> {
     if let Some(home) = matricis_home.filter(|h| !h.is_empty()) {
         return Some(PathBuf::from(home));
     }
-    appdata
-        .filter(|a| !a.is_empty())
-        .map(|a| Path::new(a).join("matricis"))
+    profile
+        .filter(|p| !p.is_empty())
+        .map(|p| Path::new(p).join(".matricis").join("app"))
 }
 
 /// Read the port from the text of `config.toml`.
@@ -73,12 +75,26 @@ pub fn valid_tool(arg: &str) -> bool {
     arg == "claude_code" || arg == "codex"
 }
 
-/// Build the JSON body `{"tool":..., "payload":...}`.
+/// Read the value of `MATRICIS_ROUTE_INJECT`. "1", "on", "true" give `Some(true)`.
+/// "0", "off", "false" give `Some(false)`. Other values give `None` (the daemon default).
+pub fn parse_route_inject(value: Option<&str>) -> Option<bool> {
+    match value.map(|v| v.trim().to_ascii_lowercase()).as_deref() {
+        Some("1") | Some("on") | Some("true") => Some(true),
+        Some("0") | Some("off") | Some("false") => Some(false),
+        _ => None,
+    }
+}
+
+/// Build the JSON body `{"tool":..., "payload":..., "route_inject"?:...}`.
 /// If stdin is not JSON, the payload is a JSON string with the stdin text.
-pub fn build_body(tool: &str, stdin: &[u8]) -> String {
+pub fn build_body(tool: &str, stdin: &[u8], route_inject: Option<bool>) -> String {
     let payload: Value = serde_json::from_slice(stdin)
         .unwrap_or_else(|_| Value::String(String::from_utf8_lossy(stdin).into_owned()));
-    json!({ "tool": tool, "payload": payload }).to_string()
+    let mut body = json!({ "tool": tool, "payload": payload });
+    if let Some(on) = route_inject {
+        body["route_inject"] = json!(on);
+    }
+    body.to_string()
 }
 
 /// Build the complete HTTP/1.1 request bytes.
@@ -235,6 +251,13 @@ pub fn post_hook(port: u16, request: &[u8], deadline: Instant) -> Result<Respons
     stream
         .write_all(request)
         .map_err(|e| format!("write: {e}"))?;
+    read_reply(&mut stream, deadline).map_err(|e| format!("{SENT}{e}"))
+}
+
+/// Start of an error message after the daemon got the full request.
+const SENT: &str = "after send: ";
+
+fn read_reply(stream: &mut TcpStream, deadline: Instant) -> Result<Response, String> {
     let mut buf: Vec<u8> = Vec::with_capacity(4096);
     let mut chunk = [0u8; 4096];
     loop {
@@ -307,7 +330,8 @@ pub fn run(
     let token_text =
         std::fs::read_to_string(dir.join("token")).map_err(|e| format!("token: {e}"))?;
     let token = parse_token(&token_text).ok_or("token not usable")?;
-    let body = build_body(tool, stdin);
+    let inject_env = std::env::var("MATRICIS_ROUTE_INJECT").ok();
+    let body = build_body(tool, stdin, parse_route_inject(inject_env.as_deref()));
     let request = build_request(port, &token, &body);
     let response = post_hook(port, &request, Instant::now() + budget)?;
     if response.status != 200 {
@@ -325,15 +349,27 @@ pub fn read_stdin_capped(reader: impl Read) -> Vec<u8> {
 }
 
 /// Append one line to `hook-errors.log` in the configuration folder. Ignore all failures.
+///
+/// The kind `late` means that the daemon has the event, but its answer came too late. The hook then
+/// shows no warning about a file conflict. With each other kind, the event is lost.
 pub fn log_failure(dir: Option<&Path>, event: Option<&str>, message: &str) {
     let Some(dir) = dir else { return };
+    let (sent, message) = match message.strip_prefix(SENT) {
+        Some(rest) => (true, rest),
+        None => (false, message),
+    };
     let kind = if message.contains("status 401") || message.contains("status 403") {
         "http"
     } else if message.contains("timed out")
         || message.contains("timeout")
         || message.contains("time budget")
+        || message.contains("os error 10060")
     {
-        "timeout"
+        if sent {
+            "late"
+        } else {
+            "timeout"
+        }
     } else if message.starts_with("connect:")
         || message.starts_with("read:")
         || message.starts_with("write:")
@@ -395,11 +431,11 @@ mod tests {
         );
         assert_eq!(
             config_dir(None, Some("C:\\a")),
-            Some(Path::new("C:\\a").join("matricis"))
+            Some(Path::new("C:\\a").join(".matricis").join("app"))
         );
         assert_eq!(
             config_dir(Some(""), Some("C:\\a")),
-            Some(Path::new("C:\\a").join("matricis"))
+            Some(Path::new("C:\\a").join(".matricis").join("app"))
         );
         assert_eq!(config_dir(None, None), None);
     }
@@ -437,8 +473,27 @@ mod tests {
     }
 
     #[test]
+    fn build_body_adds_route_inject_only_when_set() {
+        let on: Value = serde_json::from_str(&build_body("codex", b"{}", Some(true))).unwrap();
+        assert_eq!(on["route_inject"], true);
+        let off: Value = serde_json::from_str(&build_body("codex", b"{}", Some(false))).unwrap();
+        assert_eq!(off["route_inject"], false);
+        let unset: Value = serde_json::from_str(&build_body("codex", b"{}", None)).unwrap();
+        assert!(unset.get("route_inject").is_none());
+    }
+
+    #[test]
+    fn parse_route_inject_reads_env_words() {
+        assert_eq!(parse_route_inject(Some("1")), Some(true));
+        assert_eq!(parse_route_inject(Some("ON")), Some(true));
+        assert_eq!(parse_route_inject(Some("false")), Some(false));
+        assert_eq!(parse_route_inject(Some("maybe")), None);
+        assert_eq!(parse_route_inject(None), None);
+    }
+
+    #[test]
     fn build_body_wraps_json() {
-        let body = build_body("codex", br#"{"a":1}"#);
+        let body = build_body("codex", br#"{"a":1}"#, None);
         let value: Value = serde_json::from_str(&body).unwrap();
         assert_eq!(value["tool"], "codex");
         assert_eq!(value["payload"]["a"], 1);
@@ -446,7 +501,7 @@ mod tests {
 
     #[test]
     fn build_body_wraps_non_json_as_string() {
-        let body = build_body("claude_code", b"not json \"x\"");
+        let body = build_body("claude_code", b"not json \"x\"", None);
         let value: Value = serde_json::from_str(&body).unwrap();
         assert_eq!(value["payload"], "not json \"x\"");
     }
@@ -623,6 +678,29 @@ mod tests {
         assert_eq!(text.lines().count(), 2);
         assert!(text.contains("event=PreToolUse"));
         assert!(!text.contains("payload"));
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn windows_read_timeout_is_a_timeout() {
+        let dir = std::env::temp_dir().join(format!("matricis-hook-10060-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        log_failure(
+            Some(&dir),
+            Some("PreToolUse"),
+            "read: no answer in time (os error 10060)",
+        );
+        // A late answer is not a lost event, and it does not hide one.
+        log_failure(
+            Some(&dir),
+            Some("PreToolUse"),
+            "after send: read: no answer in time (os error 10060)",
+        );
+        log_failure(Some(&dir), Some("Stop"), "after send: time budget used");
+        let text = std::fs::read_to_string(dir.join("hook-errors.log")).unwrap();
+        let kinds: Vec<_> = text.lines().filter_map(|l| l.split(' ').nth(2)).collect();
+        assert_eq!(kinds, ["kind=timeout", "kind=late"], "{text}");
         let _ = std::fs::remove_dir_all(dir);
     }
 }

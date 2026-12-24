@@ -141,7 +141,7 @@ fn install_dry_run_writes_nothing() {
     let text = out(&output);
     assert!(text.contains("would copy"), "{text}");
     assert!(text.contains("add hook for PreToolUse"), "{text}");
-    assert!(text.contains("matricisd.vbs"), "{text}");
+    assert!(text.contains("the start at logon"), "{text}");
     assert!(text.contains("/hooks"), "{text}");
     assert_eq!(
         fs::read_to_string(sandbox.claude()).unwrap(),
@@ -159,6 +159,8 @@ fn install_then_uninstall_round_trip() {
     fs::create_dir_all(sandbox.claude().parent().unwrap()).unwrap();
     fs::write(sandbox.claude(), WEEK0_SETTINGS).unwrap();
 
+    fs::create_dir_all(sandbox.startup()).unwrap();
+    fs::write(sandbox.startup().join("matricisd.vbs"), "matricis-tray.exe").unwrap();
     let output = sandbox.run(&["install"]);
     assert!(output.status.success(), "{}", err(&output));
     assert!(out(&output).contains("/hooks"));
@@ -170,10 +172,13 @@ fn install_then_uninstall_round_trip() {
     ] {
         assert!(sandbox.bin().join(name).is_file(), "{name}");
     }
-    assert!(sandbox.startup().join("matricisd.vbs").is_file());
-    let vbs = fs::read_to_string(sandbox.startup().join("matricisd.vbs")).unwrap();
-    assert!(vbs.contains("matricisd.exe"));
-    assert!(vbs.contains(", 0, False"));
+    // The script of an older version goes away. Only Windows has shortcuts.
+    assert!(!sandbox.startup().join("matricisd.vbs").exists());
+    assert_eq!(
+        sandbox.startup().join("Matricis at logon.lnk").is_file(),
+        cfg!(windows)
+    );
+    assert!(sandbox.bin().join("intake").join("intake.py").is_file());
 
     let claude = read_json(&sandbox.claude());
     assert_eq!(claude["model"], "opus");
@@ -218,8 +223,7 @@ fn install_then_uninstall_round_trip() {
     // Uninstall removes only our entries.
     let dry = sandbox.run(&["uninstall", "--dry-run"]);
     assert!(dry.status.success());
-    assert!(out(&dry).contains("would remove"));
-    assert!(sandbox.startup().join("matricisd.vbs").exists());
+    assert!(out(&dry).contains("would edit"));
     let removal = sandbox.run(&["uninstall"]);
     assert!(removal.status.success(), "{}", err(&removal));
     let claude = read_json(&sandbox.claude());
@@ -228,7 +232,7 @@ fn install_then_uninstall_round_trip() {
         serde_json::from_str::<Value>(WEEK0_SETTINGS).unwrap()
     );
     assert_eq!(read_json(&sandbox.codex()), json!({}));
-    assert!(!sandbox.startup().join("matricisd.vbs").exists());
+    assert!(!sandbox.startup().join("Matricis at logon.lnk").exists());
     assert!(
         sandbox.bin().join("matricisd.exe").is_file(),
         "programs stay"
@@ -514,4 +518,46 @@ fn real_daemon_start_status_stop() {
     assert!(out(&listing).contains("Sessions: 0"));
     assert!(stop.status.success(), "{} {}", out(&stop), err(&stop));
     assert_eq!(after.status.code(), Some(1));
+}
+
+#[test]
+fn mcp_server_answers_on_stdio_without_daemon() {
+    let home = Temp::new();
+    // A closed port and no token: the tool call must fail as a tool error, never reach a daemon.
+    let port = free_port();
+    fs::write(home.path("config.toml"), format!("port = {port}\n")).unwrap();
+    let mut child = Command::new(env!("CARGO_BIN_EXE_matricis"))
+        .arg("mcp")
+        .env("MATRICIS_HOME", &home.0)
+        .stdin(std::process::Stdio::piped())
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::null())
+        .spawn()
+        .unwrap();
+    let input = [
+        r#"{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-06-18"}}"#,
+        r#"{"jsonrpc":"2.0","method":"notifications/initialized"}"#,
+        r#"{"jsonrpc":"2.0","id":2,"method":"tools/list"}"#,
+        r#"{"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"matricis_route","arguments":{"query":"fix the cost ledger"}}}"#,
+    ]
+    .join("\n");
+    child
+        .stdin
+        .take()
+        .unwrap()
+        .write_all(format!("{input}\n").as_bytes())
+        .unwrap();
+    let output = child.wait_with_output().unwrap();
+    assert!(output.status.success());
+    let replies: Vec<Value> = String::from_utf8(output.stdout)
+        .unwrap()
+        .lines()
+        .map(|line| serde_json::from_str(line).unwrap())
+        .collect();
+    assert_eq!(replies.len(), 3, "{replies:?}");
+    assert_eq!(replies[0]["id"], 1);
+    assert_eq!(replies[0]["result"]["protocolVersion"], "2025-06-18");
+    assert_eq!(replies[1]["result"]["tools"][0]["name"], "matricis_route");
+    assert_eq!(replies[2]["id"], 3);
+    assert_eq!(replies[2]["result"]["isError"], true);
 }

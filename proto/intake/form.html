@@ -1,0 +1,181 @@
+<!DOCTYPE html>
+<html lang="vi"><head><meta charset="utf-8">
+<title>Báo lỗi và đề xuất</title>
+<meta name="claude:search" content="Hai mẫu điền sẵn: báo lỗi và đề xuất thay đổi. Người dùng chọn loại, điền các cột, rồi copy thành một tin nhắn để dán vào khung chat. Mỗi cột là một trạm trên một đường màu, đỏ cho báo lỗi và xanh cho đề xuất. Tên khác: phiếu báo lỗi, ticket, bug report, change request form.">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Be+Vietnam+Pro:wght@400;600;800&display=swap">
+<style>
+:root{color-scheme:light dark;--bg:light-dark(#fff,#0e1116);--ink:light-dark(#111,#f3f4f6);--soft:light-dark(#5a5f66,#a9b0ba);
+--edge:light-dark(#8b9097,#6d7580);--bug:light-dark(#d91f18,#ff6a61);--change:light-dark(#0a53e4,#75a5ff);--on:light-dark(#fff,#0e1116);--line:var(--bug)}
+:root[data-theme=light]{color-scheme:light}:root[data-theme=dark]{color-scheme:dark}
+*,::before,::after{box-sizing:border-box;min-width:0}
+body{margin:0;background:var(--bg);color:var(--ink);font:16px/1.5 "Be Vietnam Pro",system-ui,sans-serif;overflow-x:clip}
+body.change{--line:var(--change)}
+main,footer>div{max-width:760px;margin:auto;padding-inline:16px}
+h1{font-size:clamp(30px,7vw,44px);line-height:1.1;font-weight:800;margin:28px 0 8px}
+p{margin:0 0 20px;color:var(--soft)}
+button,input,textarea{font:inherit;color:inherit}
+button{min-height:44px;border:2px solid var(--edge);background:none;border-radius:22px;padding:6px 16px;cursor:pointer}
+:focus-visible{outline:3px solid var(--ink);outline-offset:2px}
+#kinds{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:12px}
+#kinds button{border-radius:10px;min-height:64px;font-weight:800;font-size:18px;line-height:1.2;border-width:3px}
+#kind-bug{border-color:var(--bug);color:var(--bug)}#kind-change{border-color:var(--change);color:var(--change)}
+#kinds button[aria-pressed=true]{background:var(--line);border-color:var(--line);color:var(--on)}
+#fields{list-style:none;margin:0;padding:24px 0 40px}
+#fields li{position:relative;padding:0 0 28px 40px}
+#fields li::before{content:"";position:absolute;left:9px;top:12px;bottom:-12px;width:6px;background:var(--line)}
+#fields li:last-child::before{display:none}
+#fields li::after{content:"";position:absolute;left:0;top:0;width:24px;height:24px;border-radius:50%;border:5px solid var(--line);background:var(--bg)}
+#fields li.full::after{background:var(--line)}
+.name{display:block;font-weight:600}.name small{font-size:14px;font-weight:400;color:var(--soft)}
+.hint{display:block;font-size:14px;color:var(--soft);margin-bottom:6px}
+input,textarea{width:100%;min-height:46px;padding:10px 12px;border:1.5px solid var(--edge);border-radius:8px;background:var(--bg)}
+input:not([type=text]){max-width:260px}
+textarea{display:block;min-height:88px;resize:vertical;field-sizing:content}
+.picks{display:flex;flex-wrap:wrap;gap:8px;margin-top:6px}
+.picks button[aria-pressed=true]{background:var(--line);border-color:var(--line);color:var(--on);font-weight:600}
+li.bad .name{color:var(--line);text-decoration:underline;text-underline-offset:4px}
+footer{position:sticky;bottom:0;background:var(--bg);border-top:2px solid var(--ink);padding:12px 0}
+#bar{display:flex;flex-wrap:wrap;gap:10px;align-items:center}
+#state{flex:1 1 190px;font-weight:600}
+#copy{background:var(--ink);border-color:var(--ink);color:var(--bg);font-weight:600;padding-inline:24px}
+#out{margin-top:10px;max-height:30vh;font-size:14px}
+@media(max-width:560px){#state{flex-basis:100%}#bar button{flex:1 1 auto;padding-inline:12px}}
+[hidden]{display:none!important}
+</style></head><body>
+<main>
+<h1>Bạn cần gì?</h1>
+<p>Chọn loại, điền các cột, rồi copy và dán vào khung chat. Cột nào không biết thì ghi "không rõ". Trang này không gửi dữ liệu đi đâu.</p>
+<div id="kinds"><button id="kind-bug" type="button">Báo lỗi</button><button id="kind-change" type="button">Đề xuất thay đổi</button></div>
+<ol id="fields"></ol>
+</main>
+<footer><div><div id="bar"><span id="state" role="status"></span>
+<button id="clear" type="button">Xoá hết</button><button id="anyway" type="button" hidden>Copy dù còn thiếu</button><button id="copy" type="button">Copy tin nhắn</button></div>
+<textarea id="out" readonly hidden aria-label="Tin nhắn để copy"></textarea></div></footer>
+<script>
+{
+// The program writes the fields here. See forms.py.
+const FORMS = /*FORMS*/null;
+const KEY = "intake-form-1", LIMIT = 3800; // Telegram splits a message after 4096 characters.
+const $ = id => document.getElementById(id);
+let state = {kind: "bug", bug: {}, change: {}};
+const fields = () => FORMS[state.kind].fields, values = () => state[state.kind];
+const value = field => (values()[field.key] || "").trim();
+const missing = () => fields().filter(field => field.required && !value(field));
+const two = number => String(number).padStart(2, "0");
+
+function localNow() {
+  const now = new Date();
+  return `${now.getFullYear()}-${two(now.getMonth() + 1)}-${two(now.getDate())}T${two(now.getHours())}:${two(now.getMinutes())}`;
+}
+function zone(moment) { // A log uses UTC, so the text needs the offset.
+  const minutes = -new Date(moment).getTimezoneOffset(), size = Math.abs(minutes);
+  return `UTC${minutes < 0 ? "-" : "+"}${two(Math.floor(size / 60))}:${two(size % 60)}`;
+}
+function message() {
+  const lines = [`[${FORMS[state.kind].header}]`];
+  for (const field of fields()) {
+    let text = value(field);
+    if (field.kind === "moment" && text) text = `${text.replace("T", " ")} (${zone(text)})`;
+    // The two spaces show that a line is not a new label.
+    if (text || field.required) lines.push(`${field.label}: ${text.split("\n").join("\n  ")}`);
+  }
+  return lines.join("\n");
+}
+function save() {
+  try { localStorage.setItem(KEY, JSON.stringify(state)); } catch {}
+  window.claude?.hot?.snapshot(() => state);
+}
+function status(text) {
+  const left = missing().length;
+  $("state").textContent = text || (left ? `Còn ${left} cột bắt buộc` : "Đủ cột, copy được rồi");
+}
+function mark(field) {
+  const row = $("row-" + field.key), full = !!value(field);
+  row.classList.toggle("full", full);
+  if (full) row.classList.remove("bad");
+  for (const button of row.querySelectorAll(".picks button")) button.setAttribute("aria-pressed", button.textContent === value(field));
+}
+function change(field, text) {
+  values()[field.key] = text;
+  mark(field); status(); save();
+  $("out").hidden = $("anyway").hidden = true;
+}
+function row(field) {
+  const item = document.createElement("li"), name = document.createElement("label"), id = "in-" + field.key;
+  item.id = "row-" + field.key;
+  name.className = "name"; name.htmlFor = id; name.textContent = field.label + " ";
+  if (!field.required) name.append(Object.assign(document.createElement("small"), {textContent: "(không bắt buộc)"}));
+  item.append(name);
+  if (field.hint) item.append(Object.assign(document.createElement("span"), {className: "hint", textContent: field.hint}));
+  let input = null;
+  if (field.kind !== "choice") {
+    input = document.createElement(field.kind === "long" ? "textarea" : "input");
+    if (field.kind !== "long") input.type = {moment: "datetime-local", day: "date"}[field.kind] || "text";
+    input.id = id; input.value = values()[field.key] || "";
+    input.addEventListener("input", () => change(field, input.value));
+    item.append(input);
+  }
+  const picks = field.kind === "moment" ? ["Vừa xong"] : field.options;
+  if (picks.length) {
+    const box = Object.assign(document.createElement("div"), {className: "picks", role: "group", ariaLabel: field.label});
+    picks.forEach((pick, index) => {
+      const button = Object.assign(document.createElement("button"), {type: "button", textContent: pick});
+      if (!input && !index) button.id = id;
+      button.addEventListener("click", () => {
+        const text = field.kind === "moment" ? localNow() : value(field) === pick ? "" : pick;
+        if (input) input.value = text;
+        change(field, text);
+      });
+      box.append(button);
+    });
+    item.append(box);
+  }
+  return item;
+}
+function draw() {
+  document.body.className = state.kind;
+  for (const kind of ["bug", "change"]) $("kind-" + kind).setAttribute("aria-pressed", kind === state.kind);
+  $("fields").replaceChildren(...fields().map(row));
+  fields().forEach(mark);
+  $("out").hidden = $("anyway").hidden = true;
+  status();
+}
+async function copy() {
+  const text = message();
+  $("out").value = text;
+  let done = true;
+  try { await navigator.clipboard.writeText(text); } catch { done = false; }
+  $("anyway").hidden = true;
+  $("out").hidden = false;
+  if (!done) { $("out").focus(); $("out").select(); }
+  status(!done ? "Trình duyệt chặn copy. Hãy copy đoạn dưới" : text.length > LIMIT
+    ? "Đã copy, nhưng tin dài quá 3.800 ký tự. Nên rút gọn" : "Đã copy. Dán vào chat, gửi kèm ảnh nếu có");
+}
+$("copy").addEventListener("click", () => {
+  const empty = missing();
+  if (!empty.length) return copy();
+  empty.forEach(field => $("row-" + field.key).classList.add("bad"));
+  $("row-" + empty[0].key).scrollIntoView({block: "center"});
+  status(`Còn thiếu: ${empty.map(field => field.label).join(", ")}`);
+  $("anyway").hidden = false;
+});
+$("anyway").addEventListener("click", copy);
+let sure = false; // The second click clears the form.
+$("clear").addEventListener("click", () => {
+  if (sure) { state[state.kind] = {}; draw(); save(); }
+  sure = !sure;
+  $("clear").textContent = sure ? "Bấm lần nữa để xoá" : "Xoá hết";
+});
+$("clear").addEventListener("blur", () => { sure = false; $("clear").textContent = "Xoá hết"; });
+for (const kind of ["bug", "change"]) $("kind-" + kind).addEventListener("click", () => { state.kind = kind; draw(); save(); });
+function start(kept) {
+  let old = kept;
+  if (!old?.kind) try { old = JSON.parse(localStorage.getItem(KEY)); } catch {}
+  if (old && FORMS[old.kind]) state = {kind: old.kind, bug: old.bug || {}, change: old.change || {}};
+  draw(); save();
+}
+const hot = window.claude?.hot;
+hot?.ready ? hot.ready(start) : start(hot?.data);
+}
+</script></body></html>

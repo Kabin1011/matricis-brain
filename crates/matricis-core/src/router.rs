@@ -82,7 +82,7 @@ pub const MAX_K: usize = 10;
 const MAX_README_CHARS: usize = 300;
 const MAX_SYMBOLS: usize = 40;
 const MAX_LISTED_UNITS: usize = 12;
-const MAX_FILE_BYTES: u64 = 300_000;
+pub(crate) const MAX_FILE_BYTES: u64 = 300_000;
 const MAX_INDEX_FILES: usize = 20_000;
 const MAX_QUERY_TERMS: usize = 40;
 const MIN_SYMBOL_CHARS: usize = 6;
@@ -133,7 +133,7 @@ const SOURCE_EXT: &[&str] = &[
     ".rs", ".py", ".js", ".jsx", ".ts", ".tsx", ".mjs", ".cjs", ".go", ".cs", ".java", ".kt",
     ".swift", ".dart", ".vue", ".svelte", ".rb", ".php", ".c", ".cc", ".cpp", ".h", ".hpp",
 ];
-const JS_EXT: &[&str] = &[
+pub(crate) const JS_EXT: &[&str] = &[
     ".js", ".jsx", ".ts", ".tsx", ".mjs", ".cjs", ".vue", ".svelte",
 ];
 const GENERIC: &[&str] = &[
@@ -155,7 +155,8 @@ const GENERIC: &[&str] = &[
     "toString",
     "__init__",
 ];
-const JS_INDEX_SUFFIXES: &[&str] = &[".ts", ".tsx", ".js", ".jsx", "/index.ts", "/index.js"];
+pub(crate) const JS_INDEX_SUFFIXES: &[&str] =
+    &[".ts", ".tsx", ".js", ".jsx", "/index.ts", "/index.js"];
 
 /// Common English words. They carry no routing signal.
 const STOP_WORDS: &[&str] = &[
@@ -991,16 +992,16 @@ fn now_text() -> String {
     chrono::Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Secs, true)
 }
 
-fn file_name(path: &str) -> &str {
+pub(crate) fn file_name(path: &str) -> &str {
     path.rsplit('/').next().unwrap_or(path)
 }
 
-fn parent_dir(path: &str) -> &str {
+pub(crate) fn parent_dir(path: &str) -> &str {
     path.rfind('/').map_or(".", |index| &path[..index])
 }
 
 /// Lower-case file suffix with the dot, or an empty string.
-fn suffix_of(name: &str) -> String {
+pub(crate) fn suffix_of(name: &str) -> String {
     match name.rfind('.') {
         Some(index) if index > 0 && index + 1 < name.len() => name[index..].to_lowercase(),
         _ => String::new(),
@@ -1161,7 +1162,7 @@ fn analyze_files(
 }
 
 /// Posix path normalization like `os.path.normpath` for a relative path.
-fn normpath(path: &str) -> String {
+pub(crate) fn normpath(path: &str) -> String {
     let mut stack: Vec<&str> = Vec::new();
     for part in path.split('/') {
         match part {
@@ -1183,7 +1184,7 @@ fn normpath(path: &str) -> String {
     }
 }
 
-fn is_word(c: char) -> bool {
+pub(crate) fn is_word(c: char) -> bool {
     c.is_alphanumeric() || c == '_'
 }
 

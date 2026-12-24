@@ -1,0 +1,15 @@
+{
+  "form_url": "",
+  "repos": {
+    "my-repository": {
+      "repo": "",
+      "ref": "origin/main",
+      "skip": [],
+      "setup": [],
+      "generate": [],
+      "check": [],
+      "when": {},
+      "browser": {}
+    }
+  }
+}

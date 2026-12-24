@@ -1,10 +1,13 @@
 //! Configuration of the daemon: folder, port and token.
 //!
 //! Rules:
-//! - `MATRICIS_HOME` overrides the folder. The default is `%APPDATA%\matricis`.
+//! - `MATRICIS_HOME` overrides the folder. The default is
+//!   `.matricis\app` in the user profile.
 //! - `config.toml` holds the line `port = N`. The default port is 47700.
 //! - `config.toml` can hold the line `git_timeout_ms = N` (20 to 2000). The default is 150.
 //!   It is the time limit of one git call in the shell-write detection.
+//! - `config.toml` can hold the line `intake_dir = 'folder'`: the data folder of the intake bot.
+//!   The default is `.matricis\intake` in the user profile.
 //! - The token file holds 64 lower-case hex characters. The daemon creates it at first start.
 
 use std::fs;
@@ -18,20 +21,22 @@ pub const DEFAULT_PORT: u16 = 47700;
 pub const TOKEN_BYTES: usize = 32;
 
 /// Find the configuration folder. `MATRICIS_HOME` has priority.
-pub fn config_dir(matricis_home: Option<&str>, appdata: Option<&str>) -> Option<PathBuf> {
+/// The folder is not in AppData: Windows gives each Store app (the Claude desktop app is one) a
+/// private copy of AppData, and the hooks in that app then read an old token.
+pub fn config_dir(matricis_home: Option<&str>, profile: Option<&str>) -> Option<PathBuf> {
     if let Some(home) = matricis_home.filter(|value| !value.is_empty()) {
         return Some(PathBuf::from(home));
     }
-    appdata
+    profile
         .filter(|value| !value.is_empty())
-        .map(|value| Path::new(value).join("matricis"))
+        .map(|value| Path::new(value).join(".matricis").join("app"))
 }
 
 /// Find the configuration folder from the process environment.
 pub fn config_dir_from_env() -> Option<PathBuf> {
     config_dir(
         std::env::var("MATRICIS_HOME").ok().as_deref(),
-        std::env::var("APPDATA").ok().as_deref(),
+        std::env::var("USERPROFILE").ok().as_deref(),
     )
 }
 
@@ -87,6 +92,53 @@ pub fn read_git_timeout(dir: &Path) -> Duration {
         .and_then(|text| parse_git_timeout_ms(&text))
         .map(Duration::from_millis)
         .unwrap_or(crate::shellwrite::GIT_TIMEOUT)
+}
+
+/// Read `route_inject = true|false` from the text of `config.toml`. Return `None` if no valid line exists.
+pub fn parse_route_inject(text: &str) -> Option<bool> {
+    for line in text.lines() {
+        let line = line.split('#').next().unwrap_or("").trim();
+        if let Some((key, value)) = line.split_once('=') {
+            if key.trim() == "route_inject" {
+                match value.trim() {
+                    "true" => return Some(true),
+                    "false" => return Some(false),
+                    _ => {}
+                }
+            }
+        }
+    }
+    None
+}
+
+/// Read the default for route injection. A missing file or line gives `false`.
+pub fn read_route_inject(dir: &Path) -> bool {
+    fs::read_to_string(dir.join("config.toml"))
+        .ok()
+        .and_then(|text| parse_route_inject(&text))
+        .unwrap_or(false)
+}
+
+/// Read `intake_dir = 'folder'` from the text of `config.toml`. The quotation marks are optional.
+/// The value has no escape sequences, so a Windows path needs single backslashes.
+pub fn parse_intake_dir(text: &str) -> Option<PathBuf> {
+    text.lines()
+        .filter_map(|line| line.split('#').next()?.split_once('='))
+        .filter(|(key, _)| key.trim() == "intake_dir")
+        .map(|(_, value)| value.trim().trim_matches(['\'', '"']))
+        .find(|value| !value.is_empty())
+        .map(PathBuf::from)
+}
+
+/// Find the data folder of the intake bot. The bot uses the same default folder.
+pub fn read_intake_dir(dir: &Path) -> Option<PathBuf> {
+    fs::read_to_string(dir.join("config.toml"))
+        .ok()
+        .and_then(|text| parse_intake_dir(&text))
+        .or_else(|| {
+            let profile = std::env::var_os("USERPROFILE").or_else(|| std::env::var_os("HOME"))?;
+            Some(Path::new(&profile).join(".matricis").join("intake"))
+        })
 }
 
 /// Write bytes as lower-case hex text.
@@ -197,8 +249,8 @@ pub fn load_or_create_token(dir: &Path) -> io::Result<String> {
     Ok(token)
 }
 
-/// Write a file that only the current user can read. On Windows, the folder
-/// under `%APPDATA%` already has user-only access rules.
+/// Write a file that only the current user can read. On Windows, the user profile
+/// already has user-only access rules.
 fn write_private(path: &Path, text: &str) -> io::Result<()> {
     let mut options = fs::OpenOptions::new();
     options.write(true).create(true).truncate(true);
@@ -229,6 +281,17 @@ mod tests {
     use super::*;
 
     #[test]
+    fn route_inject_is_read() {
+        assert_eq!(parse_route_inject("route_inject = true"), Some(true));
+        assert_eq!(
+            parse_route_inject("port = 1\nroute_inject=false # note"),
+            Some(false)
+        );
+        assert_eq!(parse_route_inject("route_inject = yes"), None);
+        assert_eq!(parse_route_inject(""), None);
+    }
+
+    #[test]
     fn git_timeout_is_read_and_limited() {
         assert_eq!(parse_git_timeout_ms("git_timeout_ms = 300"), Some(300));
         assert_eq!(
@@ -252,7 +315,7 @@ git_timeout_ms=40 # note"
         );
         assert_eq!(
             config_dir(None, Some("C:\\a")),
-            Some(Path::new("C:\\a").join("matricis"))
+            Some(Path::new("C:\\a").join(".matricis").join("app"))
         );
         assert_eq!(config_dir(Some(""), None), None);
     }

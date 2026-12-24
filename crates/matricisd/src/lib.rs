@@ -1,17 +1,24 @@
 //! matricisd: per-user daemon, HTTP on 127.0.0.1 (decision D-005). Interface: docs/api-v0.md.
 //!
 //! Modules:
+//! - `activity`: check that the hook events arrive.
 //! - `config`: folder, port and token.
 //! - `paths`: git roots, linked worktrees and paths from tool input.
 //! - `hooks`: mapping of hook events to coordination events, and the event log.
 //! - `shellwrite`: detection of shell writes with a git snapshot.
-//! - `api`: HTTP router, guard middleware and endpoints.
+//! - `tasks`: read-only view of the tasks of the intake bot.
+//! - `api`: HTTP router, guard middleware and the endpoints for the hooks and the command line.
+//! - `pages`: the pages of the window and their data.
 
+pub mod activity;
 pub mod api;
+pub mod changes;
 pub mod config;
 pub mod hooks;
+mod pages;
 pub mod paths;
 pub mod shellwrite;
+pub mod tasks;
 
 use std::io;
 use std::net::{Ipv4Addr, SocketAddr};
@@ -44,6 +51,10 @@ pub fn init_state(home: &Path) -> Result<api::AppState, String> {
         .map_err(|e| format!("cannot open the read connection: {e}"))?;
     let state = api::AppState::new(token, home.to_path_buf(), db_path, conn, read_conn);
     state.set_git_timeout(config::read_git_timeout(home));
+    state.set_route_inject(config::read_route_inject(home));
+    if let Some(folder) = config::read_intake_dir(home) {
+        state.set_intake_dir(folder);
+    }
     Ok(state)
 }
 
@@ -63,7 +74,9 @@ fn hold_daemon_lock(home: &std::path::Path) -> io::Result<std::fs::File> {
 
 pub async fn run() -> i32 {
     let Some(home) = config::config_dir_from_env() else {
-        eprintln!("matricisd: cannot find the configuration folder. Set MATRICIS_HOME or APPDATA.");
+        eprintln!(
+            "matricisd: cannot find the configuration folder. Set MATRICIS_HOME or USERPROFILE."
+        );
         return 1;
     };
     let port = config::read_port(&home);
@@ -104,7 +117,7 @@ pub async fn run() -> i32 {
     state.set_port(port);
     eprintln!(
         "matricisd {} (protocol v{}) listens on 127.0.0.1:{port}. Folder: {}",
-        env!("CARGO_PKG_VERSION"),
+        matricis_core::VERSION,
         matricis_core::PROTOCOL_VERSION,
         PathBuf::from(&home).display()
     );

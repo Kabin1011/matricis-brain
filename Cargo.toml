@@ -1,9 +1,9 @@
 [workspace]
 resolver = "2"
-members = ["crates/matricis-core", "crates/matricisd", "crates/matricis-cli", "crates/matricis-hook", "crates/matricis-tray"]
+members = ["crates/matricis-core", "crates/matricisd", "crates/matricis-cli", "crates/matricis-hook", "crates/matricis-tray", "crates/matricis-setup"]
 
 [workspace.package]
-version = "0.0.1"
+version = "0.1.0"
 edition = "2021"
 license = "MIT"
 repository = "https://github.com/Kabin1011/matricis-brain"

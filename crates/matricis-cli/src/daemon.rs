@@ -34,7 +34,7 @@ impl Target {
     /// Find the folder and the port from the environment and `config.toml`.
     pub fn from_env() -> Result<Self, String> {
         let dir = matricisd::config::config_dir_from_env().ok_or(
-            "Cannot find the configuration folder. Set MATRICIS_HOME or APPDATA.".to_owned(),
+            "Cannot find the configuration folder. Set MATRICIS_HOME or USERPROFILE.".to_owned(),
         )?;
         let port = matricisd::config::read_port(&dir);
         Ok(Self { dir, port })
@@ -148,6 +148,8 @@ pub fn start(target: &Target, daemon_exe: Option<PathBuf>) -> i32 {
         return 1;
     }
     let log_path = target.dir.join(LOG_FILE);
+    // The old log can have the reason of a crash.
+    let _ = fs::rename(&log_path, log_path.with_extension("old.log"));
     let log = fs::File::create(&log_path).ok();
     let mut command = Command::new(&exe);
     command.stdin(Stdio::null()).stdout(Stdio::null());
@@ -253,6 +255,14 @@ pub fn status(target: &Target) -> i32 {
             target.dir.display()
         );
         print_health_warnings(&target.dir, local.as_deref(), remote);
+        let stuck = stuck_hooks(&health);
+        if !stuck.is_empty() {
+            println!(
+                "Warning: {} hook handlers do not end ({}). Run `matricis daemon stop` then `matricis daemon start`.",
+                stuck.len(),
+                watchdog_line(0, &stuck).trim_start_matches("0 restart ").trim()
+            );
+        }
         0
     } else {
         println!(
@@ -263,29 +273,78 @@ pub fn status(target: &Target) -> i32 {
     }
 }
 
-pub fn hook_error_count(dir: &Path, within: Duration) -> usize {
-    let now = std::time::SystemTime::now()
+/// File in the configuration folder where the watchdog writes one line for each restart.
+pub const WATCHDOG_LOG: &str = "watchdog.log";
+/// Minimum time between two watchdog restarts.
+pub const WATCHDOG_PAUSE: Duration = Duration::from_secs(10 * 60);
+
+/// The stuck hook handlers in a health reply (field `hooks_stuck`). Empty if none or unknown.
+pub fn stuck_hooks(health: &serde_json::Value) -> Vec<serde_json::Value> {
+    health
+        .get("hooks_stuck")
+        .and_then(|value| value.as_array())
+        .cloned()
+        .unwrap_or_default()
+}
+
+/// One line of the watchdog log: time, then event, step and age of each stuck handler.
+/// It holds metadata only.
+pub fn watchdog_line(seconds: u64, stuck: &[serde_json::Value]) -> String {
+    let parts: Vec<String> = stuck
+        .iter()
+        .map(|item| {
+            format!(
+                "{}/{}/{}s",
+                item.get("event").and_then(|v| v.as_str()).unwrap_or("?"),
+                item.get("stage").and_then(|v| v.as_str()).unwrap_or("?"),
+                item.get("age_s").and_then(|v| v.as_u64()).unwrap_or(0)
+            )
+        })
+        .collect();
+    format!(
+        "{seconds} restart stuck={}
+",
+        parts.join(",")
+    )
+}
+
+/// Restart the daemon if the health reply shows stuck hook handlers.
+/// Do it at most once in `WATCHDOG_PAUSE`. Return true if a restart was done.
+pub fn restart_if_stuck(
+    target: &Target,
+    health: &serde_json::Value,
+    daemon_exe: Option<PathBuf>,
+    last_restart: &mut Option<Instant>,
+) -> bool {
+    let stuck = stuck_hooks(health);
+    if stuck.is_empty() || last_restart.is_some_and(|at| at.elapsed() < WATCHDOG_PAUSE) {
+        return false;
+    }
+    *last_restart = Some(Instant::now());
+    let seconds = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
-        .map_or(0, |value| value.as_secs());
-    std::fs::read_to_string(dir.join("hook-errors.log")).map_or(0, |text| {
-        text.lines()
-            .filter(|line| {
-                line.split_whitespace()
-                    .next()
-                    .and_then(|value| value.parse::<u64>().ok())
-                    .is_some_and(|at| now.saturating_sub(at) <= within.as_secs())
-            })
-            .count()
-    })
+        .map(|d| d.as_secs())
+        .unwrap_or(0);
+    if let Ok(mut file) = fs::OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(target.dir.join(WATCHDOG_LOG))
+    {
+        use std::io::Write;
+        let _ = file.write_all(watchdog_line(seconds, &stuck).as_bytes());
+    }
+    stop(target);
+    start(target, daemon_exe) == 0
 }
 
 pub fn print_health_warnings(dir: &Path, local: Option<&str>, remote: Option<&str>) {
     if token_mismatch(local, remote) {
         println!("Warning: the daemon uses another token or another folder. Run `matricis daemon stop` then `matricis daemon start`.");
     }
+    let errors = matricisd::activity::hook_errors(dir, Duration::from_secs(24 * 60 * 60));
     println!(
-        "Hook errors in the last 24 hours: {}",
-        hook_error_count(dir, Duration::from_secs(24 * 60 * 60))
+        "Hook events in the last 24 hours: {} lost, {} with a late answer",
+        errors.lost, errors.late
     );
 }
 
@@ -407,6 +466,36 @@ pub fn stop(target: &Target) -> i32 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn watchdog_reads_stuck_hooks_and_writes_metadata_only() {
+        let health = serde_json::json!({"status": "stuck", "hooks_stuck": [
+            {"event": "PreToolUse", "stage": "db", "age_s": 42}]});
+        let stuck = stuck_hooks(&health);
+        assert_eq!(stuck.len(), 1);
+        assert_eq!(
+            watchdog_line(7, &stuck),
+            "7 restart stuck=PreToolUse/db/42s
+"
+        );
+        assert!(stuck_hooks(&serde_json::json!({"status": "ok"})).is_empty());
+    }
+
+    #[test]
+    fn watchdog_does_nothing_when_not_stuck_or_too_soon() {
+        let target = Target {
+            dir: std::env::temp_dir().join("matricis-watchdog-none"),
+            port: 1,
+        };
+        let mut last = None;
+        let ok = serde_json::json!({"status": "ok", "hooks_stuck": []});
+        assert!(!restart_if_stuck(&target, &ok, None, &mut last));
+        assert!(last.is_none());
+        let stuck =
+            serde_json::json!({"hooks_stuck": [{"event": "Stop", "stage": "engine", "age_s": 11}]});
+        let mut recent = Some(Instant::now());
+        assert!(!restart_if_stuck(&target, &stuck, None, &mut recent));
+    }
 
     const NETSTAT: &str = "\
 Active Connections

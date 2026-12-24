@@ -1,0 +1,858 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="matricis-token" content="">
+<title>Matricis</title>
+<script>
+/*HEADERJS*/
+</script>
+<style>
+/*THEME*/
+/*HEADERCSS*/
+/* The sidebar has the list. The selected task is on the content surface.
+   Brass means "your turn": the next action, and the stage that waits for the owner. */
+#message { padding: 8px 12px; border-radius: 10px; background: color-mix(in srgb, var(--bad) 14%, transparent); }
+#message:not([hidden]) { margin: 0 12px 12px; }
+
+#board { flex: 1; min-height: 0; padding: 0 12px 12px; }
+#add-result { padding: 0 20px; }
+#add-result p { padding-bottom: 12px; }
+.column + .column { margin-top: 16px; }
+.column h2 { display: flex; justify-content: space-between; padding: 4px 8px; color: var(--muted); font-size: 12px; line-height: 16px; }
+.column h2 span { font-weight: 400; font-variant-numeric: tabular-nums; }
+.task { display: grid; grid-template-columns: 16px minmax(0, 1fr); gap: 0 10px; width: 100%; padding: 8px; border: 0; border-radius: 8px; background: none; color: var(--text); font: inherit; text-align: left; cursor: pointer; overflow-wrap: anywhere; }
+.task:hover { background: var(--fill); }
+.task:focus-visible { outline-offset: -2px; }
+.task[aria-pressed="true"] { background: var(--raised); }
+.task .icon { margin-top: 2px; color: var(--muted); }
+.task strong { display: -webkit-box; overflow: hidden; -webkit-box-orient: vertical; -webkit-line-clamp: 2; font-weight: 400; }
+:is(.waiting, .ready) .task strong { font-weight: 600; }
+:is(.waiting, .ready) .task .icon { color: var(--accent); }
+.task .muted { display: block; margin-top: 2px; }
+.task .foot { display: flex; align-items: center; justify-content: space-between; gap: 12px; }
+.task .foot .muted { margin: 0; }
+.closed .task { padding-block: 6px; }
+.closed .task strong { display: block; text-overflow: ellipsis; white-space: nowrap; }
+.closed .task .icon.good { color: var(--good); }
+/* The five stages of a task as five short bars. */
+.mini { flex: none; display: flex; gap: 3px; }
+.mini i { width: 12px; height: 4px; border-radius: 2px; background: var(--raised); }
+.mini .done { background: var(--muted); }
+.mini .now { background: var(--accent); }
+.mini .works { background: var(--text); }
+.mini .failed { background: var(--bad); }
+.more { padding: 4px 8px; border: 0; background: none; color: var(--accent); font: inherit; cursor: pointer; }
+.inbox { margin: 0 0 16px; padding: 12px; border-radius: 10px; background: var(--fill); }
+.inbox .row, .inbox .muted { margin-top: 8px; }
+
+/* The health of the system. A row is quiet until it has a problem. */
+.health { flex: none; padding: 8px 12px 12px; border-top: 1px solid var(--line); }
+.state { display: grid; grid-template-columns: 16px auto minmax(0, 1fr); gap: 0 10px; padding: 4px 8px; font-size: 12px; line-height: 16px; overflow-wrap: anywhere; }
+.state h2 { font-size: 12px; font-weight: 400; line-height: 16px; color: var(--muted); }
+.state .icon { color: var(--muted); }
+.state p { text-align: right; }
+.state p.muted { grid-column: 2 / -1; margin-top: 2px; text-align: left; }
+.state:is(.attention, .problem) { margin: 4px 0; padding-block: 8px; border-radius: 8px; background: var(--fill); }
+.state.attention :is(.icon, p:not(.muted)) { color: var(--warn); }
+.state.problem :is(.icon, p:not(.muted)) { color: var(--bad); }
+.state:is(.attention, .problem) p:not(.muted) { font-weight: 600; }
+#open-repos { width: 100%; margin-top: 8px; }
+
+#detail { container-type: inline-size; overflow-wrap: anywhere; }
+.toolbar { position: sticky; top: 0; z-index: 2; display: flex; flex-wrap: wrap; align-items: center; gap: 8px 16px; min-height: 52px; padding: 10px 32px; background: color-mix(in srgb, var(--bg) 76%, transparent); box-shadow: 0 1px var(--line); }
+.toolbar .where { display: flex; align-items: baseline; gap: 8px; }
+.toolbar .status { flex: 1 1 200px; }
+.toolbar .row { justify-content: flex-end; margin-left: auto; }
+.row { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
+.sheet { max-width: 1080px; padding: 28px 32px 48px; }
+.sheet h3 { max-width: 60ch; font: 600 26px/32px "Segoe UI Variable Display", "Segoe UI", system-ui, sans-serif; letter-spacing: -0.01em; text-wrap: balance; }
+.sheet h3 + p { margin-top: 8px; font-size: 17px; line-height: 24px; color: var(--muted); }
+.sheet h4 { margin: 28px 0 8px; }
+.facts { display: flex; flex-wrap: wrap; gap: 4px 20px; margin-top: 12px; }
+.facts span { display: inline-flex; align-items: center; gap: 6px; min-width: 0; }
+
+/* The way of a task: five stops on one line. The text below a stop tells who has the task now. */
+.steps { display: grid; grid-template-columns: repeat(5, minmax(min-content, 1fr)); margin: 32px 0 0; padding: 0; list-style: none; color: var(--muted); overflow-wrap: normal; }
+.steps li { position: relative; padding: 28px 12px 0 0; }
+.steps li::before { content: ""; position: absolute; top: 0; left: 0; width: 20px; height: 20px; border: 2px solid var(--control); border-radius: 50%; }
+.steps li:not(:last-child)::after { content: ""; position: absolute; top: 9px; left: 26px; right: 6px; height: 2px; border-radius: 1px; background: var(--raised); }
+.steps .icon { position: absolute; top: 3px; left: 3px; width: 14px; height: 14px; stroke-width: 2; color: var(--bg); }
+.steps small { display: block; font-size: 12px; line-height: 16px; font-weight: 400; }
+.steps .done::before { border: 0; background: var(--muted); }
+.steps li.done:not(:last-child)::after { background: var(--muted); }
+.steps :is(.now, .works, .failed) { color: var(--text); font-weight: 600; }
+.steps .now::before { border: 6px solid var(--accent); }
+.steps .now small { color: var(--accent); }
+.steps .works::before { border-color: var(--text); }
+.steps .failed::before { border: 0; background: var(--bad); }
+.steps .failed small { color: var(--bad); }
+
+/* A group of rows: one icon and one short text in each row. */
+.cards { margin: 8px 0 0; border-radius: 10px; background: var(--fill); }
+.card { position: relative; display: grid; grid-template-columns: 16px minmax(0, 1fr); gap: 0 12px; padding: 10px 14px; }
+.card + .card::before { content: ""; position: absolute; top: 0; right: 0; left: 42px; height: 1px; background: var(--line); }
+.card .icon { margin-top: 2px; color: var(--muted); }
+.card small { grid-column: 2; color: var(--muted); font-size: 12px; line-height: 16px; }
+.card.out { color: var(--muted); }
+.card.warning .icon { color: var(--warn); }
+.card.fail > .icon { color: var(--bad); }
+.card.stops { padding-block: 14px; font-size: 17px; line-height: 24px; }
+.card.stops .icon { margin-top: 4px; color: var(--accent); }
+.check { display: block; padding: 0; }
+.check > summary, .check > div { display: flex; align-items: center; gap: 12px; padding: 10px 14px; }
+.check > summary { list-style: none; }
+.check > summary::after { content: "Show output"; margin-left: auto; color: var(--accent); white-space: nowrap; }
+.check[open] > summary::after { content: "Hide output"; }
+.check .icon { margin: 0; }
+.check .icon.good { color: var(--good); }
+.check .icon.bad { color: var(--bad); }
+.check code { min-width: 0; }
+.check code + span { white-space: nowrap; }
+.check pre { margin: 0 14px 14px; }
+
+.note { display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: end; gap: 8px; margin-top: 28px; }
+.note label { grid-column: 1 / -1; font-weight: 600; }
+.again { display: flex; align-items: baseline; gap: 12px; }
+.again .button { flex: none; }
+
+/* A sheet: it belongs to the window and blocks it. */
+dialog { width: min(600px, calc(100vw - 32px)); margin-top: 10vh; padding: 24px; border: 0; border-radius: 16px; background: var(--panel); box-shadow: var(--shadow); color: var(--text); }
+dialog::backdrop { background: rgb(0 0 0 / 0.4); }
+dialog h2 { margin-bottom: 4px; font-size: 17px; line-height: 24px; }
+dialog textarea { margin: 16px 0; }
+dialog .row { justify-content: flex-end; margin-top: 16px; }
+dialog .repos { justify-content: flex-start; gap: 8px 16px; }
+.repos label { display: inline-flex; align-items: center; gap: 6px; min-height: 32px; cursor: pointer; }
+.repos input { margin: 0; accent-color: var(--accent); }
+#repo-rows { margin-top: 12px; max-height: 60vh; overflow: auto; }
+.repo-row { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 4px 12px; align-items: center; padding: 12px 0; border-top: 1px solid var(--line); }
+.repo-row:first-child { border-top: 0; }
+.repo-row small { color: var(--muted); font-size: 12px; line-height: 16px; overflow-wrap: anywhere; }
+.repo-row > :not(.button) { grid-column: 1; }
+.repo-row > .button { grid-column: 2; grid-row: 1 / span 2; }
+.repo-row.hidden strong { color: var(--muted); font-weight: 400; }
+.repo-row .allow { grid-column: 1 / -1; padding: 12px 14px; border-radius: 10px; background: var(--fill); }
+.repo-row .allow pre { margin: 8px 0 12px; }
+
+/* Plan map: results, steps and files, with a line for each relation. */
+.map { margin: 32px 0 0; }
+.map figcaption { display: flex; flex-wrap: wrap; align-items: baseline; justify-content: space-between; gap: 0 20px; margin-bottom: 8px; }
+.map h4 { margin: 0; }
+.lanes { position: relative; display: grid; gap: 20px; padding: 16px; border-radius: 10px; background: var(--fill); }
+.lanes > svg { display: none; }
+.lane { position: relative; display: flex; flex-direction: column; gap: 8px; min-width: 0; }
+.stack { display: flex; flex: 1; flex-direction: column; justify-content: space-around; gap: 8px; }
+.node { display: grid; grid-template-columns: auto minmax(0, 1fr); gap: 0 8px; width: 100%; padding: 8px 10px; border: 1px solid var(--line); border-radius: 8px; background: var(--panel); color: var(--text); font: inherit; line-height: 18px; text-align: left; cursor: pointer; }
+.node:hover { border-color: var(--control); }
+.node[aria-pressed="true"] { border-color: var(--text); box-shadow: 0 0 0 1px var(--text); }
+.node .key { color: var(--muted); font-weight: 600; font-variant-numeric: tabular-nums; }
+.node .name { display: -webkit-box; overflow: hidden; -webkit-box-orient: vertical; -webkit-line-clamp: 3; }
+.node small { grid-column: 2; display: flex; align-items: center; gap: 5px; min-width: 0; margin-top: 2px; color: var(--muted); font-size: 12px; line-height: 16px; }
+.node small .icon { width: 13px; height: 13px; }
+.node small.good { color: var(--good); }
+.node small.warn { color: var(--warn); }
+.node small.bad { color: var(--bad); }
+/* A long path loses its start, because the end shows the difference. */
+.node .path { display: block; overflow: hidden; direction: rtl; text-align: left; text-overflow: ellipsis; white-space: nowrap; }
+.node .key .icon { margin-top: 1px; }
+.node.A { background: color-mix(in srgb, var(--created) 20%, var(--bg)); }
+.node.M { background: color-mix(in srgb, var(--changed) 20%, var(--bg)); }
+.node.D { border: 1px dashed var(--deleted); background: color-mix(in srgb, var(--deleted) 20%, var(--bg)); }
+.node.none { border-style: dashed; border-color: var(--control); background: none; }
+.tracing .node:not(.near) { opacity: 0.35; }
+.lanes > svg path { fill: none; stroke: var(--control); stroke-width: 1.5; }
+.tracing .lanes > svg path { opacity: 0.25; }
+.tracing .lanes > svg path.near { opacity: 1; stroke: var(--text); stroke-width: 2; }
+.readout { margin-top: 12px; }
+.readout > * { max-width: 80ch; }
+/* The text of the selected box stays in view, also when the map is higher than the window. */
+.tracing .readout { position: sticky; bottom: 12px; z-index: 1; max-height: 40vh; padding: 12px 16px; overflow-y: auto; border-radius: 12px; background: var(--glass); box-shadow: var(--shadow); backdrop-filter: blur(28px) saturate(1.6); }
+.readout b { display: block; font-weight: 600; }
+
+.bars { display: grid; grid-template-columns: max-content minmax(60px, 1fr) max-content max-content; gap: 8px 12px; align-items: center; font-variant-numeric: tabular-nums; }
+.bars i { height: 8px; border-radius: 0 4px 4px 0; background: var(--muted); }
+.bars span:nth-child(4n + 3), .bars span:nth-child(4n) { text-align: right; }
+.bars + p { margin-top: 8px; }
+.form { display: grid; grid-template-columns: minmax(90px, max-content) minmax(0, 1fr); margin: 0; border-radius: 10px; background: var(--fill); }
+.form dt, .form dd { margin: 0; padding: 8px 14px 8px 0; border-bottom: 1px solid var(--line); }
+.form dt { max-width: 170px; margin-left: 14px; color: var(--muted); }
+.form :is(dt, dd):last-of-type { border-bottom: 0; }
+.marked { margin: 0; padding: 0 !important; list-style: none; }
+.marked li { display: grid; grid-template-columns: 16px minmax(0, 1fr); gap: 0 10px; }
+.marked .icon { margin-top: 2px; color: var(--muted); }
+.asText, .facts-found { margin-top: 28px; }
+.asText > div { max-width: 80ch; }
+.columns { display: grid; gap: 0 48px; margin-top: 4px; }
+.columns > div { min-width: 0; }
+.sheet :is(ul, ol):not(.steps) { margin: 0; padding-left: 20px; }
+.sheet li::marker { color: var(--muted); }
+.columns li + li, .asText li + li { margin-top: 6px; }
+.text { white-space: pre-wrap; }
+.files { color: var(--muted); }
+.verdict { display: flex; align-items: center; gap: 8px; margin-top: 32px; font-size: 17px; line-height: 24px; font-weight: 600; }
+p.files { margin-top: 12px; }
+pre { max-height: 320px; margin: 6px 0; padding: 12px; overflow: auto; border-radius: 8px; background: var(--fill); white-space: pre-wrap; }
+summary { cursor: pointer; }
+.asText > summary, .facts-found > summary { color: var(--accent); }
+.empty { place-self: center; padding: 48px 24px; text-align: center; }
+.empty h2 { margin-bottom: 4px; font-size: 17px; line-height: 24px; }
+.empty p { color: var(--muted); }
+@container (min-width: 500px) {
+  .lanes { grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 0 32px; }
+  .lanes > svg { position: absolute; inset: 0; display: block; width: 100%; height: 100%; pointer-events: none; }
+}
+@container (min-width: 720px) {
+  .columns { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .lanes { column-gap: 56px; }
+}
+@media (min-width: 900px) {
+  #board, #detail { overflow-y: auto; }
+  /* A redraw replaces the rows. Without this line, the browser then moves the list. */
+  #board { overflow-anchor: none; }
+  .health { max-height: 45%; overflow-y: auto; }
+}
+@media (max-width: 899px) {
+  .toolbar { padding-inline: 16px; }
+  .sheet { padding: 20px 16px 32px; }
+}
+@media (prefers-reduced-motion: no-preference) {
+  .task, .node, .button { transition: background-color 120ms, border-color 120ms, opacity 120ms; }
+  /* The only motion without an action of the reader: the bot works at this stop. */
+  .steps .works::before { animation: works 1.6s ease-in-out infinite alternate; }
+  @keyframes works { to { border-color: var(--control); } }
+}
+</style>
+</head>
+<body>
+<div class="sidebar glass">
+<header class="app-header">
+<!--TABS-->
+<div class="side"><button id="add" class="button" type="button" hidden>New request</button></div>
+</header>
+<div id="add-result"></div>
+<div id="message" class="bad" role="alert" hidden></div>
+<div id="board"><div id="inbox" hidden></div><div id="columns"></div></div>
+<div class="health">
+<div id="states" role="status"></div>
+<button id="open-repos" class="button" type="button" hidden>Repositories</button>
+</div>
+</div>
+<main id="detail" aria-label="Selected task" tabindex="0" hidden></main>
+<div id="empty" class="empty" hidden><h2>No tasks yet</h2><p></p></div>
+<dialog id="request" aria-labelledby="request-title">
+<form method="dialog">
+<h2 id="request-title">New request</h2>
+<p class="muted">Paste the chat text or a filled form. Claude reads it and makes the tasks. Send pictures in Telegram.</p>
+<textarea id="request-text" rows="10" maxlength="20000" aria-label="Text of the request"></textarea>
+<div id="request-repos" class="row repos" role="radiogroup" aria-label="Repository"></div>
+<div class="row"><button class="button" value="">Cancel</button><button class="button next" value="add">Read the request</button></div>
+</form>
+</dialog>
+<dialog id="repo-list" aria-labelledby="repo-title">
+<form method="dialog">
+<h2 id="repo-title">Repositories</h2>
+<p class="muted">Matricis adds a repository when a session of Claude Code or Codex uses it.</p>
+<div id="repo-rows"></div>
+<div class="row"><button class="button" value="">Close</button></div>
+</form>
+</dialog>
+<script>
+(() => { "use strict";
+/*AUTH*/
+const COLUMNS = [["waiting", "Waits for you"], ["working", "Works now"], ["ready", "Ready to push"], ["closed", "Pushed or closed"]];
+const TYPES = { bug: "Bug", change: "Change", investigate: "Investigation", question: "Question" };
+const TYPE_ICONS = { bug: "bug", change: "change", investigate: "investigate", question: "question" };
+const CAUSES = { proven_by_code: ["check", "", "Proven by the code"], possible: ["question", "maybe", "Possible"], ruled_out: ["cross", "out", "Ruled out"] };
+const FILE_STATES = { A: "New", M: "Changed", D: "Deleted" };
+const STEP_STATES = { done: ["good", "check", "Done"], partly: ["warn", "part", "Partly done"], not_done: ["bad", "cross", "Not done"] };
+const EXTRA_FILES = 8;
+const STEP_NAMES = { research: "Research", plan: "Plan", review: "Review", "plan again": "Second plan", build: "Implement", verify: "Verify", browser: "Browser", report: "Report" };
+const CLOSED_LIMIT = 6;
+const board = document.getElementById("columns"), panel = document.getElementById("detail"), message = document.getElementById("message");
+const states = document.getElementById("states");
+// Only the window of the app has this connection. A page in a browser shows the tasks and has no button.
+const app = window.ipc && typeof window.ipc.postMessage === "function" ? window.ipc : null;
+const addButton = document.getElementById("add"), dialog = document.getElementById("request"), requestText = document.getElementById("request-text");
+const inbox = document.getElementById("inbox"), repoChoice = document.getElementById("request-repos");
+let repos = [], lastInbox = "";
+let lastStates = "", botRuns = false, botBusy = false;
+let changedByOwner = false, traced = null;
+let selected = Number(new URLSearchParams(location.search).get("task")) || null, showAll = false, lastList = "", lastDetail = "";
+
+// All text goes to the page as a text node. The task text comes from other people.
+function el(name, attributes, ...children) {
+  const item = document.createElement(name);
+  for (const [key, value] of Object.entries(attributes || {})) {
+    if (key === "onclick") item.addEventListener("click", value); else item.setAttribute(key, value);
+  }
+  item.append(...children.flat(Infinity).filter(child => child !== null && child !== undefined && child !== ""));
+  return item;
+}
+const ICONS = {
+  check: "M3 8.5l3.5 3.5L13 4.5", cross: "M4 4l8 8M12 4l-8 8", ban: "M8 14A6 6 0 1 0 8 2a6 6 0 0 0 0 12zM3.8 3.8l8.4 8.4", box: "M3 3h10v10H3z",
+  bug: "M8 5.5a3 3 0 0 1 3 3v2a3 3 0 0 1-6 0v-2a3 3 0 0 1 3-3zM6 5.5L4.5 3M10 5.5L11.5 3M5 9H2M11 9h3M5.3 11.8L3 13.5M10.7 11.8l2.3 1.7M8 6v7",
+  change: "M3 13l.6-2.8L11 2.8 13.2 5l-7.4 7.4zM9.4 4.4l2.2 2.2", investigate: "M7 12A5 5 0 1 0 7 2a5 5 0 0 0 0 10zM10.7 10.7L14 14",
+  question: "M5.3 6A2.7 2.7 0 1 1 9.2 8.4C8.3 8.9 8 9.3 8 10.2M8 13v.1", alert: "M8 2.5l6 11H2zM8 6.5v3.3M8 11.6v.1", stop: "M5.2 2h5.6L14 5.2v5.6L10.8 14H5.2L2 10.8V5.2zM8 4.8v3.8M8 11v.1",
+  bot: "M3 6h10v7.5H3zM8 6V2.5M6 9v1M10 9v1", pulse: "M1.5 8.5h3l2-5.5 3 10 2-4.5h3", overlap: "M2.5 2.5h7v7h-7zM6.5 6.5h7v7h-7z",
+  branch: "M4.5 5.5v5M4.5 5.5a1.7 1.7 0 1 0 0-3.4 1.7 1.7 0 0 0 0 3.4zM4.5 13.9a1.7 1.7 0 1 0 0-3.4 1.7 1.7 0 0 0 0 3.4zM11.5 5.5a1.7 1.7 0 1 0 0-3.4 1.7 1.7 0 0 0 0 3.4zM11.5 5.5c0 3.5-5.5 2-7 5",
+  pin: "M8 14s4.5-4.2 4.5-7.5a4.5 4.5 0 0 0-9 0C3.5 9.8 8 14 8 14zM8 5v3", folder: "M2 4h4l1.5 2H14v7H2z",
+  clock: "M8 14A6 6 0 1 0 8 2a6 6 0 0 0 0 12zM8 4.8V8l2.2 1.5", test: "M6 2h4M6.7 2v4.2L3 13.5h10L9.3 6.2V2M5 10h6", file: "M4 2h5l3 3v9H4zM9 2v3h3", part: "M8 14A6 6 0 1 0 8 2a6 6 0 0 0 0 12zM8 2v12",
+};
+function svg(name, attributes) {
+  const item = document.createElementNS("http://www.w3.org/2000/svg", name);
+  for (const [key, value] of Object.entries(attributes)) item.setAttribute(key, value);
+  return item;
+}
+function icon(name, style = "") {
+  const item = svg("svg", { class: "icon " + style, viewBox: "0 0 16 16", "aria-hidden": "true" });
+  item.append(svg("path", { d: ICONS[name] }));
+  return item;
+}
+const card = (mark, style, text, more) => el("div", { class: "card " + style }, icon(mark), el("span", null, text), more ? el("small", null, more) : null);
+const cards = (title, items) => items.length ? [el("h4", null, title), el("div", { class: "cards" }, items)] : [];
+const marked = (title, mark, items) => many(items).length ? [el("h4", null, title), el("ul", { class: "marked" }, items.map(item => el("li", null, icon(mark), el("span", null, item))))] : [];
+const many = value => Array.isArray(value) ? value : [];
+const money = value => Number(value || 0).toFixed(2) + " USD";
+const when = seconds => new Date(seconds * 1000).toLocaleString([], { dateStyle: "medium", timeStyle: "short" });
+const list = (items, name = "ul") => el(name, null, items.map(item => el("li", null, item)));
+function section(title, items) { return many(items).length ? [el("h4", null, title), list(items)] : []; }
+function lines(title, text) { return text ? [el("h4", null, title), el("p", { class: "text" }, text)] : []; }
+const files = paths => many(paths).length ? el("div", { class: "files" }, paths.join(", ")) : null;
+
+function ago(seconds) {
+  const minutes = Math.max(0, Math.round(Date.now() / 60000 - seconds / 60));
+  return minutes < 1 ? "less than 1 min" : minutes < 90 ? minutes + " min" : minutes < 48 * 60 ? Math.round(minutes / 60) + " h" : Math.round(minutes / 1440) + " days";
+}
+const DOING = { read: "Reads new messages", compare: "Looks for repeated tasks", revise: "Changes a task", research: "Reads the code", plan: "Writes a plan", review: "Looks for faults in a plan", build: "Changes the code", check: "Runs the checks", verify: "Compares the code with the requirements", browser: "Uses the changed part in a browser", report: "Writes the report" };
+function botState(bot) {
+  if (bot.state === "not_set_up") return ["attention", "The bot has no settings", "In the menu of the Matricis icon beside the clock, select Bot settings."];
+  if (bot.state === "stopped") return ["problem", "Does not run", bot.error || "Start the bot in the menu of the Matricis icon beside the clock."];
+  if (bot.error) return ["problem", "Has a problem", bot.error + " The bot tries again. The buttons in this window work."];
+  if (bot.work) return ["ok", (DOING[bot.work.step] || "Works") + (bot.work.id ? " for " + bot.work.id : ""), "For " + ago(bot.work.since) + ". New orders wait until this step ends."];
+  if (!bot.telegram) return ["attention", "Works without Telegram", "To connect it, use the menu of the Matricis icon beside the clock."];
+  return ["ok", "Ready", ""];
+}
+function recordingState(state) {
+  const { missing, last_event: event, last_session: session } = state.recording;
+  if (missing) return ["problem", "Events are missing", "A Claude Code session ran " + ago(session) + " ago, but the last event is " + (event ? "from " + when(event) : "not there") + ". File conflicts are not reliable now."];
+  const lost = state.hook_errors_24h;
+  const text = event ? "Last one " + ago(event) + " ago" : "No event yet";
+  if (lost) return ["attention", text, "In the last 24 hours, " + (lost === 1 ? "1 event was lost." : lost + " events were lost.")];
+  return [event ? "ok" : "none", text, ""];
+}
+function conflictState(state) {
+  const seen = new Set(), rows = [];
+  for (const item of state.overlaps) {
+    const pair = [item.session_id, item.other_session].sort().join(" and ").replaceAll("claude_code:", "Claude ").replaceAll("codex:", "Codex ");
+    const text = many(item.paths).join(", ") + ": " + pair;
+    if (!seen.has(text)) { seen.add(text); rows.push(text); }
+  }
+  const count = state.sessions === 1 ? "1 live session" : state.sessions + " live sessions";
+  if (rows.length) return ["problem", rows.length === 1 ? "1 conflict" : rows.length + " conflicts", rows.slice(0, 3).join("; ")];
+  return state.recording.missing ? ["attention", "Not known", "The events are missing."] : ["ok", state.sessions ? "None in " + count : "No live sessions", ""];
+}
+function drawStates(bot, state) {
+  const cards = [["Telegram bot", botState(bot), "bot"], ["Session events", recordingState(state), "pulse"], ["File conflicts", conflictState(state), "overlap"]];
+  const text = JSON.stringify(cards);
+  if (text === lastStates) return;
+  lastStates = text;
+  states.replaceChildren(...cards.map(([title, [kind, head, more], mark]) => el("section", { class: "state " + kind }, icon(mark), el("h2", null, title), el("p", null, head), more ? el("p", { class: "muted" }, more) : null)));
+}
+function drawBoard(data) {
+  if (!data.available) { board.replaceChildren(el("p", { class: "muted" }, "The intake bot has no data on this computer yet.")); return; }
+  const focused = board.contains(document.activeElement) ? document.activeElement.dataset.task : null;
+  const filled = COLUMNS.map(([key, title]) => [key, title, data.tasks.filter(task => task.column === key)]).filter(([, , tasks]) => tasks.length);
+  board.replaceChildren(...filled.map(([key, title, tasks]) => {
+    const shown = key === "closed" && !showAll ? tasks.slice(0, CLOSED_LIMIT) : tasks;
+    return el("section", { class: "column " + key },
+      el("h2", null, title, el("span", null, String(tasks.length))),
+      shown.map(task => el("button", { class: "task", type: "button", "data-task": task.number, "aria-pressed": String(task.number === selected), onclick: () => choose(task.number) },
+        key === "closed" ? closedMark(task) : icon(TYPE_ICONS[task.type] || "box"),
+        el("span", null, el("strong", { title: task.title }, task.title), key === "closed" ? null : [el("span", { class: "muted" }, task.note),
+          el("span", { class: "muted foot" }, el("span", null, task.id + (task.repo ? " " + task.repo : "")), stages(task, "mini"))]))),
+      shown.length < tasks.length ? el("button", { class: "more", type: "button", onclick: () => { showAll = true; drawBoard(data); } }, "Show all " + tasks.length) : null);
+  }));
+  // The new buttons replace the old ones, so give the focus back.
+  const again = focused && board.querySelector('[data-task="' + focused + '"]');
+  if (again) again.focus({ preventScroll: true });
+}
+function choose(number) {
+  selected = number; changedByOwner = true; traced = null;
+  history.replaceState(null, "", "?task=" + number);
+  board.querySelectorAll(".task").forEach(item => item.setAttribute("aria-pressed", String(Number(item.dataset.task) === number)));
+  poll();
+}
+board.addEventListener("keydown", event => {
+  const step = { ArrowDown: 1, ArrowUp: -1 }[event.key], rows = [...board.querySelectorAll(".task")], at = rows.indexOf(document.activeElement);
+  const next = step && at >= 0 && rows[at + step];
+  if (next) { event.preventDefault(); next.focus(); next.click(); }
+});
+// Orders of the owner. The app gives them to the bot. The bot puts the result in the list `replies`.
+const RESULTS = {
+  closed: "The bot did nothing, because this task or plan changed before.", missing: "A field is empty. Write \"name of the field: text\" in the box.",
+  answer_first: "Answer the question that stops the plan first.", join_closed: "One of the two tasks is closed, so the bot did not join them.",
+  no_repo: "The bot has no repository with this name.",
+  commands: "Allow the commands of this repository first. Then approve the plan again.",
+  no_commands: "The bot found no check command in this repository, so it cannot build. Add the repository with its check commands to bot.json.",
+  old_commands: "The commands changed. Read them again.",
+  nothing: "The bot found no task in this text.", error: "The bot could not do this: ",
+};
+const LOST_MS = 30000;
+const orders = new Map();   // Key of a task: the last order and its result.
+let composer = null;        // The text box stays the same element, so a redraw does not remove the text.
+// Work that has no quota. The bot keeps the finished steps, and the owner starts it again.
+const HELD_STEPS = { intake: "reading", research: "research", plan: "plan", review: "review of the plan", build: "implementation", verify: "verification", browser: "browser test" };
+const quota = held => held.until * 1000 > Date.now() ? "No agent has quota for the " + (HELD_STEPS[held.step] || held.step) + ". Expected again: " + when(held.until) + ". The finished steps stay." : "Quota can be back. Continue when you want.";
+const orderKey = task => task ? task.id : "";
+function give(task, action, number, { note = "", name = orderKey(task), repo = "" } = {}) {
+  const id = crypto.randomUUID();
+  // For a build and a push, the time starts after the answer in the dialog. The owner can read the plan first.
+  const asks = action === "build" || action === "push" || action === "trust";
+  orders.set(orderKey(task), { id, action, at: asks ? Infinity : Date.now(), text: asks ? "Answer the question in the dialog." : "Sent to the bot.", waits: true });
+  app.postMessage(JSON.stringify({ id, do: action, number, task: name, note, repo }));
+  redraw();
+  setTimeout(poll, 700);
+}
+// The app calls this function when the owner answers "No", or when the bot is paused.
+window.orderStopped = id => { for (const [key, order] of orders) if (order.id === id) orders.delete(key); redraw(); };
+// The app calls this function when the bot has the order.
+window.orderSent = id => { for (const order of orders.values()) if (order.id === id && order.waits) Object.assign(order, { at: Date.now(), text: "Sent to the bot." }); redraw(); };
+// Read the results of the bot. Select the new task or the new version.
+function readReplies(data) {
+  const replies = new Map(many(data.bot.replies).map(reply => [reply.id, reply]));
+  let changed = false;
+  for (const [key, order] of orders) {
+    const reply = replies.get(order.id);
+    if (!order.waits) continue;
+    if (!reply) {
+      // The bot can stop before it does the order. Then the owner must decide again.
+      if (!botBusy && Date.now() - order.at > LOST_MS) { changed = true; Object.assign(order, { waits: false, text: "The bot did not answer. Look at the task, then try again." }); }
+      continue;
+    }
+    changed = true;
+    // For "held", the task or the inbox box shows the time and the button to continue.
+    if (reply.result === "done" || reply.result === "held") orders.delete(key);
+    else Object.assign(order, { waits: false, text: reply.result === "error" ? RESULTS.error + reply.detail : RESULTS[reply.result] || reply.result });
+    if (reply.result === "commands") openRepos();
+    if (reply.result === "done" && order.note) order.note.value = "";
+    if (reply.result === "done" && reply.number && (key === "" || key === "T-" + String(selected).padStart(4, "0"))) { selected = reply.number; changedByOwner = true; history.replaceState(null, "", "?task=" + selected); }
+  }
+  return changed;
+}
+function orderText(order) {
+  if (!order) return null;
+  return el("p", { class: order.waits ? "muted" : "warn", role: "status" }, order.waits && botBusy && order.at !== Infinity ? "The bot does this after its current step." : order.text);
+}
+// The same choices as the buttons under the cards in Telegram.
+function choices(task) {
+  if (task.step) return null;
+  const draft = task.draft || {}, version = many(task.versions).at(-1), plan = task.plan && task.plan.plan;
+  const go = task.held && /^(answer|correct|move):/.test(task.held.id);
+  if (task.column === "ready") return { number: version.number, next: ["push", "Push the branch"], reject: ["drop", "Reject the result"] };
+  if (task.column !== "waiting") return null;
+  if (version) return {
+    number: version.number, next: many(plan && plan.questions).some(item => item.blocking) ? null : go ? ["go", "Continue"] : ["build", task.held ? "Continue the build" : task.built ? "Approve and build again" : "Approve and build"],
+    reject: ["drop", "Reject the plan"], note: ["answer", "Answer a question, or say what to change in the plan", "Send, and write the plan again"],
+  };
+  const empty = many(draft.missing).length > 0;
+  return {
+    number: task.number, next: go ? ["go", "Continue"] : empty ? null : ["plan", task.held ? "Continue the plan" : "Research and plan"], reject: ["reject", "Reject"],
+    repo: true, more: [draft.same ? ["join", "Join to T-" + String(draft.same.number).padStart(4, "0")] : null, empty ? null : ["approve", "Save as a task file only"]].filter(Boolean),
+    note: ["correct", empty ? "Fill in an empty field" : "Say what to change in this task", "Send", empty ? draft.missing[0] + ": ..." : ""],
+  };
+}
+// Return the text and the buttons of the toolbar, and the text box of the task.
+function actions(task) {
+  const list = choices(task), order = orders.get(orderKey(task));
+  if (!app) return { status: list ? el("p", { class: "muted" }, "To approve, answer or push, open the Matricis app or use Telegram.") : null };
+  if (!list) return { status: order && !order.waits ? orderText(order) : null };
+  const waits = !botRuns || Boolean(order && order.waits);
+  const button = ([action, text], style, note) => {
+    const item = el("button", { class: "button " + style, type: "button", onclick: () => {
+      if (note && !note.value.trim()) { note.focus(); return; }
+      give(task, action, list.number, { note: action === "go" ? task.held.id : note ? note.value.trim() : "" });
+      if (note) orders.get(orderKey(task)).note = note;
+    } }, text);
+    item.disabled = waits;
+    return item;
+  };
+  let note = null;
+  if (list.note) {
+    const key = list.note[0] + list.number;
+    if (!composer || composer.key !== key) composer = { key, box: el("textarea", { id: "note", rows: "2", maxlength: "20000" }) };
+    composer.box.placeholder = list.note[3] || "";
+    note = el("div", { class: "note" }, el("label", { for: "note" }, list.note[1]), composer.box, button([list.note[0], list.note[2]], list.next ? "" : "next", composer.box));
+  }
+  return {
+    note, status: [task.held && !order ? el("p", { class: "warn" }, quota(task.held)) : null, orderText(order), botRuns ? null : el("p", { class: "warn" }, "The bot does not run, so it cannot take an order now.")],
+    buttons: [button(list.reject, ""), list.repo ? moveChoice(task, waits) : null, many(list.more).map(item => button(item, "")), list.next ? button(list.next, "next") : null],
+  };
+}
+function moveChoice(task, waits) {
+  if (repos.length < 2) return null;
+  const item = el("select", { class: "button", "aria-label": "Move to a different repository" }, el("option", { value: "" }, "Change repository"), repos.filter(name => name !== task.repo).map(name => el("option", { value: name }, name)));
+  item.disabled = waits;
+  item.addEventListener("change", () => { if (item.value) give(task, "move", task.number, { repo: item.value }); });
+  return item;
+}
+function repeated(task) {
+  return many(task.repeats).map(item => {
+    const text = item.id + ": " + (many(item.adds).join("; ") || "no new facts");
+    if (!app || task.column === "closed") return text;
+    const split = el("button", { class: "button", type: "button", onclick: () => give(task, "split", Number(item.id.slice(2)), { name: item.id }) }, "Split");
+    split.disabled = !botRuns;
+    return el("span", { class: "again" }, el("span", null, text), split);
+  });
+}
+if (app) {
+  addButton.hidden = false;
+  addButton.addEventListener("click", () => { dialog.returnValue = ""; dialog.showModal(); requestText.focus(); });
+  dialog.addEventListener("close", () => {
+    const text = requestText.value.trim();
+    const repo = repos.length > 1 ? repoChoice.querySelector("input:checked")?.value || "" : repos[0] || "";
+    if (dialog.returnValue === "add" && text) { give(null, "add", 0, { note: text, repo }); orders.get("").note = requestText; }
+  });
+}
+// The owner must select a repository each time. A wrong default gives a plan for the wrong code.
+function drawRepos() {
+  repoChoice.hidden = repos.length < 2;
+  repoChoice.replaceChildren(el("span", { class: "muted" }, "Repository"), ...repos.map(name => el("label", null, el("input", { type: "radio", name: "repo", value: name, required: "" }), name)));
+}
+function drawInbox(count, held) {
+  const text = JSON.stringify([count, repos, botRuns, orders.has(""), held, held && held.until * 1000 > Date.now()]);
+  if (text === lastInbox) return;
+  lastInbox = text;
+  inbox.hidden = !count && !held;
+  inbox.className = "inbox";
+  if (held && !count) {
+    const item = el("button", { class: "button", type: "button", onclick: () => give(null, "go", 0, { note: held.id }) }, "Continue");
+    item.disabled = !botRuns || orders.has("");
+    inbox.replaceChildren(el("p", null, "New messages wait. " + quota(held)), app ? el("div", { class: "row" }, item) : "");
+    return;
+  }
+  inbox.replaceChildren(el("p", null, count === 1 ? "1 message waits. Which repository is it for?" : count + " messages wait. Which repository are they for?"),
+    app ? el("div", { class: "row" }, repos.map(name => {
+      const item = el("button", { class: "button", type: "button", onclick: () => give(null, "read", 0, { repo: name }) }, name);
+      item.disabled = !botRuns || orders.has("");
+      return item;
+    })) : el("p", { class: "muted" }, "Answer in the Matricis app or in Telegram."));
+}
+// The bot finds the repositories. The owner hides them here, and allows the commands of a build one time.
+const repoList = document.getElementById("repo-list"), repoRows = document.getElementById("repo-rows"), repoButton = document.getElementById("open-repos");
+let repoInfo = [], lastRepos = "";
+function openRepos() { if (!repoList.open) repoList.showModal(); }
+repoButton.addEventListener("click", openRepos);
+function drawRepoList() {
+  repoButton.hidden = !app || !repoInfo.length;
+  const states = [...orders].filter(([key]) => key.startsWith("repo:")).map(([key, order]) => [key, order.text]);
+  const text = JSON.stringify([repoInfo, states, botRuns]);
+  if (text === lastRepos) return;
+  lastRepos = text;
+  repoRows.replaceChildren(...repoInfo.map(repo => {
+    const key = "repo:" + repo.name, order = orders.get(key);
+    const button = (words, action, note = "") => {
+      const item = el("button", { class: "button", type: "button", onclick: () => give({ id: key }, action, 0, { name: "", repo: repo.name, note }) }, words);
+      item.disabled = !botRuns || Boolean(order && order.waits);
+      return item;
+    };
+    const state = repo.hidden ? "Hidden" : !repo.found ? "From bot.json" : repo.allowed ? "Ready to build" : repo.commands ? "Plans only, until you allow the commands" : "Plans only. No check command found";
+    return el("div", { class: "repo-row" + (repo.hidden ? " hidden" : "") }, el("strong", null, repo.name), el("small", null, repo.path, el("br"), state),
+      repo.found ? button(repo.hidden ? "Show" : "Hide", repo.hidden ? "show" : "hide") : null,
+      repo.found && !repo.allowed && !repo.hidden && repo.commands ? el("div", { class: "allow" }, el("small", null, "These run on this computer, in a copy of the repository."), el("pre", null, repo.commands), button("Allow these commands", "trust", repo.commands)) : null,
+      orderText(order));
+  }));
+}
+function drawAdd() {
+  const order = orders.get("");
+  addButton.disabled = !botRuns || Boolean(order && order.waits);
+  addButton.textContent = order && order.waits ? "Reads the request" : "New request";
+  document.getElementById("add-result").replaceChildren(...order && !order.waits ? [orderText(order)] : []);
+}
+// The stage of a task: the number of complete stages, and if the current stage failed or stopped.
+function stage(task) {
+  const state = task.plan_state;
+  const failed = !task.step && state === "waiting" && task.built;
+  const working = { research: 1, plan: 2, review: 2, build: 3, check: 3, verify: 3, browser: 3, report: 3 }[task.step];
+  const now = working ?? (failed ? 3 : { waiting: 2, running: 3, built: 4, pushed: 5, rejected: 3 }[state] ?? (task.column === "closed" ? 1 : 0));
+  return { now, failed, stopped: state === "rejected" || (!state && task.column === "closed") };
+}
+function stages(task, style) {
+  const { now, failed, stopped } = stage(task);
+  const kinds = ["Intake", "Research", "Plan", "Implement", "Push"].map((name, index) =>
+    [name, index < now ? "done" : index > now || stopped ? "" : failed ? "failed" : task.column === "working" ? "works" : "now"]);
+  if (style === "mini") return el("span", { class: "mini", "aria-hidden": "true" }, kinds.map(([, kind]) => el("i", { class: kind })));
+  const words = { now: "Your turn", works: "The bot works", failed: "Did not pass" };
+  return el("ol", { class: "steps" }, kinds.map(([name, kind]) => el("li", words[kind] ? { class: kind, "aria-current": "step" } : { class: kind },
+    kind === "done" ? icon("check") : kind === "failed" ? icon("cross") : null, name, words[kind] ? el("small", null, words[kind]) : null)));
+}
+function closedMark(task) {
+  const pushed = task.plan_state === "pushed", rejected = /reject/i.test(task.note);
+  const mark = icon(pushed ? "check" : rejected ? "cross" : "file", pushed ? "good" : "");
+  mark.removeAttribute("aria-hidden");
+  mark.setAttribute("role", "img");
+  mark.setAttribute("aria-label", task.note);
+  const title = svg("title", {});
+  title.textContent = task.note;
+  mark.append(title);
+  return mark;
+}
+const clean = path => String(path).replaceAll("\\", "/").replace(/^\.\//, "");
+const plural = (number, one) => number + " " + one + (number === 1 ? "" : "s");
+
+// Collect the boxes and the lines of the plan map. Each relation is in the plan. The page adds none.
+function planGraph(body) {
+  const plan = body.plan || {}, result = body.result, report = new Map(many(result && result.report && result.report.steps).map(step => [step.number, step]));
+  const tests = many(plan.tests), testFiles = new Set(tests.map(test => clean(test.file)));
+  const changed = new Map(many(result && result.files).map(([state, path]) => [clean(path), state]));
+  const links = [], ties = [], files = new Map();
+  const needs = many(plan.requirements).map(item => {
+    const own = tests.filter(test => test.requirement === item.id);
+    own.forEach(test => ties.push(["r:" + item.id, "f:" + clean(test.file)]));
+    return { key: "r:" + item.id, mark: item.id, name: item.text, foot: own.length ? ["", "test", plural(own.length, "test")] : ["warn", "alert", "No test"],
+      head: item.id, text: [item.text, ...own.map(test => "Test: " + test.check)], files: own.map(test => test.file) };
+  });
+  const steps = many(plan.steps).map((step, index) => {
+    const key = "s:" + index, own = report.get(index + 1);
+    many(step.requirements).forEach(id => { if (needs.some(item => item.key === "r:" + id)) links.push(["r:" + id, key]); });
+    new Set(many(step.files).map(clean)).forEach(path => { files.set(path, true); links.push([key, "f:" + path]); });
+    return { key, mark: String(index + 1), name: step.title, foot: own && STEP_STATES[own.state], head: "Step " + (index + 1) + ": " + step.title, text: [step.change, own && own.note], files: step.files };
+  });
+  const others = [...changed.keys()].filter(path => !files.has(path));
+  others.slice(0, EXTRA_FILES).forEach(path => files.set(path, false));
+  const boxes = [...files].map(([path, planned]) => {
+    const state = changed.get(path), cut = path.lastIndexOf("/") + 1;
+    const words = [state ? FILE_STATES[state] || state : result ? "No change" : "", planned ? "" : testFiles.has(path) ? "Test of the plan" : "Outside the plan"].filter(Boolean).join(". ");
+    const strange = !planned && !testFiles.has(path);
+    return { key: "f:" + path, icon: testFiles.has(path) ? "test" : "file", name: path.slice(cut), path: path.slice(0, cut), style: state || (result ? "none" : ""),
+      foot: words && [strange ? "warn" : "", strange ? "alert" : { A: "check", M: "change", D: "cross" }[state] || "ban", words], head: path.slice(cut), text: [words && words + "."], files: [path] };
+  });
+  return { left: needs, middle: steps, right: boxes, links, ties, hidden: Math.max(0, others.length - EXTRA_FILES) };
+}
+// Follow the lines from one box to the results on the left and to the files on the right.
+// A requirement and the file of its test are near each other without a line.
+function trace({ links, ties }, key) {
+  const near = new Set([key]), lines = new Set();
+  const walk = (from, to) => { let grows = true, side = new Set([key]); while (grows) { grows = false; links.forEach((link, index) => { if (side.has(link[from]) && !lines.has(index)) { lines.add(index); side.add(link[to]); near.add(link[to]); grows = true; } }); } };
+  walk(0, 1); walk(1, 0);
+  ties.forEach(([need, file]) => { if (key === need) near.add(file); if (key === file) near.add(need); });
+  return { near, lines };
+}
+let sizes = null;
+// A task without a plan has a map of the places that the bot found in the code.
+function placeGraph(task) {
+  const folders = new Map(), boxes = new Map(), links = [], root = "t";
+  many(task.draft && task.draft.where).forEach(place => {
+    const path = clean(place.path), cut = path.lastIndexOf("/") + 1, folder = path.slice(0, cut), key = "f:" + path;
+    if (!folders.has(folder)) {
+      folders.set(folder, { key: "d:" + folder, icon: "folder", name: folder.split("/").filter(Boolean).pop() || "Top folder", path: folder, head: folder || "Top folder", text: [], files: [] });
+      links.push([root, "d:" + folder]);
+    }
+    if (!boxes.has(path)) { boxes.set(path, { key, icon: "file", name: path.slice(cut), at: [], head: path.slice(cut), text: [], files: [path] }); links.push(["d:" + folder, key]); }
+    const box = boxes.get(path);
+    if (place.line) box.at.push(place.line);
+    box.text.push((place.line ? "Line " + place.line + ": " : "") + place.reason);
+  });
+  boxes.forEach((box, path) => { box.text.push(...many(task.draft.findings).filter(text => text.includes(path))); });
+  boxes.forEach(box => { if (box.at.length) box.foot = ["", "pin", (box.at.length > 1 ? "Lines " : "Line ") + box.at.join(", ")]; });
+  return { left: [{ key: root, icon: TYPE_ICONS[task.type] || "box", name: task.title, head: task.title, text: [], files: [] }], middle: [...folders.values()], right: [...boxes.values()], links, ties: [], hidden: 0 };
+}
+const planMap = body => drawMap(planGraph(body), "Plan map", ["Must be true", "Steps", "Files"], [el("b", null, "Approach"), el("p", null, (body.plan || {}).approach || "")]);
+const placeMap = task => { const graph = placeGraph(task); return drawMap(graph, "Places in the code", ["Request", "Folders", "Files"], [el("p", { class: "muted" }, "The bot found " + plural(graph.right.length, "file") + ". Select a file to see the reason.")]); };
+function drawMap(graph, title, names, start) {
+  if (!graph.middle.length) return null;
+  const drawing = svg("svg", { "aria-hidden": "true" }), readout = el("div", { class: "readout", role: "status" }), buttons = new Map();
+  const node = item => {
+    const button = el("button", { class: "node " + (item.style || ""), type: "button", "aria-pressed": "false", onclick: () => { traced = traced === item.key ? null : item.key; show(); uncover(button); } },
+      el("span", { class: "key" }, item.icon ? icon(item.icon) : item.mark), el("span", { class: "name" }, item.name),
+      item.path ? el("small", null, el("span", { class: "path" }, el("bdi", { dir: "ltr" }, item.path))) : null,
+      item.foot ? el("small", { class: item.foot[0] }, icon(item.foot[1]), item.foot[2]) : null);
+    buttons.set(item.key, button);
+    return button;
+  };
+  const lane = (title, items, more) => el("div", { class: "lane" }, el("p", { class: "muted" }, title), el("div", { class: "stack" }, items.map(node)), more);
+  const lanes = el("div", { class: "lanes" }, drawing, lane(names[0], graph.left), lane(names[1], graph.middle),
+    lane(names[2], graph.right, graph.hidden ? el("p", { class: "muted" }, "More files in the text: " + graph.hidden) : null));
+  const figure = el("figure", { class: "map" }, el("figcaption", null, el("h4", null, title), el("span", { class: "muted" }, "Select a box to see its links.")), lanes, readout);
+  const all = new Map([...graph.left, ...graph.middle, ...graph.right].map(item => [item.key, item]));
+  let paths = [];
+  function show() {
+    const item = all.get(traced), { near, lines } = item ? trace(graph, traced) : { near: new Set(), lines: new Set() };
+    figure.classList.toggle("tracing", Boolean(item));
+    buttons.forEach((button, key) => { button.setAttribute("aria-pressed", String(key === traced)); button.classList.toggle("near", near.has(key)); });
+    paths.forEach((path, index) => path.classList.toggle("near", lines.has(index)));
+    readout.replaceChildren(...item ? [el("b", null, item.head), ...item.text.filter(Boolean).map(text => el("p", null, text)), files(item.files),
+      near.size > 1 ? el("p", { class: "muted" }, "Linked: " + [...near].filter(key => key !== traced && all.has(key)).map(key => key.startsWith("s:") ? "step " + all.get(key).mark : all.get(key).head).join(", ")) : null].filter(Boolean) : start);
+  }
+  // Move the page if the text of the box covers the box.
+  function uncover(button) {
+    const wide = matchMedia("(min-width: 900px)").matches, end = wide ? panel.getBoundingClientRect().bottom : innerHeight;
+    // At the start of the map, the browser cannot hold the text at the bottom yet. Use its final position.
+    const covered = button.getBoundingClientRect().bottom + 12 - Math.min(readout.getBoundingClientRect().top, end - readout.offsetHeight);
+    if (traced && covered > 0) (wide ? panel : document.scrollingElement).scrollBy(0, covered);
+  }
+  function draw() {
+    const base = lanes.getBoundingClientRect(), box = key => buttons.get(key).getBoundingClientRect();
+    paths = graph.links.map(([from, to]) => {
+      const a = box(from), b = box(to), x1 = a.right - base.left - 1, x2 = b.left - base.left - 1, y1 = a.top + a.height / 2 - base.top - 1, y2 = b.top + b.height / 2 - base.top - 1, bend = (x2 - x1) / 2;
+      return svg("path", { d: `M${x1} ${y1}C${x1 + bend} ${y1} ${x2 - bend} ${y2} ${x2} ${y2}` });
+    });
+    drawing.replaceChildren(...paths);
+    show();
+  }
+  if (sizes) sizes.disconnect();
+  sizes = new ResizeObserver(draw);
+  sizes.observe(lanes);
+  show();
+  return figure;
+}
+const VERIFIED = { met: ["check", ""], not_met: ["cross", "fail"], cannot_tell: ["question", "maybe"] };
+function result(data) {
+  if (!data) return [];
+  const report = data.report || {}, told = data.summary || {}, used = data.browser, changed = many(data.files);
+  return [
+    el("p", { class: "verdict " + (data.passed ? "good" : "bad") }, icon(data.passed ? "check" : "cross"), data.passed ? "All checks pass." : changed.length ? "The build did not pass." : "The build changed no file."),
+    told.result || report.summary ? el("p", null, told.result || "Report of the model: " + report.summary) : null,
+    cards("Look at this before you push", many(told.look_at).map(text => card("question", "maybe", text))),
+    many(data.checks).length ? cards("Checks", data.checks.map(check => {
+      const line = [icon(check.passed ? "check" : "cross", check.passed ? "good" : "bad"), el("code", null, check.command), el("span", { class: check.passed ? "good" : "bad" }, check.passed ? "Pass" : "Fail")];
+      return check.passed || !check.output ? el("div", { class: "card check" + (check.passed ? "" : " fail") }, el("div", null, line)) : el("details", { class: "card check fail" }, el("summary", null, line), el("pre", null, check.output));
+    })) : null,
+    data.verification ? cards("Verified by a different agent", [
+      ...many(data.verification.requirements).map(item => card(...VERIFIED[item.state] || VERIFIED.cannot_tell, item.id + ". " + item.evidence)),
+      ...many(data.verification.problems).map(item => card("alert", item.effect === "minor" ? "maybe" : "fail", item.problem + " " + item.evidence))]) : null,
+    used ? cards("Used in a browser", used.error ? [card("question", "maybe", "Not tested. " + used.error)] : [
+      ...many(used.results).map(item => card(...VERIFIED[{ works: "met", fails: "not_met" }[item.state] || "cannot_tell"], item.id + ". " + item.evidence)),
+      ...many(used.problems).map(text => card("alert", "maybe", text))]) : null,
+    cards("Work for a new task", many(told.new_tasks).map(text => card("box", "", text))),
+    cards("Differences from the plan", many(report.differences).map(text => card("change", "", text))),
+    cards("Not checked by a test", many(report.not_checked).map(text => card("question", "maybe", text))),
+  ].flat(2);
+}
+function planText(task, body) {
+  const plan = body.plan || {}, data = body.result || {};
+  return el("details", { class: "asText" }, el("summary", null, "Full plan as text"), el("div", null, [
+    lines("Approach", plan.approach),
+    section("Requirements", many(plan.requirements).map(item => item.id + ": " + item.text)),
+    many(plan.steps).length ? [el("h4", null, "Steps"), list(plan.steps.map(step => el("span", null, step.title, step.change ? el("p", { class: "muted" }, step.change) : null, files(step.files))), "ol")] : null,
+    section("Tests", many(plan.tests).map(test => el("span", null, test.requirement + ": " + test.check, files([test.file])))),
+    section("Actions in the browser", many((data.browser || {}).actions).map(item => [item.do, (item.on || "").replace(/^\d+ \| /, ""), item.text, item.result === "done" ? "" : item.result].filter(Boolean).join(": "))),
+    section("Changed files", many(data.files).map(([state, path]) => path + " (" + (FILE_STATES[state] || state).toLowerCase() + ")")),
+    section("Files outside the plan", data.outside_plan),
+    section("Planned files without a change", data.not_touched),
+    data.folder ? el("p", { class: "files" }, "Folder: " + data.folder) : null,
+    section("Problems that the review found in the first version", many(body.review).filter(item => item.effect !== "minor").map(item => item.problem)),
+    task.versions.length > 1 ? section("Plan versions", task.versions.map((version, index) => "Version " + (index + 1) + ": " + version.state + ", " + when(version.changed))) : null,
+  ].flat(3).filter(Boolean)));
+}
+function costs(body) {
+  const steps = [...many(body.stats), ...many(body.result && body.result.stats)], longest = Math.max(1, ...steps.map(step => Number(step.seconds || 0)));
+  if (!steps.length) return [];
+  return [el("h4", null, "Time and cost"), el("div", { class: "bars" }, steps.map(step => {
+    const bar = el("i", null);
+    bar.style.width = Math.max(1, Number(step.seconds || 0) / longest * 100) + "%";
+    return [el("span", null, (STEP_NAMES[step.step] || step.step) + (step.agent ? ", " + step.agent : "")), bar, el("span", null, Number(step.seconds || 0).toFixed(0) + " s"), el("span", { class: "muted" }, money(step.cost_usd))];
+  })), el("p", { class: "muted" }, "Cost at API prices. A Claude plan pays with its usage limits.")];
+}
+// A filled form has one "label: value" line for each field. All other text stays as it is.
+function request(draft) {
+  if (!draft.what) return [];
+  const rows = [];
+  for (const line of draft.what.split("\n")) {
+    const match = /^([^:]{2,40}): (.*)$/.exec(line);
+    if (match) rows.push([match[1], match[2]]); else if (rows.length) rows[rows.length - 1][1] += "\n" + line; else return lines("Task", draft.what);
+  }
+  if (!draft.form || rows.length < 2) return lines("Task", draft.what);
+  return [el("h4", null, "Task"), el("dl", { class: "form" }, rows.map(([name, value]) => [el("dt", null, name), el("dd", { class: "text" }, value)]))];
+}
+function findings(draft) {
+  const facts = many(draft.findings);
+  return facts.length ? el("details", { class: "facts-found" }, el("summary", null, "Found in the code: " + plural(facts.length, "note")), list(facts)) : null;
+}
+function needs(task) {
+  const missing = many(task.draft && task.draft.missing);
+  const questions = task.plan ? many(task.plan.plan && task.plan.plan.questions) : many(task.draft && task.draft.questions).slice(missing.length);
+  if (task.column !== "waiting" || !(missing.length || questions.length)) return null;
+  const row = item => item.blocking ? card("stop", "stops", item.text, "Stops the work") : card("question", "", item.text);
+  return cards("Needs an answer", [...questions].sort((a, b) => Boolean(b.blocking) - Boolean(a.blocking)).map(row).concat(missing.map(label => card("box", "", label, "Empty field"))));
+}
+function drawDetail(task) {
+  const draft = task.draft || {}, body = task.plan, plan = (body && body.plan) || {};
+  const open = new Set([...panel.querySelectorAll("details[open] > summary")].map(item => item.textContent));
+  const active = document.activeElement, typing = composer && active === composer.box;
+  const focused = panel.contains(active) ? [...panel.querySelectorAll("button, summary")].indexOf(active) : -1;
+  const facts = [[TYPE_ICONS[task.type] || "box", TYPES[task.type] || "Unknown"], ["clock", "Changed " + when(task.changed)]];
+  if (body) facts.push(["branch", (body.branch || "?") + " from " + (body.base || "?") + " at " + String(body.commit || "").slice(0, 8)], ["file", "Size " + (plan.size || "?")]);
+  const warnings = many(body ? body.warnings : draft.warnings);
+  const causes = many(body && body.research && body.research.causes).map(cause => { const [mark, style, name] = CAUSES[cause.state] || ["question", "maybe", cause.state]; return card(mark, style, cause.cause, name); });
+  if (!body) causes.push(...many(draft.suspects).map(text => card("question", "maybe", text, "Possible. Check it before a repair.")));
+  const reason = [lines("Reason", draft.why), marked("Done when", "box", draft.done_when), section("Your notes", (body && body.task && body.task.notes) || draft.notes),
+    section("The same request came again", repeated(task))];
+  const { status, buttons, note } = actions(task);
+  panel.replaceChildren(el("div", { class: "toolbar glass" }, el("p", { class: "where" }, el("strong", null, task.id), task.repo ? el("span", { class: "muted" }, task.repo) : null),
+    el("div", { class: "status" }, status), el("div", { class: "row" }, buttons)), el("div", { class: "sheet" }, [
+    el("h3", null, plan.title || task.title),
+    el("p", null, task.note),
+    el("div", { class: "facts muted" }, facts.map(([mark, text]) => el("span", null, icon(mark), text))),
+    stages(task, "full"), needs(task), note,
+    ...result(body && body.result),
+    body ? planMap(body) : placeMap(task),
+    cards("Warnings", warnings.map(text => card("alert", "warning", text))),
+    ...cards("Causes", causes),
+    el("div", { class: "columns" },
+      el("div", null, request(draft), body ? null : findings(draft), body ? costs(body) : null),
+      el("div", null, body ? [marked("Risks", "alert", plan.risks), marked("Not in scope", "ban", plan.not_in_scope)] : null, reason)),
+    body ? planText(task, body) : null,
+  ]));
+  panel.querySelectorAll("details").forEach(item => { item.open = open.has(item.firstChild.textContent); });
+  if (typing && panel.contains(active)) active.focus({ preventScroll: true });
+  if (focused >= 0 && !changedByOwner) { const again = panel.querySelectorAll("button, summary")[focused]; if (again) again.focus({ preventScroll: true }); }
+  panel.hidden = false;
+  if (changedByOwner) {
+    changedByOwner = false;
+    panel.scrollTop = 0;
+    // In a narrow window, the task is below the list.
+    if (!matchMedia("(min-width: 900px)").matches) panel.scrollIntoView();
+  }
+}
+let turn = 0, shownTask = null, fresh = "";
+const empty = document.getElementById("empty");
+empty.lastChild.textContent = app ? "Select New request, then paste a chat text or a filled form." : "Send a request in the Matricis app or in Telegram.";
+function redraw() { drawAdd(); drawRepoList(); if (shownTask) drawDetail(shownTask); }
+async function poll() {
+  const mine = ++turn;
+  try {
+    const [data, state] = await Promise.all([get("/v0/ui/tasks"), get("/v0/ui/state")]);
+    if (mine !== turn) return;
+    const ran = botRuns;
+    botRuns = data.bot.state === "running";
+    botBusy = Boolean(data.bot.work);
+    if (JSON.stringify(many(data.bot.repos)) !== JSON.stringify(repos)) { repos = many(data.bot.repos); drawRepos(); lastDetail = ""; }
+    if (readReplies(data) || ran !== botRuns || [...orders.values()].some(order => order.waits)) lastDetail = "";
+    if (selected && !data.tasks.some(task => task.number === selected)) selected = null;
+    if (!selected && data.tasks.length) selected = (COLUMNS.map(([key]) => data.tasks.find(task => task.column === key)).find(Boolean) || {}).number || null;
+    const task = selected ? await get("/v0/ui/tasks/" + selected) : null;
+    if (mine !== turn) return;
+    drawStates(data.bot, state);
+    // Draw only after a change, so that the focus and the scroll position stay.
+    const newList = JSON.stringify([data.tasks, selected]), newDetail = JSON.stringify(task);
+    if (newList !== lastList) { drawBoard(data); lastList = newList; }
+    if (newDetail !== lastDetail) { shownTask = task; if (task) drawDetail(task); else panel.hidden = true; lastDetail = newDetail; }
+    repoInfo = many(data.bot.repo_info);
+    drawRepoList();
+    drawAdd();
+    drawInbox(data.bot.inbox, many(data.bot.held).find(held => held.id === "read:0"));
+    message.hidden = true;
+    empty.hidden = data.tasks.length > 0;
+    fresh = new Date().toLocaleTimeString();
+  } catch (error) {
+    if (mine !== turn) return;
+    message.textContent = error.message + (fresh ? " The page shows the data of " + fresh + "." : ""); message.hidden = false;
+  }
+}
+poll().finally(() => document.dispatchEvent(new Event("matricis-drawn"))); setInterval(poll, 5000);
+})();
+</script>
+</body>
+</html>

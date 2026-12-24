@@ -34,6 +34,8 @@ const EXPIRE_AFTER_MIN: i64 = 60;
 const IDLE_AFTER_MIN: i64 = 15;
 /// A claim made by a write tool lives for this time (same value as in the coordinator).
 const CLAIM_TTL_MIN: i64 = 120;
+/// Folders outside the repository of the session that one hook call examines. A hook must be fast.
+const MAX_OTHER_FOLDERS: usize = 8;
 /// Maximum length of a session id from a payload.
 const MAX_SESSION_ID: usize = 256;
 /// Maximum number of overlaps in one context text.
@@ -126,6 +128,11 @@ pub enum DbWrite {
         rel_path: Option<String>,
         tool_name: Option<String>,
         detail: Option<Value>,
+    },
+    /// A session wrote in a repository that is not its own, for example a new one.
+    Repo {
+        root: String,
+        at: String,
     },
 }
 
@@ -297,6 +304,28 @@ pub fn wrap_context(text: &str) -> String {
     }
 }
 
+/// Add text to a reply. A `none` reply becomes `context`. A `context` reply gets the text at the end,
+/// inside the same limit of `MAX_CONTEXT_CHARS`. A `deny` reply does not change.
+pub fn append_context(reply: &mut HookReply, text: &str) {
+    match reply.action {
+        "none" => *reply = HookReply::context(text),
+        "context" => {
+            let clean: String = text
+                .chars()
+                .map(|c| if c.is_control() { ' ' } else { c })
+                .collect();
+            let existing = reply.additional_context.take().unwrap_or_default();
+            let full = format!("{existing}  {clean}");
+            let cut = match full.char_indices().nth(MAX_CONTEXT_CHARS) {
+                Some((index, _)) => full[..index].to_owned(),
+                None => full,
+            };
+            reply.additional_context = Some(cut);
+        }
+        _ => {}
+    }
+}
+
 fn str_field<'a>(value: &'a Value, name: &str) -> Option<&'a str> {
     value.get(name).and_then(Value::as_str)
 }
@@ -426,9 +455,10 @@ pub fn handle(
         }
     } else {
         let Some(roots) = paths::find_roots(&cwd) else {
+            // The folder can be the parent of the repositories.
             return Ok(Plan {
                 reply: HookReply::none(),
-                db,
+                db: other_repos(payload, &cwd, "", &at),
                 shell: None,
             });
         };
@@ -522,7 +552,8 @@ pub fn handle(
             HookReply::none()
         }
         "UserPromptSubmit" => {
-            // The prompt text is not read, not stored and not sent to the coordinator.
+            // The prompt text is not stored and not sent to the coordinator. Only the optional
+            // route injection in the HTTP layer reads it, for one route query.
             let reply = prompt_reply(engine, &key, &at);
             db.push(event(&at, &key, "HOOK_PROMPT", None, None, None));
             reply
@@ -550,11 +581,49 @@ pub fn handle(
             HookReply::none()
         }
     };
+    if event_name == "PostToolUse" {
+        db.extend(other_repos(payload, &info_cwd, &worktree, &at));
+    }
     db.push(DbWrite::Touch {
         session_id: key,
         at,
     });
     Ok(Plan { reply, db, shell })
+}
+
+/// Find the repositories outside `worktree` where this tool wrote a file, or where the session is now.
+fn other_repos(payload: &Value, cwd: &str, worktree: &str, at: &str) -> Vec<DbWrite> {
+    let name = str_field(payload, "tool_name").unwrap_or("");
+    let input = payload.get("tool_input").unwrap_or(&Value::Null);
+    if str_field(payload, "hook_event_name") != Some("PostToolUse") {
+        return Vec::new();
+    }
+    let mut folders = Vec::new();
+    if coord_tool_is_write(name) || paths::has_patch_text(input) {
+        for path in paths::extract_raw_paths(name, input) {
+            folders.extend(paths::parent_of(&paths::join_clean(cwd, &path)));
+        }
+    } else if shellwrite::is_shell_tool(name) {
+        folders.push(cwd.to_owned());
+    }
+    folders.sort();
+    folders.dedup();
+    let mut roots: Vec<String> = folders
+        .iter()
+        .take(MAX_OTHER_FOLDERS)
+        .filter(|folder| worktree.is_empty() || paths::relative_to(worktree, folder).is_none())
+        .filter_map(|folder| paths::find_roots(folder))
+        .map(|roots| roots.main)
+        .collect();
+    roots.sort();
+    roots.dedup();
+    roots
+        .into_iter()
+        .map(|root| DbWrite::Repo {
+            root,
+            at: at.to_owned(),
+        })
+        .collect()
 }
 
 /// Keep the time of a finished write by this session. `apply_shell_writes` uses it.
@@ -1079,6 +1148,11 @@ pub fn write_db(conn: &mut Connection, writes: &[DbWrite]) -> rusqlite::Result<(
                 )?
                 .execute(params![session_id, tool, repo_id, worktree, branch, at])?;
             }
+            DbWrite::Repo { root, at } => {
+                let main = Path::new(root);
+                tx.prepare_cached("INSERT OR IGNORE INTO repo (repo_id, root_path, created_at) VALUES (?1, ?2, ?3)")?
+                    .execute(params![router::repo_id_for(main), router::normalize_root(main), at])?;
+            }
             DbWrite::Touch { session_id, at } => {
                 tx.prepare_cached("UPDATE session SET last_seen_at = ?2, state = 'ACTIVE' WHERE session_id = ?1 AND state <> 'ENDED'")?
                     .execute(params![session_id, at])?;
@@ -1131,6 +1205,41 @@ mod tests {
             Utc::now(),
         );
         assert!(err.is_err());
+    }
+
+    #[test]
+    fn write_in_a_different_repo_makes_it_known() {
+        let folder = std::env::temp_dir().join(format!("matricis-other-{}", std::process::id()));
+        let top = paths::clean(&folder.to_string_lossy());
+        for name in ["own", "new"] {
+            std::fs::create_dir_all(format!("{top}/{name}/.git")).unwrap();
+        }
+        let mut engine = Engine::new();
+        let mut roots = |cwd: &str, event: &str, tool: &str, path: &str| {
+            let payload = json!({"session_id": cwd, "cwd": cwd, "hook_event_name": event, "tool_name": tool,
+                "tool_input": {"file_path": path, "command": "x"}});
+            let plan = handle(&mut engine, "claude_code", &payload, Utc::now()).unwrap();
+            let found = plan.db.into_iter().filter_map(|write| match write {
+                DbWrite::Repo { root, .. } => Some(root),
+                _ => None,
+            });
+            found.collect::<Vec<_>>()
+        };
+        let (own, new) = (format!("{top}/own"), format!("{top}/new"));
+        let file = format!("{new}/src/a.rs");
+        assert_eq!(
+            roots(&own, "PostToolUse", "Write", &file),
+            std::slice::from_ref(&new)
+        );
+        assert_eq!(
+            roots(&top, "PostToolUse", "Write", &file),
+            std::slice::from_ref(&new)
+        );
+        assert_eq!(roots(&top, "PreToolUse", "Write", &file), [""; 0]);
+        assert_eq!(roots(&own, "PostToolUse", "Read", &file), [""; 0]);
+        assert_eq!(roots(&own, "PostToolUse", "Write", "src/a.rs"), [""; 0]);
+        assert_eq!(roots(&top, "PostToolUse", "Bash", ""), [""; 0]);
+        std::fs::remove_dir_all(folder).unwrap();
     }
 
     #[test]

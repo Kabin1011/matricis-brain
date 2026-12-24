@@ -1,0 +1,100 @@
+# Check each pull request on Windows, and build MatricisSetup.exe.
+# A merge into main that changes the app also makes a release. The installed app then offers the update.
+name: ci
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+env:
+  CARGO_TERM_COLOR: always
+  MATRICIS_VERSION: 0.1.${{ github.run_number }}
+
+jobs:
+  python:
+    runs-on: windows-latest
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        tests: [proto/intake/tests, proto/router/tests, spec/tests, week0/tests]
+    steps:
+      - uses: actions/checkout@v6
+      - run: python -m unittest discover -s ${{ matrix.tests }}
+
+  rust:
+    runs-on: windows-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v6
+      - &cache
+        uses: actions/cache@v5
+        with:
+          path: |
+            ~/.cargo/registry
+            target
+          key: ${{ github.job }}-${{ hashFiles('Cargo.lock', 'rust-toolchain.toml') }}
+      # The default temporary folder has a short name (RUNNER~1). Git writes the long name.
+      - run: |
+          "TEMP=$env:RUNNER_TEMP" >> $env:GITHUB_ENV
+          "TMP=$env:RUNNER_TEMP" >> $env:GITHUB_ENV
+      - run: cargo fmt --check
+      - run: cargo clippy --workspace --all-targets --locked -- -D warnings
+      - run: cargo test --workspace --locked --no-fail-fast
+
+  setup:
+    runs-on: windows-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v6
+      - *cache
+      - run: cargo build --release --locked --workspace --exclude matricis-setup
+      - run: cargo build --release --locked -p matricis-setup
+        env:
+          MATRICIS_PROGRAMS: ${{ github.workspace }}/target/release
+      - run: tools/smoke-test.ps1 -Setup target/release/MatricisSetup.exe -Version $env:MATRICIS_VERSION -Picture $PWD/window.png
+      - uses: actions/upload-artifact@v7
+        with:
+          name: MatricisSetup
+          path: target/release/MatricisSetup.exe
+          retention-days: 7
+
+      - uses: actions/upload-artifact@v7
+        with:
+          name: window
+          path: window.png
+          retention-days: 7
+
+  release:
+    if: github.event_name == 'push'
+    needs: [python, rust, setup]
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          fetch-depth: 0
+      - uses: actions/download-artifact@v7
+        with:
+          name: MatricisSetup
+      - name: Make a release if the app changed since the last one
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          last=$(gh release view --json tagName --jq .tagName 2>/dev/null || true)
+          if [ -n "$last" ] && git diff --quiet "$last" -- crates proto/intake Cargo.toml Cargo.lock; then
+            echo "The app did not change since $last."
+            exit 0
+          fi
+          gh release create "v$MATRICIS_VERSION" MatricisSetup.exe \
+            --target "$GITHUB_SHA" --title "Matricis $MATRICIS_VERSION" --generate-notes

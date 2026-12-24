@@ -17,6 +17,8 @@ use std::collections::{BTreeMap, HashMap};
 use std::io::Read;
 use std::path::Path;
 use std::process::{Command, Stdio};
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::mpsc;
 use std::time::{Duration, Instant, UNIX_EPOCH};
 
 /// Time limit for one git call.
@@ -107,7 +109,7 @@ fn stat_path(worktree: &Path, rel: &str) -> Option<FileStat> {
     })
 }
 
-/// Run `git status` in the worktree. Kill git after `timeout`. Return `None` on any problem.
+/// Run `git status` in the worktree. Return `None` on any problem, and at the latest after `timeout`.
 fn run_git_status(worktree: &Path, timeout: Duration) -> Option<Vec<u8>> {
     let mut command = Command::new("git");
     command
@@ -130,7 +132,35 @@ fn run_git_status(worktree: &Path, timeout: Duration) -> Option<Vec<u8>> {
         // CREATE_NO_WINDOW: do not open a console window.
         command.creation_flags(0x0800_0000);
     }
+    output_within(command, timeout)
+}
+
+/// Threads that wait for a git process, also after its time limit.
+static WAITING: AtomicUsize = AtomicUsize::new(0);
+/// With so many processes at the same time, git hangs. Do not start more of them.
+const MAX_WAITING: usize = 16;
+
+/// Return the output of a program, or `None` after `timeout`.
+///
+/// A different thread does the work. On Windows, `git.exe` in PATH starts the real git as a child.
+/// A kill ends only the first process, and the child keeps the output pipe open. A wait for the
+/// end of the pipe then takes as long as git, and the hook gets no answer in time.
+fn output_within(command: Command, timeout: Duration) -> Option<Vec<u8>> {
+    if WAITING.load(Ordering::Relaxed) >= MAX_WAITING {
+        return None;
+    }
     let deadline = Instant::now() + timeout;
+    let (sender, receiver) = mpsc::channel();
+    WAITING.fetch_add(1, Ordering::Relaxed);
+    std::thread::spawn(move || {
+        let output = read_output(command, deadline);
+        WAITING.fetch_sub(1, Ordering::Relaxed);
+        let _ = sender.send(output);
+    });
+    receiver.recv_timeout(timeout).ok().flatten()
+}
+
+fn read_output(mut command: Command, deadline: Instant) -> Option<Vec<u8>> {
     let mut child = command.spawn().ok()?;
     let stdout = child.stdout.take()?;
     let reader = std::thread::spawn(move || {
@@ -262,6 +292,25 @@ impl SnapshotStore {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_child_that_keeps_the_pipe_open_does_not_extend_the_time_limit() {
+        // The first process gets the kill. Its child runs for 3 seconds and holds the output pipe.
+        let (program, args) = if cfg!(windows) {
+            ("cmd", ["/C", "ping -n 4 127.0.0.1"])
+        } else {
+            ("sh", ["-c", "sleep 3; true"])
+        };
+        let mut command = Command::new(program);
+        command.args(args).stdout(Stdio::piped());
+        let start = Instant::now();
+        assert!(output_within(command, Duration::from_millis(100)).is_none());
+        assert!(
+            start.elapsed() < Duration::from_secs(1),
+            "{:?}",
+            start.elapsed()
+        );
+    }
 
     fn stat(size: u64, modified_ns: i128) -> Option<FileStat> {
         Some(FileStat { size, modified_ns })

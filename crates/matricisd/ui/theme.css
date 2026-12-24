@@ -1,0 +1,52 @@
+/* The daemon puts this text in each dashboard page. Each color of the app is here and only here.
+   The surfaces are neutral. Brass is the only accent: it shows the place where the owner acts.
+   The colors follow the light or dark mode of Windows. Do not use a gradient or a glow. */
+:root {
+  color-scheme: dark;
+  --bg: #1e1e1e;      /* content */
+  --panel: #2a2a2a;   /* an opaque box on the content */
+  --glass: rgb(48 48 48 / 0.78); /* sidebar, toolbar and inspector, with a blur */
+  --fill: rgb(255 255 255 / 0.055);   /* a group of rows */
+  --raised: rgb(255 255 255 / 0.12);  /* a button, a selected row */
+  --line: rgb(255 255 255 / 0.1);     /* separator */
+  --control: rgb(255 255 255 / 0.36); /* border of a field, 3:1 on the content */
+  --text: #ffffff;
+  --muted: rgb(255 255 255 / 0.6);
+  --accent: #c89b54;  /* Muted Brushed Brass, selected by the owner */
+  --on-accent: #1e1e1e;
+  --shadow: 0 0 0 0.5px rgb(255 255 255 / 0.16), 0 8px 28px rgb(0 0 0 / 0.32);
+  /* State colors. Always show a word or a shape with the color. */
+  --good: #30d158;    /* correct, passed */
+  --warn: #ff9230;    /* attention */
+  --bad: #ff6961;     /* problem, failed */
+  /* Marks of the component diagram, not for text. The three colors stay different for red-green
+     color blindness. The system green, orange and red do not. */
+  --created: #4bae7f;
+  --changed: #e37d2e;
+  --deleted: #c93b4f;
+}
+@media (prefers-color-scheme: light) {
+  :root {
+    color-scheme: light;
+    --bg: #ffffff;
+    --panel: #f5f5f5;
+    --glass: rgb(244 244 244 / 0.8);
+    --fill: rgb(0 0 0 / 0.04);
+    --raised: rgb(0 0 0 / 0.08);
+    --line: rgb(0 0 0 / 0.1);
+    --control: rgb(0 0 0 / 0.46);
+    --text: #1d1d1d;
+    --muted: rgb(0 0 0 / 0.6);
+    --accent: #85601f;
+    --on-accent: #ffffff;
+    --shadow: 0 0 0 0.5px rgb(0 0 0 / 0.16), 0 8px 28px rgb(0 0 0 / 0.1);
+    --good: #1a7338;
+    --warn: #a84300;
+    --bad: #c5001a;
+    --created: #008f7a;
+    --changed: #d97400;
+    --deleted: #a8123a;
+  }
+}
+@media (prefers-reduced-transparency: reduce) { :root { --glass: var(--panel); } }
+@media (prefers-contrast: more) { :root { --glass: var(--panel); --muted: var(--text); --line: var(--control); } }

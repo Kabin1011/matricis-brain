@@ -1,23 +1,27 @@
 //! HTTP layer of the daemon: state, middleware and endpoints (docs/api-v0.md).
 
+use crate::activity;
 use crate::config::constant_time_eq;
 use crate::hooks::{self, Engine, HookError, ShellStep};
+use crate::pages;
 use crate::paths;
 use crate::shellwrite::{self, SnapshotStore};
 use axum::body::Bytes;
 use axum::extract::{DefaultBodyLimit, Request, State};
-use axum::http::{header, HeaderValue, Method, StatusCode};
+use axum::http::{header, Method, StatusCode};
 use axum::middleware::{self, Next};
 use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post};
 use axum::{Json, Router};
 use chrono::Utc;
+use matricis_core::history::History;
 use matricis_core::{router, store, PROTOCOL_VERSION};
 use rusqlite::Connection;
 use serde::Deserialize;
 use serde_json::{json, Value};
+use std::collections::HashMap;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::Duration;
 use std::time::Instant;
@@ -29,31 +33,80 @@ pub const MAX_BODY_BYTES: usize = 4 * 1024 * 1024;
 pub const DEFAULT_K: i64 = 5;
 /// Maximum length of a route query in characters.
 pub const MAX_QUERY_CHARS: usize = 4000;
+/// Number of route results that UserPromptSubmit injection adds.
+pub const ROUTE_INJECT_K: usize = 3;
+/// Maximum characters of the description of one injected route result.
+const ROUTE_INJECT_TEXT_CHARS: usize = 120;
+/// A hook handler that runs longer than this time counts as stuck.
+pub const HOOK_STUCK_AFTER: Duration = Duration::from_secs(10);
+/// Maximum number of hook handlers that run at the same time. Above it, a hook gets the reply
+/// "none" at once and no work is done. This stops a stuck handler from using all blocking threads.
+pub const MAX_HOOKS_IN_FLIGHT: usize = 64;
 
-struct Shared {
-    token: String,
-    config_dir: PathBuf,
-    engine: Mutex<Engine>,
+/// One hook handler that runs now. Metadata only: no prompt, path or tool input.
+struct InFlight {
+    started: Instant,
+    event: String,
+    stage: &'static str,
+}
+
+/// Records a running hook handler. Drop removes the record.
+pub struct HookTrack {
+    state: AppState,
+    id: u64,
+}
+
+impl HookTrack {
+    /// Set the step that the handler does now: engine, shell, db or inject.
+    fn stage(&self, stage: &'static str) {
+        if let Some(entry) = lock(&self.state.0.hooks_in_flight).get_mut(&self.id) {
+            entry.stage = stage;
+        }
+    }
+}
+
+impl Drop for HookTrack {
+    fn drop(&mut self) {
+        lock(&self.state.0.hooks_in_flight).remove(&self.id);
+    }
+}
+
+pub(crate) struct Shared {
+    pub(crate) token: String,
+    pub(crate) config_dir: PathBuf,
+    pub(crate) engine: Mutex<Engine>,
     /// Connection for hook writes. Only short transactions use it.
     db: Mutex<Connection>,
     /// Read-only connection for route and status. It never waits for a writer (WAL).
-    read_db: Mutex<Connection>,
+    pub(crate) read_db: Mutex<Connection>,
     /// Path of the database file. A long job opens its own connection from it.
-    db_path: PathBuf,
+    pub(crate) db_path: PathBuf,
     /// Snapshots from PreToolUse of shell tools.
     snapshots: Mutex<SnapshotStore>,
     /// Time limit for one git call of the shell-write detection, in milliseconds.
     git_timeout_ms: AtomicU64,
+    /// Default for route injection when the hook request does not say it.
+    route_inject: AtomicBool,
+    /// Data folder of the intake bot. The daemon only reads it.
+    pub(crate) intake_dir: Mutex<PathBuf>,
+    /// Change time of the newest Claude Code session file, and the time of the search.
+    last_session: Mutex<Option<(Instant, Option<i64>)>>,
+    /// Facts of the file versions that the changes page read. Only the changes page uses this lock,
+    /// so a slow repository cannot delay a hook. It also permits only one such job at a time.
+    pub(crate) history: Mutex<History>,
     port: AtomicU64,
+    /// Hook handlers that run now, by id. Only short locks use it, never together with another lock.
+    hooks_in_flight: Mutex<HashMap<u64, InFlight>>,
+    next_hook_id: AtomicU64,
     /// Signal for a graceful daemon stop.
     shutdown: Notify,
 }
 
 /// State of the daemon. Cloning is cheap.
 #[derive(Clone)]
-pub struct AppState(Arc<Shared>);
+pub struct AppState(pub(crate) Arc<Shared>);
 
-fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
+pub(crate) fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
     // A panic in one request must not stop all later requests.
     mutex.lock().unwrap_or_else(|e| e.into_inner())
 }
@@ -75,9 +128,59 @@ impl AppState {
             db_path,
             snapshots: Mutex::new(SnapshotStore::new()),
             git_timeout_ms: AtomicU64::new(shellwrite::GIT_TIMEOUT.as_millis() as u64),
+            route_inject: AtomicBool::new(false),
+            intake_dir: Mutex::new(PathBuf::new()),
+            last_session: Mutex::new(None),
+            history: Mutex::new(History::default()),
             port: AtomicU64::new(crate::config::DEFAULT_PORT as u64),
+            hooks_in_flight: Mutex::new(HashMap::new()),
+            next_hook_id: AtomicU64::new(1),
             shutdown: Notify::new(),
         }))
+    }
+
+    /// Record the start of a hook handler.
+    pub fn track_hook(&self, event: &str) -> HookTrack {
+        let id = self.0.next_hook_id.fetch_add(1, Ordering::Relaxed);
+        let entry = InFlight {
+            started: Instant::now(),
+            event: event.chars().take(40).collect(),
+            stage: "queued",
+        };
+        lock(&self.0.hooks_in_flight).insert(id, entry);
+        HookTrack {
+            state: self.clone(),
+            id,
+        }
+    }
+
+    /// Number of hook handlers that run now.
+    pub fn hooks_in_flight(&self) -> usize {
+        lock(&self.0.hooks_in_flight).len()
+    }
+
+    /// Hook handlers that run longer than `HOOK_STUCK_AFTER`, oldest first (at most 10).
+    pub fn stuck_hooks(&self) -> Vec<Value> {
+        self.hooks_older_than(HOOK_STUCK_AFTER)
+    }
+
+    /// Hook handlers that run longer than `limit`, oldest first (at most 10).
+    pub fn hooks_older_than(&self, limit: Duration) -> Vec<Value> {
+        let now = Instant::now();
+        let mut stuck: Vec<(u64, Value)> = lock(&self.0.hooks_in_flight)
+            .values()
+            .filter_map(|entry| {
+                let age = now.saturating_duration_since(entry.started);
+                (age >= limit).then(|| {
+                    (
+                        age.as_secs(),
+                        json!({"event": entry.event, "stage": entry.stage, "age_s": age.as_secs()}),
+                    )
+                })
+            })
+            .collect();
+        stuck.sort_by_key(|item| std::cmp::Reverse(item.0));
+        stuck.into_iter().take(10).map(|(_, value)| value).collect()
     }
 
     /// Wait for a graceful stop request.
@@ -94,6 +197,84 @@ impl AppState {
         self.0
             .git_timeout_ms
             .store(timeout.as_millis() as u64, Ordering::Relaxed);
+    }
+
+    /// Set the default for route injection in UserPromptSubmit (config `route_inject`).
+    pub fn set_route_inject(&self, on: bool) {
+        self.0.route_inject.store(on, Ordering::Relaxed);
+    }
+
+    /// Add the top route results for the prompt to a UserPromptSubmit reply.
+    /// The prompt is read only for the route. It is never stored. Each failure skips the injection.
+    fn inject_route(&self, tool: &str, payload: &Value, reply: &mut hooks::HookReply) {
+        if payload.get("hook_event_name").and_then(Value::as_str) != Some("UserPromptSubmit")
+            || reply.action == "deny"
+        {
+            return;
+        }
+        let Some(prompt) = payload.get("prompt").and_then(Value::as_str) else {
+            return;
+        };
+        let query: String = prompt.chars().take(MAX_QUERY_CHARS).collect();
+        if query.trim().is_empty() {
+            return;
+        }
+        let Some(cwd) = payload.get("cwd").and_then(Value::as_str) else {
+            return;
+        };
+        let Some(roots) = paths::find_roots(&paths::clean(cwd)) else {
+            return;
+        };
+        let repo_id = router::repo_id_for(Path::new(&roots.main));
+        let started = Instant::now();
+        let items = {
+            let conn = lock(&self.0.read_db);
+            router::route(&conn, &query, ROUTE_INJECT_K, Some(&repo_id))
+        };
+        let Ok(items) = items else {
+            return;
+        };
+        let text = route_inject_text(&items);
+        let session = payload
+            .get("session_id")
+            .and_then(Value::as_str)
+            .map(|id| format!("{tool}:{id}"));
+        let detail = json!({
+            "results": items.iter().filter(|item| item.score > 0.0).count(),
+            "dur_us": started.elapsed().as_micros() as u64,
+        });
+        let _ = hooks::write_db(
+            &mut lock(&self.0.db),
+            &[hooks::DbWrite::Event {
+                at: Utc::now().to_rfc3339(),
+                session_id: session,
+                kind: "ROUTE_INJECT",
+                rel_path: None,
+                tool_name: None,
+                detail: Some(detail),
+            }],
+        );
+        if let Some(text) = text {
+            hooks::append_context(reply, &text);
+        }
+    }
+
+    /// Set the data folder of the intake bot.
+    pub fn set_intake_dir(&self, folder: PathBuf) {
+        *lock(&self.0.intake_dir) = folder;
+    }
+
+    pub(crate) fn last_session_change(&self) -> Option<i64> {
+        let mut cache = lock(&self.0.last_session);
+        if let Some((at, value)) = *cache {
+            if at.elapsed() < activity::CACHE {
+                return value;
+            }
+        }
+        let value =
+            activity::claude_projects().and_then(|folder| activity::last_session_change(&folder));
+        *cache = Some((Instant::now(), value));
+        value
     }
 
     /// Set the listening port used by the browser route guard.
@@ -119,13 +300,16 @@ impl AppState {
         tool: &str,
         payload: &Value,
         started: Instant,
+        track: &HookTrack,
     ) -> Result<hooks::HookReply, HookError> {
+        track.stage("engine");
         let mut plan = {
             let mut engine = lock(&self.0.engine);
             hooks::handle(&mut engine, tool, payload, Utc::now())?
         };
         // The git calls run outside of the engine lock. Other hooks do not wait for them.
         if let Some(step) = plan.shell.take() {
+            track.stage("shell");
             self.shell_step(step, &mut plan);
         }
         let duration = started.elapsed().as_micros() as u64;
@@ -138,6 +322,7 @@ impl AppState {
                 *detail = Some(value);
             }
         }
+        track.stage("db");
         if let Err(error) = hooks::write_db(&mut lock(&self.0.db), &plan.db) {
             // The coordinator in memory is the truth. A log error must not change the reply.
             eprintln!("matricisd: database write failed: {error}");
@@ -206,15 +391,13 @@ pub fn app(state: AppState) -> Router {
         .route("/v0/index", post(index))
         .route("/v0/status", get(status))
         .route("/v0/shutdown", post(shutdown))
-        .route("/ui", get(ui))
-        .route("/v0/ui/graph", get(ui_graph))
-        .route("/v0/ui/metrics", get(ui_metrics))
+        .merge(pages::routes())
         .layer(DefaultBodyLimit::max(MAX_BODY_BYTES))
         .layer(middleware::from_fn_with_state(state.clone(), guard))
         .with_state(state)
 }
 
-fn error_response(
+pub(crate) fn error_response(
     status: StatusCode,
     code: &str,
     message: &str,
@@ -240,7 +423,8 @@ fn invalid(pointer: &str, message: &str) -> Response {
 /// Check request origin, host and bearer access.
 async fn guard(State(state): State<AppState>, request: Request, next: Next) -> Response {
     let path = request.uri().path();
-    let browser_route = path == "/ui" || path.starts_with("/v0/ui/");
+    let is_ui = matches!(path, "/ui" | "/ui/changes" | "/ui/diagnostics");
+    let browser_route = is_ui || path.starts_with("/v0/ui/");
     if browser_route
         && !local_browser_headers(&request, state.0.port.load(Ordering::Relaxed) as u16)
     {
@@ -260,7 +444,6 @@ async fn guard(State(state): State<AppState>, request: Request, next: Next) -> R
         );
     }
     let is_health = request.method() == Method::GET && request.uri().path() == "/v0/health";
-    let is_ui = path == "/ui";
     if !is_health && !is_ui && !bearer_ok(&request, &state.0.token) {
         return error_response(
             StatusCode::UNAUTHORIZED,
@@ -307,9 +490,17 @@ fn bearer_ok(request: &Request, token: &str) -> bool {
 }
 
 async fn health(State(state): State<AppState>) -> Json<Value> {
-    Json(
-        json!({"protocol_version": PROTOCOL_VERSION, "status": "ok", "token_fingerprint": crate::config::token_fingerprint(&state.0.token), "config_dir": state.0.config_dir}),
-    )
+    let stuck = state.stuck_hooks();
+    let status = if stuck.is_empty() { "ok" } else { "stuck" };
+    Json(json!({
+        "protocol_version": PROTOCOL_VERSION,
+        "status": status,
+        "version": matricis_core::VERSION,
+        "token_fingerprint": crate::config::token_fingerprint(&state.0.token),
+        "config_dir": state.0.config_dir,
+        "hooks_in_flight": state.hooks_in_flight(),
+        "hooks_stuck": stuck,
+    }))
 }
 
 async fn shutdown(State(state): State<AppState>) -> Json<Value> {
@@ -317,287 +508,42 @@ async fn shutdown(State(state): State<AppState>) -> Json<Value> {
     Json(json!({"protocol_version": PROTOCOL_VERSION, "stopping": true}))
 }
 
-static UI_HTML: &str = include_str!("../ui/index.html");
-
-async fn ui() -> Response {
-    let mut response = Response::new(UI_HTML.into());
-    response.headers_mut().insert(
-        header::CONTENT_TYPE,
-        HeaderValue::from_static("text/html; charset=utf-8"),
-    );
-    response.headers_mut().insert(header::CONTENT_SECURITY_POLICY, HeaderValue::from_static("default-src 'self'; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline'; connect-src 'self'; img-src 'self' data:"));
-    response
-        .headers_mut()
-        .insert("x-frame-options", HeaderValue::from_static("DENY"));
-    // The page is embedded in the binary. After an update, the browser must not show an old copy.
-    response
-        .headers_mut()
-        .insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
-    response
-}
-
-async fn ui_graph(State(state): State<AppState>) -> Response {
-    let result = tokio::task::spawn_blocking(move || {
-        let now = Utc::now();
-        let engine = lock(&state.0.engine);
-        let mut nodes = Vec::new();
-        let mut edges = Vec::new();
-        let mut seen = std::collections::HashSet::new();
-        let mut unit_nodes = std::collections::HashMap::new();
-        const INDEX_NODE_CAP: usize = 1500;
-        let add_node = |nodes: &mut Vec<Value>, seen: &mut std::collections::HashSet<String>, id: String, kind: &str, label: String, state: Option<&str>| {
-            if seen.insert(id.clone()) {
-                nodes.push(json!({"id": id, "type": kind, "label": label, "state": state}));
-            }
-        };
-        let conn = lock(&state.0.read_db);
-        let mut repo_names = std::collections::HashMap::new();
-        let mut repo_stmt = conn.prepare("SELECT repo_id, root_path, unit_count, file_count FROM repo WHERE indexed_at IS NOT NULL ORDER BY file_count DESC, root_path").map_err(|e| e.to_string())?;
-        let repo_rows = repo_stmt.query_map([], |row| Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?, row.get::<_, i64>(2)?, row.get::<_, i64>(3)?))).map_err(|e| e.to_string())?;
-        let mut indexed_repos = Vec::new();
-        for row in repo_rows {
-            let (id, root, units, files) = row.map_err(|e| e.to_string())?;
-            let name = Path::new(&root).file_name().map(|v| v.to_string_lossy().into_owned()).unwrap_or_else(|| root.clone());
-            repo_names.insert(id.clone(), name.clone());
-            indexed_repos.push((id, name, units.max(0) as usize, files.max(0) as usize));
-        }
-        drop(repo_stmt);
-        let mut index_nodes = 0;
-        let mut index_nodes_cut = false;
-        for (repo_id, name, _unit_count, _file_count) in &indexed_repos {
-            if index_nodes >= INDEX_NODE_CAP {
-                index_nodes_cut = true;
-                break;
-            }
-            let repo_node = format!("repo:{repo_id}");
-            add_node(&mut nodes, &mut seen, repo_node.clone(), "repo", name.clone(), None);
-            if let Some(node) = nodes.iter_mut().find(|node| node["id"] == repo_node) {
-                node["repo_id"] = json!(repo_id);
-            }
-            index_nodes += 1;
-            let mut unit_stmt = conn.prepare("SELECT unit_id, rel_path FROM unit WHERE repo_id = ?1 ORDER BY rel_path").map_err(|e| e.to_string())?;
-            let units = unit_stmt.query_map([repo_id], |row| Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?))).map_err(|e| e.to_string())?;
-            for unit in units {
-                if index_nodes >= INDEX_NODE_CAP {
-                    index_nodes_cut = true;
-                    break;
-                }
-                let (unit_id, rel_path) = unit.map_err(|e| e.to_string())?;
-                add_node(&mut nodes, &mut seen, unit_id.clone(), "unit", rel_path.clone(), None);
-                if let Some(node) = nodes.iter_mut().find(|node| node["id"] == unit_id) {
-                    node["repo_id"] = json!(repo_id);
-                    node["size"] = Value::Null;
-                }
-                unit_nodes.insert((repo_id.clone(), rel_path), unit_id.clone());
-                edges.push(json!({"source": unit_id, "target": repo_node, "kind": "unit_repo"}));
-                index_nodes += 1;
-            }
-        }
-        let mut edge_stmt = conn.prepare("SELECT src_unit, dst_unit, kind FROM edge").map_err(|e| e.to_string())?;
-        let unit_edges = edge_stmt.query_map([], |row| Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?, row.get::<_, String>(2)?))).map_err(|e| e.to_string())?;
-        for edge in unit_edges {
-            let (source, target, kind) = edge.map_err(|e| e.to_string())?;
-            if seen.contains(&source) && seen.contains(&target) {
-                edges.push(json!({"source": source, "target": target, "kind": kind, "index": true}));
-            }
-        }
-        drop(edge_stmt);
-        drop(conn);
-        for (session, info) in &engine.sessions {
-            let session_state = info.state_at(now);
-            if session_state == "EXPIRED" { continue; }
-            let sid = format!("session:{session}");
-            add_node(&mut nodes, &mut seen, sid.clone(), "session", session.clone(), Some(session_state));
-            if let Some(node) = nodes.iter_mut().find(|node| node["id"] == sid) {
-                node["tool"] = json!(info.tool);
-                node["repo_id"] = json!(info.repo_id);
-            }
-            let rid = format!("repo:{}", info.repo_id);
-            add_node(&mut nodes, &mut seen, rid.clone(), "repo", repo_names.get(&info.repo_id).cloned().unwrap_or_else(|| info.repo_id.clone()), None);
-            if let Some(node) = nodes.iter_mut().find(|node| node["id"] == rid) {
-                node["repo_id"] = json!(info.repo_id);
-            }
-            edges.push(json!({"source": sid, "target": rid, "kind": "session_repo"}));
-            for claim in info.claims.values().filter(|claim| claim.expires_at > now) {
-                let file = format!("file:{}:{}", info.repo_id, claim.rel_path);
-                add_node(&mut nodes, &mut seen, file.clone(), "file", claim.rel_path.clone(), None);
-                if let Some(node) = nodes.iter_mut().find(|node| node["id"] == file) {
-                    node["repo_id"] = json!(info.repo_id);
-                }
-                edges.push(json!({"source": format!("session:{session}"), "target": file.clone(), "kind": "claimed"}));
-                if let Some(unit) = unit_nodes
-                    .iter()
-                    .filter(|((repo, path), _)| repo == &info.repo_id && (path == "." || claim.rel_path.starts_with(&format!("{path}/"))))
-                    .max_by_key(|((_, path), _)| path.len())
-                    .map(|(_, unit)| unit)
-                {
-                    edges.push(json!({"source": file, "target": unit, "kind": "claimed_unit"}));
-                    continue;
-                }
-                let folder_path = claim.rel_path.rsplit_once('/').map(|v| v.0).unwrap_or("");
-                if !folder_path.is_empty() {
-                    let folder = format!("folder:{}:{}", info.repo_id, folder_path);
-                    add_node(&mut nodes, &mut seen, folder.clone(), "folder", folder_path.to_owned(), None);
-                    if let Some(node) = nodes.iter_mut().find(|node| node["id"] == folder) {
-                        node["repo_id"] = json!(info.repo_id);
-                    }
-                    edges.push(json!({"source": format!("file:{}:{}", info.repo_id, claim.rel_path), "target": folder.clone(), "kind": "folder"}));
-                    edges.push(json!({"source": folder, "target": rid, "kind": "repo"}));
-                } else {
-                    edges.push(json!({"source": file, "target": rid, "kind": "repo"}));
-                }
-            }
-            for overlap in &info.overlaps {
-                let marker = format!("overlap:{session}:{}:{}", overlap.level, overlap.other_session);
-                add_node(&mut nodes, &mut seen, marker.clone(), "overlap", overlap.level.clone(), Some(&overlap.level));
-                if let Some(node) = nodes.iter_mut().find(|node| node["id"] == marker) {
-                    node["repo_id"] = json!(info.repo_id);
-                }
-                edges.push(json!({"source": format!("session:{session}"), "target": marker, "kind": overlap.level}));
-                edges.push(json!({"source": format!("session:{session}"), "target": format!("session:{}", overlap.other_session), "kind": overlap.level}));
-            }
-        }
-        let conn = lock(&state.0.read_db);
-        let mut stmt = conn.prepare("SELECT kind, session_id, rel_path, detail FROM event WHERE event_id > (SELECT COALESCE(MAX(event_id), 0) - 500 FROM event) AND kind IN ('ALERT','BLOCK','OVERLAP')").map_err(|e| e.to_string())?;
-        let events = stmt.query_map([], |row| Ok((row.get::<_, String>(0)?, row.get::<_, Option<String>>(1)?, row.get::<_, Option<String>>(2)?, row.get::<_, Option<String>>(3)?))).map_err(|e| e.to_string())?;
-        for row in events {
-            let (kind, session, path, _) = row.map_err(|e| e.to_string())?;
-            let Some(session) = session else { continue; };
-            let id = format!("alert:{session}:{kind}:{}", path.as_deref().unwrap_or(""));
-            add_node(&mut nodes, &mut seen, id.clone(), "alert", kind.clone(), Some(&kind));
-            edges.push(json!({"source": format!("session:{session}"), "target": id, "kind": kind}));
-        }
-        Ok::<Value, String>(json!({"protocol_version": PROTOCOL_VERSION, "nodes": nodes, "edges": edges, "index": {"node_cap": INDEX_NODE_CAP, "nodes": index_nodes, "cut": index_nodes_cut}}))
-    }).await;
-    match result {
-        Ok(Ok(value)) => Json(value).into_response(),
-        Ok(Err(error)) => {
-            error_response(StatusCode::INTERNAL_SERVER_ERROR, "INTERNAL", &error, None)
-        }
-        Err(_) => error_response(
-            StatusCode::INTERNAL_SERVER_ERROR,
-            "INTERNAL",
-            "The graph handler failed.",
-            None,
-        ),
-    }
-}
-
-async fn ui_metrics(State(state): State<AppState>) -> Response {
-    let result = tokio::task::spawn_blocking(move || {
-        let conn = lock(&state.0.read_db);
-        let hourly = latency_groups(&conn, "%Y-%m-%dT%H").map_err(|e| e.to_string())?;
-        let daily = latency_groups(&conn, "%Y-%m-%d").map_err(|e| e.to_string())?;
-        let counts = event_counts(&conn).map_err(|e| e.to_string())?;
-        let snapshot = lock(&state.0.engine).snapshot(Utc::now());
-        let sessions = live_sessions_count(&conn).map_err(|e| e.to_string())?;
-        let claims = snapshot["claims"].as_array().map_or(0, Vec::len);
-        let eval = read_router_eval(&state.0.db_path);
-        let repos = repo_stats(&conn).map_err(|e| e.to_string())?;
-        let database_size = std::fs::metadata(&state.0.db_path).map(|m| m.len()).unwrap_or(0);
-        let hook_errors_24h = count_recent_hook_errors(&state.0.config_dir, 24 * 60 * 60);
-        Ok::<Value, String>(json!({"protocol_version": PROTOCOL_VERSION, "latency": {"hour": hourly, "day": daily}, "route_latency": route_latency(&conn).map_err(|e| e.to_string())?, "events": counts, "totals": {"live_sessions": sessions, "claims": claims}, "database_size": database_size, "repos": repos, "router_evaluation": eval, "hook_errors_24h": hook_errors_24h}))
-    }).await;
-    match result {
-        Ok(Ok(value)) => Json(value).into_response(),
-        Ok(Err(error)) => {
-            error_response(StatusCode::INTERNAL_SERVER_ERROR, "INTERNAL", &error, None)
-        }
-        Err(_) => error_response(
-            StatusCode::INTERNAL_SERVER_ERROR,
-            "INTERNAL",
-            "The metrics handler failed.",
-            None,
-        ),
-    }
-}
-
-fn count_recent_hook_errors(dir: &Path, seconds: u64) -> usize {
-    let now = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map_or(0, |d| d.as_secs());
-    std::fs::read_to_string(dir.join("hook-errors.log")).map_or(0, |text| {
-        text.lines()
-            .filter(|line| {
-                line.split_whitespace()
-                    .next()
-                    .and_then(|v| v.parse::<u64>().ok())
-                    .is_some_and(|at| now.saturating_sub(at) <= seconds)
-            })
-            .count()
-    })
-}
-
-fn route_latency(conn: &Connection) -> rusqlite::Result<Value> {
-    let mut values = conn.prepare("SELECT json_extract(detail, '$.dur_us') FROM event WHERE kind = 'ROUTE' AND json_extract(detail, '$.dur_us') IS NOT NULL ORDER BY event_id")?.query_map([], |row| row.get::<_, i64>(0))?.collect::<Result<Vec<_>, _>>()?;
-    values.sort_unstable();
-    if values.is_empty() {
-        return Ok(json!({"count": 0, "p50": null, "p95": null}));
-    }
-    let p = |part: usize| values[((values.len() - 1) * part) / 100];
-    Ok(json!({"count": values.len(), "p50": p(50), "p95": p(95)}))
-}
-
-fn repo_stats(conn: &Connection) -> rusqlite::Result<Vec<Value>> {
-    let mut stmt = conn.prepare("SELECT repo_id, root_path, unit_count, file_count, untracked_file_count, indexed_at, duration_ms FROM repo WHERE indexed_at IS NOT NULL ORDER BY root_path")?;
-    let rows = stmt.query_map([], |row| {
-        let root: String = row.get(1)?;
-        Ok(json!({"repo_id": row.get::<_, String>(0)?, "name": Path::new(&root).file_name().map(|v| v.to_string_lossy().into_owned()).unwrap_or(root), "units": row.get::<_, i64>(2)?, "files": row.get::<_, i64>(3)?, "untracked_files": row.get::<_, i64>(4)?, "indexed_at": row.get::<_, Option<String>>(5)?, "duration_ms": row.get::<_, Option<i64>>(6)?}))
-    })?;
-    rows.collect()
-}
-
-fn latency_groups(conn: &Connection, format: &str) -> rusqlite::Result<Vec<Value>> {
-    let age = if format.contains('H') {
-        "-24 hours"
-    } else {
-        "-14 days"
-    };
-    let mut stmt = conn.prepare("SELECT strftime(?1, at), json_extract(detail, '$.dur_us') FROM event WHERE json_extract(detail, '$.dur_us') IS NOT NULL AND at >= datetime('now', ?2) ORDER BY 1, 2")?;
-    let rows = stmt.query_map(rusqlite::params![format, age], |row| {
-        Ok((row.get::<_, String>(0)?, row.get::<_, i64>(1)?))
-    })?;
-    let mut grouped: std::collections::BTreeMap<String, Vec<i64>> =
-        std::collections::BTreeMap::new();
-    for row in rows {
-        let (bucket, value) = row?;
-        grouped.entry(bucket).or_default().push(value);
-    }
-    Ok(grouped
-        .into_iter()
-        .map(|(at, values)| {
-            let p = |part: usize| values[((values.len() - 1) * part) / 100].max(0);
-            json!({"at": at, "p50": p(50), "p95": p(95), "count": values.len()})
-        })
-        .collect())
-}
-
-fn event_counts(conn: &Connection) -> rusqlite::Result<Vec<Value>> {
-    let mut stmt = conn.prepare("SELECT strftime('%Y-%m-%d', at), kind, COUNT(*) FROM event WHERE at >= datetime('now', '-14 days') GROUP BY 1, 2 ORDER BY 1, 2")?;
-    let rows = stmt.query_map([], |row| Ok(json!({"at": row.get::<_, String>(0)?, "kind": row.get::<_, String>(1)?, "count": row.get::<_, i64>(2)?})))?;
-    rows.collect()
-}
-
-fn live_sessions_count(conn: &Connection) -> rusqlite::Result<usize> {
-    conn.query_row(
-        "SELECT COUNT(*) FROM session WHERE state IN ('ACTIVE','IDLE')",
-        [],
-        |row| row.get::<_, i64>(0),
-    )
-    .map(|n| n as usize)
-}
-
-fn read_router_eval(path: &Path) -> Value {
-    std::fs::read_to_string(path.parent().unwrap_or(path).join("bench/router-eval.json"))
-        .ok()
-        .and_then(|text| serde_json::from_str(&text).ok())
-        .unwrap_or_else(|| json!([]))
-}
-
 #[derive(Deserialize)]
 struct HookRequest {
     tool: String,
     payload: Value,
+    /// Route injection for this request. `None` uses the config default.
+    #[serde(default)]
+    route_inject: Option<bool>,
+}
+
+/// Text of an injected route. `None` if no result has a positive score.
+pub fn route_inject_text(items: &[router::RouteItem]) -> Option<String> {
+    let parts: Vec<String> = items
+        .iter()
+        .filter(|item| item.score > 0.0)
+        .map(|item| {
+            let about = item
+                .behaviour
+                .as_deref()
+                .filter(|text| !text.trim().is_empty())
+                .unwrap_or(&item.summary);
+            let about: String = about.chars().take(ROUTE_INJECT_TEXT_CHARS).collect();
+            format!(
+                "{} (score {:.2}): {}",
+                item.rel_path,
+                item.score,
+                about.trim()
+            )
+        })
+        .collect();
+    if parts.is_empty() {
+        return None;
+    }
+    Some(format!(
+        "Matricis route for this prompt (folders, best first): {}. Suggested start for the search. Verify before you edit.",
+        parts.join("; ")
+    ))
 }
 
 async fn hook(State(state): State<AppState>, body: Bytes) -> Response {
@@ -612,8 +558,27 @@ async fn hook(State(state): State<AppState>, body: Bytes) -> Response {
     if !request.payload.is_object() {
         return invalid("/payload", "The payload must be a JSON object.");
     }
+    let inject = request
+        .route_inject
+        .unwrap_or_else(|| state.0.route_inject.load(Ordering::Relaxed));
+    if state.hooks_in_flight() >= MAX_HOOKS_IN_FLIGHT {
+        // Fail open. Do not start more blocking work while earlier handlers do not end.
+        return Json(hooks::HookReply::none()).into_response();
+    }
+    let event = request
+        .payload
+        .get("hook_event_name")
+        .and_then(Value::as_str)
+        .unwrap_or("")
+        .to_owned();
+    let track = state.track_hook(&event);
     let result = tokio::task::spawn_blocking(move || {
-        state.hook_blocking(&request.tool, &request.payload, started)
+        let mut reply = state.hook_blocking(&request.tool, &request.payload, started, &track)?;
+        if inject {
+            track.stage("inject");
+            state.inject_route(&request.tool, &request.payload, &mut reply);
+        }
+        Ok::<_, HookError>(reply)
     })
     .await;
     match result {
@@ -632,6 +597,8 @@ async fn hook(State(state): State<AppState>, body: Bytes) -> Response {
 struct RouteRequest {
     query: String,
     repo_id: Option<String>,
+    /// Folder of the caller. Used to find the repo when `repo_id` is absent.
+    cwd: Option<String>,
     k: Option<i64>,
 }
 
@@ -655,13 +622,20 @@ async fn route(State(state): State<AppState>, body: Bytes) -> Response {
     }
     let log_state = state.clone();
     let result = tokio::task::spawn_blocking(move || {
+        // A git worktree maps to the repo id of its main repo.
+        let repo_id = request
+            .repo_id
+            .clone()
+            .filter(|id| !id.is_empty())
+            .or_else(|| {
+                request
+                    .cwd
+                    .as_deref()
+                    .and_then(|cwd| paths::find_roots(&paths::clean(cwd)))
+                    .map(|roots| router::repo_id_for(Path::new(&roots.main)))
+            });
         let conn = lock(&state.0.read_db);
-        router::route(
-            &conn,
-            &request.query,
-            k as usize,
-            request.repo_id.as_deref(),
-        )
+        router::route(&conn, &request.query, k as usize, repo_id.as_deref())
     })
     .await;
     match result {

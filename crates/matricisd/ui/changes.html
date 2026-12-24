@@ -1,0 +1,684 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="matricis-token" content="">
+<title>Matricis changes</title>
+<link rel="icon" href="data:,">
+<script>
+/*HEADERJS*/
+</script>
+<style>
+/*THEME*/
+/*HEADERCSS*/
+/* The diagram fills the window. The sidebar, the controls and the inspector are glass above it.
+   The element #room is the part of the diagram that nothing covers. */
+h2 { font-size: 17px; line-height: 24px; overflow-wrap: anywhere; }
+h3 { margin: 24px 0 8px; }
+p { overflow-wrap: anywhere; }
+p + p { margin-top: 8px; }
+code { overflow-wrap: anywhere; }
+#message { position: fixed; z-index: 3; top: 16px; left: 50%; max-width: 60ch; padding: 10px 16px; transform: translateX(-50%); border-radius: 12px; }
+
+/* Commits */
+.side label { display: grid; gap: 4px; }
+.side .muted { padding-left: 8px; }
+.find { flex: none; padding: 0 12px 8px; }
+#commits { flex: 1; min-height: 0; padding: 0 8px 8px; overflow: auto; position: relative; }
+.commit { display: flex; width: 100%; height: 62px; padding: 0 10px 0 0; border: 0; border-radius: 8px; background: none; color: var(--text); font: inherit; text-align: left; cursor: pointer; }
+.commit:hover { background: var(--fill); }
+.commit[aria-current="true"] { background: var(--raised); }
+.commit:focus-visible { outline-offset: -2px; }
+.commit svg { flex: none; }
+.commit span { display: block; min-width: 0; flex: 1; align-self: center; }
+.commit b, .commit i { display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-style: normal; }
+.commit b { font-weight: 600; }
+.commit i { color: var(--muted); font-size: 12px; line-height: 16px; }
+#more { width: calc(100% - 16px); margin: 8px; }
+
+/* Diagram */
+.stage { position: relative; display: flex; flex-direction: column; justify-content: space-between; min-width: 0; min-height: 0; padding: 8px var(--side); }
+#canvas { position: absolute; inset: 0; width: 100%; height: 100%; display: block; cursor: grab; touch-action: none; }
+#canvas.panning { cursor: grabbing; }
+#canvas text { pointer-events: none; }
+#room { flex: 1; }
+#room, .bar, .key { position: relative; pointer-events: none; }
+.bar { display: flex; flex-wrap: wrap; align-items: start; justify-content: space-between; gap: 8px; padding: 0 8px; }
+.bar > * { pointer-events: auto; border-radius: 12px; }
+.where { display: flex; flex-wrap: wrap; align-items: baseline; gap: 2px 12px; min-width: 0; padding: 10px 14px; }
+#crumbs { display: flex; flex-wrap: wrap; align-items: center; gap: 2px 6px; }
+#crumbs button { padding: 0; border: 0; background: none; color: var(--accent); font: inherit; cursor: pointer; }
+.tools { display: flex; gap: 2px; padding: 4px; }
+.tools .button { min-width: 32px; background: none; }
+.tools .button:hover { background: var(--raised); }
+.key { display: flex; flex-wrap: wrap; align-self: center; gap: 4px 16px; margin: 0 8px; padding: 8px 14px; border-radius: 12px; }
+.key span { display: inline-flex; align-items: center; gap: 6px; }
+.badge { flex: none; display: inline-grid; place-items: center; width: 16px; height: 16px; border-radius: 4px; color: #1e1e1e; font: 700 12px/1 system-ui, sans-serif; }
+.badge.created { background: var(--created); }
+.badge.changed { background: var(--changed); }
+.badge.deleted { background: var(--deleted); color: #ffffff; }
+.badge.unchanged { border: 1px solid var(--control); }
+
+/* A box without a change is quiet. The tint and the mark show a change. */
+.box { cursor: pointer; }
+.box:focus { outline: none; }
+.box rect { fill: var(--panel); stroke: var(--line); stroke-width: 1; }
+.box .name { fill: var(--text); font: 600 14px "Segoe UI Variable Text", "Segoe UI", system-ui, sans-serif; }
+.box .line { fill: var(--muted); font: 12px "Segoe UI Variable Text", "Segoe UI", system-ui, sans-serif; }
+.box.created rect { fill: color-mix(in srgb, var(--created) 24%, var(--bg)); }
+.box.changed rect { fill: color-mix(in srgb, var(--changed) 24%, var(--bg)); }
+.box.deleted rect { fill: color-mix(in srgb, var(--deleted) 20%, var(--bg)); }
+.box.deleted .frame { stroke: var(--deleted); stroke-width: 1.5; stroke-dasharray: 6 4; }
+.box.created .line, .box.changed .line, .box.deleted .line { fill: var(--text); }
+.box:hover .frame { stroke: var(--control); }
+.box .ring, .box.created .ring, .box.changed .ring, .box.deleted .ring { fill: none; stroke: none; }
+.box[aria-pressed="true"] .ring { stroke: var(--text); stroke-width: 2; }
+.box.near .ring { stroke: var(--text); stroke-width: 1.5; stroke-dasharray: 3 3; }
+.box:focus-visible .ring { stroke: var(--accent); stroke-width: 2; stroke-dasharray: none; }
+.box .mark { stroke: none; }
+.box.created .mark { fill: var(--created); }
+.box.changed .mark { fill: var(--changed); }
+.box.deleted .mark { fill: var(--deleted); }
+.box .sign { fill: #1e1e1e; font: 700 13px system-ui, sans-serif; text-anchor: middle; }
+.box.deleted .sign { fill: #ffffff; }
+.link { fill: none; stroke: var(--control); stroke-width: 1.2; }
+.link.created { stroke: var(--created); stroke-width: 2; }
+.link.deleted { stroke: var(--deleted); stroke-width: 2; stroke-dasharray: 6 4; }
+.link.chained { display: none; }
+.focus .link { opacity: 0.25; }
+.focus .link.chained.near { display: inline; }
+.focus .link.near { opacity: 1; }
+.focus .link.unchanged.near { stroke: var(--text); stroke-width: 1.8; }
+.shelf { fill: var(--muted); font: 12px "Segoe UI Variable Text", "Segoe UI", system-ui, sans-serif; }
+/* At a small scale, a box shows only its name, in large letters. */
+.short, .small .full { display: none; }
+.small .short { display: inline; }
+.box .short .name, .box .short .line { font: 600 20px "Segoe UI Variable Text", "Segoe UI", system-ui, sans-serif; }
+.small .shelf { font-size: 20px; }
+
+/* Inspector */
+#details { min-width: 0; min-height: 0; overflow: auto; padding: 20px 20px 32px; }
+#details .text { white-space: pre-wrap; }
+#details h2 + p { margin-top: 4px; }
+.rows { margin: 0; padding: 0; list-style: none; }
+.rows li + li { margin-top: 2px; }
+.row { display: flex; gap: 10px; align-items: baseline; width: 100%; padding: 6px 0; border: 0; background: none; color: var(--text); font: inherit; text-align: left; }
+.row .badge { align-self: center; }
+.row .path { flex: 1; min-width: 0; overflow-wrap: anywhere; }
+button.row { width: calc(100% + 16px); margin-inline: -8px; padding-inline: 8px; border-radius: 8px; cursor: pointer; }
+button.row:hover { background: var(--fill); }
+.count { white-space: nowrap; font-variant-numeric: tabular-nums; color: var(--muted); font-size: 12px; }
+.names { margin: 0 0 8px 26px; color: var(--muted); font-size: 12px; line-height: 16px; }
+.rows + p { margin-top: 8px; }
+.actions { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 12px; }
+.status { display: flex; align-items: center; gap: 8px; margin: 8px 0; }
+
+@media (min-width: 1061px) {
+  .stage { grid-area: 1 / 1 / 2 / -1; }
+  #details { grid-area: 1 / 2; z-index: 1; justify-self: end; width: calc(var(--side) - 16px); margin: 8px; border-radius: 14px; }
+}
+@media (max-width: 1060px) {
+  body { --side: 300px; display: grid; grid-template-columns: var(--side) minmax(0, 1fr); grid-template-rows: auto; height: auto; overflow: visible; }
+  .sidebar { grid-area: 1 / 1; height: calc(72vh - 16px); margin: 8px; }
+  .stage { grid-area: 1 / 1 / 2 / -1; height: 72vh; padding-right: 0; }
+  #details { grid-column: 1 / -1; box-shadow: 0 -1px var(--line); }
+}
+@media (max-width: 700px) {
+  body { display: block; }
+  .sidebar { height: 420px; margin: 0; }
+  .stage { height: 70vh; padding-left: 0; }
+}
+</style>
+</head>
+<body>
+<div class="sidebar glass">
+<header class="app-header">
+<!--TABS-->
+<div class="side"><label><span class="muted">Repository</span><select id="repo"></select></label></div>
+</header>
+<div class="find"><input id="find" type="search" placeholder="Find words or a commit id" aria-label="Find a commit by its words or its id"></div>
+<div id="commits" role="group" aria-label="Commits"></div>
+</div>
+<main class="stage" aria-label="Component diagram">
+<svg id="canvas" role="group" aria-label="Components at the selected commit"></svg>
+<div class="bar"><div class="where glass"><nav id="crumbs" aria-label="Open folder"></nav><span id="summary" class="muted" role="status"></span></div><div class="tools glass"><button id="smaller" class="button" type="button" aria-label="Zoom out">&minus;</button><button id="larger" class="button" type="button" aria-label="Zoom in">+</button><button id="fit" class="button" type="button">Fit</button></div></div>
+<div id="room"></div>
+<div class="key glass muted"><span><i class="badge changed">~</i>Changed</span><span><i class="badge created">+</i>Created</span><span><i class="badge deleted">&minus;</i>Deleted</span><span>An arrow goes to an import.</span><span>Double-click a folder to open it.</span></div>
+</main>
+<aside id="details" class="glass" aria-label="Details"></aside>
+<div id="message" class="glass bad" role="alert" hidden></div>
+<script>
+(() => { "use strict";
+/*AUTH*/
+const REFRESH_MS = 15000;
+const BOX = { width: 212, height: 70, gap: 24, row: 58 };
+/** The fonts of the box text. They must be the same as in the style of .box, because the page measures the text. */
+const NAME_FONT = '600 14px "Segoe UI Variable Text", "Segoe UI", system-ui, sans-serif', TEXT_FONT = '12px "Segoe UI Variable Text", "Segoe UI", system-ui, sans-serif', SHORT_FONT = '600 20px "Segoe UI Variable Text", "Segoe UI", system-ui, sans-serif';
+/** Below SMALL, the boxes show only their names. LEAST is the smallest scale that the page selects alone: names then have 10 px. */
+const SMALL = 0.9, LEAST = 0.5;
+const ROW = 62, LANE = 13;
+const SIGNS = { created: "+", changed: "~", deleted: "\u2212" };
+const TOOLS = { claude_code: "Claude Code", codex: "Codex" };
+const byId = id => document.getElementById(id);
+const canvas = byId("canvas"), details = byId("details"), list = byId("commits"), message = byId("message");
+const address = new URLSearchParams(location.search);
+const state = { repo: address.get("repo") || "", sha: address.get("commit") || "", scope: address.get("scope") || "", commits: [], more: false, view: null, selected: null, zoom: null, moved: false, trail: [] };
+/** Views by address. The commits of git do not change, so a view stays correct. */
+const views = new Map();
+let request = 0;
+
+// ---- Page elements. Text always goes to the page as a text node. ----
+function make(space, name, attributes, children) {
+  const item = space ? document.createElementNS(space, name) : document.createElement(name);
+  for (const [key, value] of Object.entries(attributes || {})) {
+    if (key.startsWith("on")) item.addEventListener(key.slice(2), value);
+    else if (value !== null && value !== undefined) item.setAttribute(key, value);
+  }
+  item.append(...children.flat(3).filter(child => child !== null && child !== undefined && child !== ""));
+  return item;
+}
+const el = (name, attributes, ...children) => make(null, name, attributes, children);
+const svg = (name, attributes, ...children) => make("http://www.w3.org/2000/svg", name, attributes, children);
+const plural = (count, one, more = one + "s") => count + " " + (count === 1 ? one : more);
+const when = seconds => new Date(seconds * 1000).toLocaleString([], { dateStyle: "medium", timeStyle: "short" });
+const badge = status => el("span", { class: "badge " + status, "aria-hidden": "true" }, SIGNS[status] || "");
+const pen = document.createElement("canvas").getContext("2d");
+/** Cut a text so that it is not wider than the box. */
+function cut(text, width, font, fromStart = false) {
+  pen.font = font;
+  if (pen.measureText(text).width <= width) return text;
+  let low = 0, high = text.length;
+  while (low < high) {
+    const middle = Math.ceil((low + high) / 2);
+    const part = fromStart ? "\u2026" + text.slice(-middle) : text.slice(0, middle) + "\u2026";
+    if (pen.measureText(part).width <= width) low = middle; else high = middle - 1;
+  }
+  return fromStart ? "\u2026" + text.slice(-low) : text.slice(0, low).trimEnd() + "\u2026";
+}
+function showError(error) { message.textContent = error ? error.message : ""; message.hidden = !error; }
+
+// ---- Agents. A commit without a record stays "not recorded". ----
+function agentText(commit) {
+  if (commit.agents.length) return commit.agents.join(", ");
+  if (!commit.sessions.length) return "Agent not recorded";
+  return "Event log: " + commit.sessions.map(item => (TOOLS[item.tool] || item.tool) + " (" + item.files + " of " + plural(commit.file_count, "file") + ")").join(", ");
+}
+function sessionLines(sessions, of) {
+  return sessions.map(item => el("p", { class: "muted" }, "The Matricis event log shows that ", (TOOLS[item.tool] || item.tool), " session ", el("code", null, item.id), " edited " + plural(item.files, "file") + " of this " + of + " in the 3 days before it."));
+}
+
+// ---- Commit list with the branch lines ----
+/** Give each commit a lane, and each row the lines that go through it. */
+function lanes(commits) {
+  let open = [];
+  return commits.map(commit => {
+    const before = [...open];
+    let lane = open.indexOf(commit.sha);
+    if (lane < 0) { lane = open.indexOf(null); if (lane < 0) lane = open.length; }
+    open = open.map(sha => sha === commit.sha ? null : sha);
+    const targets = commit.parents.map((parent, index) => {
+      let target = open.indexOf(parent);
+      if (target < 0) { target = index === 0 ? lane : open.indexOf(null); if (target < 0) target = open.length; open[target] = parent; }
+      return target;
+    });
+    for (let index = 0; index < open.length; index++) if (open[index] === undefined) open[index] = null;
+    while (open.length && open[open.length - 1] === null) open.pop();
+    return { lane, before, after: [...open], targets, sha: commit.sha };
+  });
+}
+function laneMark(row, width) {
+  const x = lane => 14 + lane * LANE, middle = ROW / 2, paths = [];
+  row.before.forEach((sha, lane) => {
+    if (sha === null) return;
+    if (sha === row.sha) paths.push(`M${x(lane)} 0C${x(lane)} ${middle / 2} ${x(row.lane)} ${middle / 2} ${x(row.lane)} ${middle}`);
+    else paths.push(`M${x(lane)} 0V${ROW}`);
+  });
+  row.targets.forEach(lane => paths.push(`M${x(row.lane)} ${middle}C${x(row.lane)} ${middle * 1.5} ${x(lane)} ${middle * 1.5} ${x(lane)} ${ROW}`));
+  return svg("svg", { width, height: ROW, "aria-hidden": "true" },
+    svg("path", { d: paths.join("") || "M0 0", fill: "none", stroke: "var(--control)", "stroke-width": 1.5 }),
+    svg("circle", { cx: x(row.lane), cy: middle, r: 4.5, fill: row.sha === state.sha ? "var(--text)" : "var(--panel)", stroke: row.sha === state.sha ? "var(--text)" : "var(--muted)", "stroke-width": 1.5 }));
+}
+function visibleCommits() {
+  const words = byId("find").value.trim().toLowerCase();
+  if (!words) return state.commits;
+  return state.commits.filter(commit => commit.sha.startsWith(words) || [commit.subject, commit.author, agentText(commit), ...commit.refs].join(" ").toLowerCase().includes(words));
+}
+function drawCommits() {
+  const commits = visibleCommits(), filtered = commits.length !== state.commits.length;
+  const rows = lanes(commits), focused = list.contains(document.activeElement);
+  const width = filtered ? 14 : 28 + LANE * Math.min(6, Math.max(0, ...rows.map(row => Math.max(row.lane, row.after.length - 1, row.before.length - 1))));
+  list.replaceChildren(...commits.map((commit, index) => el("button", { class: "commit", type: "button", "data-sha": commit.sha, "aria-current": commit.sha === state.sha, title: commit.subject + "\n" + commit.sha.slice(0, 7), onclick: () => choose(commit.sha) },
+    filtered ? svg("svg", { width, height: ROW }) : laneMark(rows[index], width),
+    el("span", null, el("b", null, commit.subject || "(no message)"), el("i", null, agentText(commit) + ", " + when(commit.at)),
+      el("i", null, [plural(commit.file_count, "file"), ...commit.refs].join(", "))))));
+  if (!commits.length) list.append(el("p", { class: "muted", style: "padding:0 12px" }, state.commits.length ? "No commit in this list has these words. Enter a full commit id to open it." : "No commits."));
+  if (state.more && !filtered) list.append(el("button", { id: "more", class: "button", type: "button", onclick: loadMore }, "Show older commits"));
+  const current = list.querySelector('[aria-current="true"]');
+  if (current && focused) current.focus();
+}
+
+// ---- Layout of the diagram ----
+const isTest = item => /(^|\/)(tests?|__tests__)(\/|$)/.test(item.id) || (!item.folder && /(^test_|[._-](test|spec)\.)/.test(item.id.split("/").pop()));
+const ids = items => new Set(items.map(item => item.id));
+/** The newest commit gives the places. Thus a component keeps its place when the commit changes. */
+function withNewest(view, newest) {
+  const own = ids(view.components);
+  const overlaps = id => [...own].some(other => other !== "." && id !== "." && (other.startsWith(id + "/") || id.startsWith(other + "/")));
+  const sameLevel = !newest ? [] : newest.components.filter(item => !own.has(item.id));
+  // On the first level, a unit can be in the folder of another unit. On a lower level it cannot.
+  const extra = view.scope && sameLevel.some(item => overlaps(item.id)) ? [] : sameLevel;
+  const components = [...view.components, ...extra].sort((a, b) => a.id < b.id ? -1 : 1), known = ids(components);
+  const links = new Map();
+  for (const link of [...(newest ? newest.links : []), ...view.links]) if (known.has(link.from) && known.has(link.to)) links.set(link.from + "\n" + link.to, link);
+  return { components, links: [...links.values()] };
+}
+/** Draw a line through the points, with round corners. */
+function rounded(points) {
+  const toward = (from, to) => { const length = Math.hypot(to[0] - from[0], to[1] - from[1]) || 1, step = Math.min(7, length / 2); return (from[0] + (to[0] - from[0]) / length * step) + " " + (from[1] + (to[1] - from[1]) / length * step); };
+  return `M${points[0].join(" ")}` + points.slice(1, -1).map((point, index) => `L${toward(point, points[index])}Q${point.join(" ")} ${toward(point, points[index + 2])}`).join("") + `L${points[points.length - 1].join(" ")}`;
+}
+function layout(view, newest) {
+  const all = withNewest(view, newest), tests = new Set(all.components.filter(isTest).map(item => item.id));
+  const links = all.links.filter(link => !tests.has(link.from) && !tests.has(link.to));
+  const linked = new Set(links.flatMap(link => [link.from, link.to]));
+  const nodes = all.components.filter(item => linked.has(item.id)).map(item => item.id);
+  const out = new Map(nodes.map(id => [id, []]));
+  links.forEach(link => out.get(link.from).push(link.to));
+  // Ranks: an importer stands above the components that it imports. A link that closes a circle goes up.
+  const done = new Map(), order = [], back = new Set();
+  const visit = id => { done.set(id, 1); for (const next of out.get(id)) { if (done.get(next) === 1) back.add(id + "\n" + next); else if (!done.has(next)) visit(next); } done.set(id, 2); order.unshift(id); };
+  nodes.forEach(id => { if (!done.has(id)) visit(id); });
+  // Hide an arrow when a chain of other arrows goes to the same component, or when it closes a circle.
+  // It shows when the reader selects one of its two components.
+  const pairs = new Set(links.map(link => link.from + "\n" + link.to)), reach = new Map();
+  [...order].reverse().forEach(id => { const next = out.get(id).filter(to => !back.has(id + "\n" + to)); reach.set(id, new Set(next.flatMap(to => [to, ...reach.get(to)]))); });
+  const chained = ({ from, to }) => out.get(from).some(next => next !== to && !back.has(from + "\n" + next) && reach.get(next).has(to));
+  const mutual = link => pairs.has(link.to + "\n" + link.from);
+  const forward = links.filter(link => !back.has(link.from + "\n" + link.to)), down = forward.filter(link => !chained(link));
+  const rank = new Map(nodes.map(id => [id, 0]));
+  for (let pass = 0; pass < nodes.length; pass++) { let moved = false; forward.forEach(({ from, to }) => { if (rank.get(to) <= rank.get(from)) { rank.set(to, rank.get(from) + 1); moved = true; } }); if (!moved) break; }
+  // A component with one importer level stands directly above its first import.
+  [...order].reverse().forEach(id => { const next = forward.filter(link => link.from === id).map(link => rank.get(link.to)); if (next.length && !forward.some(link => link.to === id)) rank.set(id, Math.min(...next) - 1); });
+  const { w, h } = room(), aspect = Math.max(0.6, w / Math.max(1, h));
+  const perRow = Math.max(2, Math.min(8, Math.round(Math.sqrt(all.components.length * aspect * (BOX.height + BOX.row) / (BOX.width + BOX.gap)))));
+  const rows = [];
+  for (let level = 0; level <= Math.max(-1, ...rank.values()); level++) {
+    const here = order.filter(id => rank.get(id) === level);
+    for (let start = 0; start < here.length; start += perRow) rows.push(here.slice(start, start + perRow).map(id => ({ id, width: BOX.width })));
+  }
+  const place = new Map();
+  rows.forEach((row, index) => row.forEach(node => { node.row = index; node.up = []; node.down = []; place.set(node.id, node); }));
+  // A link that passes a row gets a free channel in this row, so no line goes behind a box.
+  const routes = down.map(link => {
+    const chain = [place.get(link.from)], last = place.get(link.to);
+    for (let row = chain[0].row + 1; row < last.row; row++) { const node = { width: 10, row, up: [], down: [] }; rows[row].push(node); chain.push(node); }
+    chain.push(last);
+    for (let index = 1; index < chain.length; index++) { chain[index - 1].down.push(chain[index]); chain[index].up.push(chain[index - 1]); }
+    return { link, chain };
+  });
+  const settle = row => row.forEach((node, index) => { node.at = index; });
+  rows.forEach(settle);
+  const crossings = () => { let count = 0; rows.slice(1).forEach(row => { const ends = row.flatMap(node => node.up.map(up => [up.at, node.at])); for (let i = 0; i < ends.length; i++) for (let j = 0; j < i; j++) if ((ends[i][0] - ends[j][0]) * (ends[i][1] - ends[j][1]) < 0) count++; }); return count; };
+  let best = { count: crossings(), rows: rows.map(row => [...row]) };
+  for (let pass = 0; pass < 16 && best.count; pass++) {
+    const downwards = pass % 2 === 0;
+    (downwards ? rows : [...rows].reverse()).forEach(row => {
+      const size = other => rows[other.row].length;
+      row.forEach(node => { const near = downwards ? node.up : node.down; node.key = near.length ? near.reduce((sum, other) => sum + (other.at + 0.5) / size(other), 0) / near.length : (node.at + 0.5) / row.length; });
+      row.sort((a, b) => a.key - b.key || a.at - b.at); settle(row);
+    });
+    const count = crossings();
+    if (count < best.count) best = { count, rows: rows.map(row => [...row]) };
+  }
+  best.rows.forEach((row, index) => { rows[index] = row; settle(row); });
+  // Distances: move each box to the middle of its neighbours, and keep the order and the gaps.
+  const space = (a, b) => (a.width + b.width) / 2 + (a.id && b.id ? BOX.gap : 14);
+  rows.forEach(row => { let x = 0; row.forEach((node, index) => { x += index ? space(row[index - 1], node) : 0; node.x = x; }); row.forEach(node => { node.x -= x / 2; }); });
+  const half = Math.max(0, ...rows.map(row => row.length ? row[row.length - 1].x : 0));
+  for (let pass = 0; pass < 24; pass++) rows.forEach(row => {
+    // No box goes past the ends of the widest row. Without this limit, a large graph drifts apart.
+    const wish = row.map(node => { const near = [...node.up, ...node.down], middle = near.length ? near.reduce((sum, other) => sum + other.x, 0) / near.length : node.x; return Math.max(-half, Math.min(half, middle)); });
+    const left = [], right = [];
+    row.forEach((node, index) => { left[index] = index ? Math.max(wish[index], left[index - 1] + space(row[index - 1], node)) : wish[index]; });
+    for (let index = row.length - 1; index >= 0; index--) right[index] = index < row.length - 1 ? Math.min(wish[index], right[index + 1] - space(row[index], row[index + 1])) : wish[index];
+    row.forEach((node, index) => { node.x = (left[index] + right[index]) / 2; });
+  });
+  const boxes = new Map(), shelves = [], top = row => row * (BOX.height + BOX.row);
+  place.forEach((node, id) => boxes.set(id, { x: Math.round(node.x - BOX.width / 2), y: top(node.row) }));
+  const minX = boxes.size ? Math.min(...[...boxes.values()].map(box => box.x)) : 0;
+  let y = rows.length ? top(rows.length) - BOX.row + 40 : 0;
+  // Components without arrows stand below the graph.
+  [["No imports between these components", all.components.filter(item => !linked.has(item.id) && !tests.has(item.id))], ["Tests", all.components.filter(item => tests.has(item.id))]].forEach(([title, items]) => {
+    if (!items.length) return;
+    shelves.push({ title, x: minX, y: y + 12, ids: items.map(item => item.id) }); y += 24;
+    items.forEach((item, index) => boxes.set(item.id, { x: minX + (index % perRow) * (BOX.width + BOX.gap), y: y + Math.floor(index / perRow) * (BOX.height + 16) }));
+    y += Math.ceil(items.length / perRow) * (BOX.height + 16) + 20;
+  });
+  // Lines: the ends on one side of a box have different points.
+  const port = (node, others, other) => { const sorted = [...others].sort((a, b) => a.x - b.x); return node.x + (node.id ? ((sorted.indexOf(other) + 1) / (sorted.length + 1) - 0.5) * (BOX.width - 40) : 0); };
+  const lines = routes.map(({ link, chain }) => {
+    let path = "";
+    for (let index = 1; index < chain.length; index++) {
+      const a = chain[index - 1], b = chain[index], x1 = port(a, a.down, b), x2 = port(b, b.up, a);
+      const y1 = top(a.row) + BOX.height, y2 = top(b.row) - (index === chain.length - 1 ? 3 : 0), middle = (y1 + y2) / 2;
+      const start = y1 + (index === 1 && mutual(link) ? 3 : 0);
+      path += (index === 1 ? `M${x1} ${start}` : `L${x1} ${y1}`) + `C${x1} ${middle} ${x2} ${middle} ${x2} ${y2}`;
+    }
+    return { from: link.from, to: link.to, path, start: mutual(link) };
+  });
+  const shown = new Set(lines.map(line => line.from + "\n" + line.to));
+  // The other arrows go around the rows: down from the box, along the free side, and into the next box from above.
+  const sides = { left: 0, right: 0 }, around = [];
+  lines.unshift(...links.filter(link => !shown.has(link.from + "\n" + link.to)).map(link => {
+    const a = place.get(link.from), b = place.get(link.to), y1 = top(a.row) + BOX.height, y2 = top(b.row) - 3;
+    const x1 = a.x + BOX.width / 4, x2 = b.x + BOX.width / 4;
+    if (b.row === a.row + 1) return { from: link.from, to: link.to, path: `M${x1} ${y1}C${x1} ${(y1 + y2) / 2} ${x2} ${(y1 + y2) / 2} ${x2} ${y2}`, chained: true };
+    const passed = rows.slice(Math.min(a.row + 1, b.row), Math.max(a.row + 1, b.row)).flat();
+    const right = Math.max(...passed.map(node => node.x + node.width / 2)), left = Math.min(...passed.map(node => node.x - node.width / 2));
+    const side = Math.abs(right - x1) + Math.abs(right - x2) <= Math.abs(left - x1) + Math.abs(left - x2) ? "right" : "left";
+    const lane = sides[side]++ % 6, x = side === "right" ? right + 14 + lane * 6 : left - 14 - lane * 6;
+    const corners = [[x1, y1], [x1, y1 + 14 + lane * 4], [x, y1 + 14 + lane * 4], [x, y2 - 20 - lane * 4], [x2, y2 - 20 - lane * 4], [x2, y2]];
+    around.push(x);
+    return { from: link.from, to: link.to, path: rounded(corners), chained: true };
+  }));
+  const xs = [...around, ...rows.flat().flatMap(node => [node.x - node.width / 2, node.x + node.width / 2]), ...[...boxes.values()].flatMap(box => [box.x, box.x + BOX.width])];
+  return { boxes, lines, shelves, bounds: { x: Math.min(0, ...xs), y: 0, width: Math.max(1, Math.max(...xs) - Math.min(0, ...xs)), height: Math.max(1, y - 20) } };
+}
+
+// ---- Diagram ----
+const inScope = id => id === "." ? "Main folder files" : id.endsWith("/*") ? "Other files" : state.view.scope && state.view.scope !== "." ? id.slice(state.view.scope.length + 1) : id;
+function lineText(item) {
+  const sum = key => item.changes.reduce((total, change) => total + (change[key] || 0), 0);
+  return item.changes.length ? "+" + sum("added") + " \u2212" + sum("removed") : "";
+}
+/** The two short lines under the name. They come from git and from the files, not from a model. */
+function boxText(item) {
+  const fileName = change => change.path.split("/").pop();
+  if (item.status === "unchanged") return [item.about, item.folder ? plural(item.files, "file") : ""].filter(Boolean).concat("", "");
+  const names = item.changes.flatMap(change => change.new_names), gone = item.changes.flatMap(change => change.gone_names);
+  const kind = { created: "new file", changed: "changed file", deleted: "deleted file" }[item.status];
+  const first = item.folder ? plural(item.changes.length, kind) + ", " + lineText(item) : lineText(item);
+  if (!item.changes.length) return ["Files moved to another folder", ""];
+  if (item.moved_from) return [first, "Moved from " + item.moved_from];
+  if (item.folder) return [first, item.changes.map(fileName).join(", ")];
+  if (item.status !== "deleted" && names.length && item.status !== "created") return [first, "New: " + names.join(", ")];
+  if (item.status === "changed" && gone.length) return [first, "Removed: " + gone.join(", ")];
+  return [first, item.about];
+}
+/** The part of the canvas that no panel covers, from the top left corner of the canvas. */
+function room() {
+  const area = byId("room").getBoundingClientRect(), base = canvas.getBoundingClientRect();
+  return { x: area.left - base.left, y: area.top - base.top, w: area.width, h: area.height };
+}
+let drawn = null;
+function drawDiagram() {
+  const view = state.view, plan = layout(view, views.get(viewKey(state.commits[0]?.sha, view.scope)));
+  const links = new Map(view.links.map(link => [link.from + "\n" + link.to, link]));
+  const present = ids(view.components);
+  const arrow = (id, color) => svg("marker", { id, viewBox: "0 0 8 8", refX: 6, refY: 4, markerWidth: 8, markerHeight: 8, markerUnits: "userSpaceOnUse", orient: "auto-start-reverse" }, svg("path", { d: "M0 0L8 4L0 8z", fill: color }));
+  const world = svg("g", { id: "world" });
+  plan.lines.forEach(line => {
+    const link = links.get(line.from + "\n" + line.to);
+    if (!link) return;
+    const head = `url(#arrow-${link.status})`;
+    world.append(svg("path", { class: "link " + link.status + (line.chained && link.status === "unchanged" ? " chained" : ""), d: line.path, "data-from": line.from, "data-to": line.to, "marker-start": line.start ? head : null, "marker-end": head }));
+  });
+  plan.shelves.filter(shelf => shelf.ids.some(id => present.has(id))).forEach(shelf => world.append(svg("text", { class: "shelf", x: shelf.x, y: shelf.y }, shelf.title)));
+  [...view.components].sort((a, b) => { const p = plan.boxes.get(a.id), q = plan.boxes.get(b.id); return p.y - q.y || p.x - q.x; }).forEach(item => {
+    const { x, y } = plan.boxes.get(item.id), [first, second] = boxText(item), inner = BOX.width - 24, marked = item.status !== "unchanged";
+    const label = inScope(item.id), end = label.lastIndexOf("/") + 1, parent = label.slice(0, end), name = label.slice(end);
+    world.append(svg("g", { class: "box " + item.status, transform: `translate(${x} ${y})`, tabindex: 0, role: "button", "aria-pressed": false, "data-id": item.id, "aria-label": inScope(item.id) + ", " + (marked ? item.status : "not changed") + (item.folder ? ", folder" : ""),
+      onclick: () => select(item.id), ondblclick: () => { if (item.folder) open(item.id); },
+      onkeydown: event => { if (event.key === "Enter" || event.key === " ") { event.preventDefault(); if (state.selected === item.id && item.folder) open(item.id); else select(item.id); } } },
+      svg("title", null, item.id + (item.about ? "\n" + item.about : "")),
+      item.folder ? svg("rect", { x: 5, y: -5, width: BOX.width - 10, height: 20, rx: 8 }) : "",
+      svg("rect", { class: "frame", width: BOX.width, height: BOX.height, rx: 10 }), svg("rect", { class: "ring", x: -4, y: -4, width: BOX.width + 8, height: BOX.height + 8, rx: 13 }),
+      svg("g", { class: "full" }, svg("text", { class: "name", x: 12, y: 22 }, cut(inScope(item.id), inner - (marked ? 20 : 0), NAME_FONT, true)),
+        svg("text", { class: "line", x: 12, y: 41 }, cut(first, inner, TEXT_FONT)), svg("text", { class: "line", x: 12, y: 58 }, cut(second, inner, TEXT_FONT))),
+      svg("g", { class: "short" }, parent ? svg("text", { class: "line", x: 12, y: 27 }, cut(parent, inner - (marked ? 20 : 0), SHORT_FONT, true)) : "",
+        svg("text", { class: "name", x: 12, y: parent ? 54 : 48 }, cut(name, inner, SHORT_FONT, true))),
+      marked ? [svg("rect", { class: "mark", x: BOX.width - 26, y: 9, width: 16, height: 16, rx: 4 }), svg("text", { class: "sign", x: BOX.width - 18, y: 21.5 }, SIGNS[item.status])] : ""));
+  });
+  canvas.replaceChildren(svg("defs", null, arrow("arrow-unchanged", "var(--control)"), arrow("arrow-created", "var(--created)"), arrow("arrow-deleted", "var(--deleted)")), world);
+  const size = JSON.stringify([state.repo, view.scope, plan.bounds]);
+  // The view follows the changed components until the reader moves it.
+  if (!state.zoom || drawn !== size || !state.moved) { state.bounds = plan.bounds; state.moved = false; fit(); }
+  drawn = size; move(); mark();
+}
+function move() {
+  const world = byId("world"); if (!world) return;
+  world.setAttribute("transform", `translate(${state.zoom.x} ${state.zoom.y}) scale(${state.zoom.scale})`);
+  world.classList.toggle("small", state.zoom.scale < SMALL);
+}
+/** Find the part of the diagram, not larger than the window, that holds the most of these boxes. */
+function densest(places, width, height) {
+  let best = [];
+  for (const { x } of places) for (const { y } of places) {
+    const held = places.filter(place => place.x >= x && place.x + BOX.width <= x + width && place.y >= y && place.y + BOX.height <= y + height);
+    if (held.length > best.length) best = held;
+  }
+  return best.length ? best : places.slice(0, 1);
+}
+/** Put the diagram in the middle. If the names get too small, show the changed components, except when the reader asks for all. */
+function fit(all = false) {
+  if (!state.bounds) return;
+  const margin = 28, { x: left, y: top, w, h } = room();
+  const scaleOf = area => Math.min(1.15, (w - 2 * margin) / area.width, (h - 2 * margin) / area.height);
+  let area = state.bounds, scale = scaleOf(area);
+  if (!all && scale < LEAST) {
+    const around = places => { const x = Math.min(...places.map(place => place.x)), y = Math.min(...places.map(place => place.y)); return { x, y, width: Math.max(...places.map(place => place.x)) + BOX.width - x, height: Math.max(...places.map(place => place.y)) + BOX.height - y }; };
+    const changed = [...canvas.querySelectorAll(".box:not(.unchanged)")].map(box => box.transform.baseVal[0].matrix).map(({ e, f }) => ({ x: e, y: f }));
+    if (changed.length) {
+      area = around(changed);
+      if (scaleOf(area) < LEAST) area = around(densest(changed, (w - 2 * margin) / LEAST, (h - 2 * margin) / LEAST));
+    }
+    scale = Math.max(LEAST, Math.min(0.9, scaleOf(area)));
+  }
+  scale = Math.max(0.15, scale);
+  // An area that is larger than the window starts at its top left corner.
+  const start = (from, size, room) => size * scale > room - 2 * margin + 1 ? margin - from * scale : (room - size * scale) / 2 - from * scale;
+  state.zoom = { scale, x: left + start(area.x, area.width, w), y: top + start(area.y, area.height, h) };
+  move();
+}
+function zoom(factor, x, y) {
+  if (!state.zoom) return;
+  if (x === undefined) { const free = room(); x = free.x + free.w / 2; y = free.y + free.h / 2; }
+  const scale = Math.max(0.15, Math.min(2.5, state.zoom.scale * factor)), change = scale / state.zoom.scale;
+  state.moved = true;
+  state.zoom = { scale, x: x - (x - state.zoom.x) * change, y: y - (y - state.zoom.y) * change }; move();
+}
+/** Mark the selected component and its arrows. */
+function mark() {
+  const world = byId("world"); if (!world) return;
+  world.classList.toggle("focus", Boolean(state.selected));
+  world.querySelectorAll(".box").forEach(box => box.setAttribute("aria-pressed", box.dataset.id === state.selected));
+  world.querySelectorAll(".link").forEach(link => link.classList.toggle("near", link.dataset.from === state.selected || link.dataset.to === state.selected));
+  const near = new Set(state.view.links.flatMap(link => link.from === state.selected ? [link.to] : link.to === state.selected ? [link.from] : []));
+  world.querySelectorAll(".box").forEach(box => box.classList.toggle("near", near.has(box.dataset.id)));
+}
+
+// ---- Details ----
+const pick = (item, count = "") => el("li", null, el("button", { class: "row", type: "button", onclick: () => select(item.id) }, badge(item.status), el("span", { class: "path" }, inScope(item.id)), el("span", { class: "count" }, count)));
+function commitDetails() {
+  const { commit, components } = state.view, marked = components.filter(item => item.status !== "unchanged");
+  const order = ["created", "changed", "deleted"];
+  marked.sort((a, b) => order.indexOf(a.status) - order.indexOf(b.status));
+  const parent = commit.parents[0];
+  return [el("h2", null, commit.subject || "(no message)"),
+    el("p", { class: "muted" }, el("code", null, commit.sha.slice(0, 12)), ", " + when(commit.at)),
+    el("h3", null, "Agent"), el("p", null, commit.agents.join(", ") || "Not recorded in the commit", commit.session_url ? [" (", el("a", { href: commit.session_url, target: "_blank", rel: "noreferrer" }, "session"), ")"] : ""),
+    el("p", { class: "muted" }, commit.agents.length ? "The commit message names the agent. Git author: " + commit.author + "." : "The commit message names no agent. Git author: " + commit.author + "."),
+    sessionLines(commit.sessions, "commit"),
+    // Git messages have a line break at a fixed width. Keep only empty lines and list lines.
+    commit.body ? [el("h3", null, "Description"), el("p", { class: "text" }, commit.body.replace(/([^\n])\n(?!\n|\s*[-*\d]) */g, "$1 "))] : "",
+    el("h3", null, marked.length ? plural(marked.length, "component") + " with a change" : "Components"),
+    marked.length ? el("ul", { class: "rows" }, marked.map(item => pick(item, lineText(item)))) : el("p", { class: "muted" }, state.view.scope ? "This commit changes nothing in this folder." : "This commit changes no file."),
+    el("p", { class: "muted" }, !parent ? "This is a first commit. All its components are new." : ["Compared with ", el("code", null, parent.slice(0, 7)), commit.parents.length > 1 ? ", the first parent of this merge." : ", the commit before it."])];
+}
+function componentDetails(item) {
+  const uses = state.view.links.filter(link => link.from === item.id && link.status !== "deleted").map(link => link.to);
+  const usedBy = state.view.links.filter(link => link.to === item.id && link.status !== "deleted").map(link => link.from);
+  const related = (title, names) => names.length ? [el("h3", null, title), el("ul", { class: "rows" }, names.map(id => pick(state.view.components.find(other => other.id === id))))] : "";
+  const words = { created: "Created in this commit", changed: "Changed in this commit", deleted: "Deleted in this commit", unchanged: "Not changed in this commit" };
+  return [el("h2", null, item.id === "." ? "Main folder files" : item.id),
+    el("div", { class: "status" }, badge(item.status), words[item.status]),
+    item.moved_from ? el("p", null, "Moved from ", el("code", null, item.moved_from), ".") : "",
+    item.about ? el("p", null, item.about) : "", item.folder ? el("p", { class: "muted" }, plural(item.files, "file")) : "",
+    el("div", { class: "actions" }, item.folder && !item.id.endsWith("/*") ? el("button", { class: "button", type: "button", onclick: () => open(item.id) }, "Open the folder") : "", el("button", { class: "button", type: "button", onclick: () => select(null) }, "Show the commit")),
+    item.changes.length ? [el("h3", null, "What changed"), el("ul", { class: "rows" }, item.changes.map(change => el("li", null,
+      el("div", { class: "row" }, badge(change.status), el("span", { class: "path" }, item.folder && item.id !== "." && change.path.startsWith(item.id + "/") ? change.path.slice(item.id.length + 1) : change.path), el("span", { class: "count" }, change.added === null ? "binary" : "+" + change.added + " \u2212" + change.removed)),
+      change.moved_from && !item.moved_from ? el("p", { class: "names" }, "Moved from " + change.moved_from) : "",
+      change.new_names.length ? el("p", { class: "names" }, "New: " + change.new_names.join(", ")) : "",
+      change.gone_names.length && change.status !== "deleted" ? el("p", { class: "names" }, "Removed: " + change.gone_names.join(", ")) : ""))),
+      el("p", { class: "muted" }, "Agent of the commit: " + (state.view.commit.agents.join(", ") || "not recorded") + "."), sessionLines(item.sessions, "component")] : "",
+    related("Imports", uses), related("Imported by", usedBy)];
+}
+function drawDetails() {
+  const item = state.view.components.find(other => other.id === state.selected);
+  details.replaceChildren(...(item ? componentDetails(item) : commitDetails()).flat(3).filter(Boolean));
+  details.scrollTop = 0;
+}
+function drawBar() {
+  const { components, scope } = state.view, count = status => components.filter(item => item.status === status).length;
+  const name = byId("repo").selectedOptions[0]?.textContent || "Repository";
+  const levels = [["", name], ...state.trail.map((id, index) => [id, id === "." ? "Main folder files" : index ? id.slice(state.trail[index - 1].length + 1) : id])];
+  byId("crumbs").replaceChildren(...levels.flatMap(([id, text], index) => [index ? el("span", { class: "muted" }, "/") : "", id === scope ? el("strong", null, text) : el("button", { type: "button", onclick: () => open(id) }, text)]).filter(Boolean));
+  const changes = ["changed", "created", "deleted"].filter(status => count(status)).map(status => count(status) + " " + status);
+  byId("summary").textContent = !components.length ? "This folder does not exist at this commit." : plural(components.length - count("deleted"), "component") + (changes.length ? ": " + changes.join(", ") : ", no change here");
+}
+
+// ---- Actions ----
+/** Move the diagram if a part of the box is outside the window. */
+function reveal(id) {
+  const frame = canvas.querySelector(`.box[data-id="${CSS.escape(id)}"] .frame`)?.getBoundingClientRect(), area = byId("room").getBoundingClientRect();
+  if (!frame || (frame.left >= area.left && frame.right <= area.right && frame.top >= area.top && frame.bottom <= area.bottom)) return;
+  state.moved = true;
+  state.zoom = { ...state.zoom, x: state.zoom.x + (area.left + area.right - frame.left - frame.right) / 2, y: state.zoom.y + (area.top + area.bottom - frame.top - frame.bottom) / 2 };
+  move();
+}
+function select(id) { state.selected = id; mark(); drawDetails(); if (id) reveal(id); }
+function open(scope) {
+  const index = state.trail.indexOf(scope);
+  state.trail = !scope ? [] : index < 0 ? [...state.trail, scope] : state.trail.slice(0, index + 1);
+  state.scope = scope; state.selected = null; state.zoom = null; show();
+}
+function choose(sha) { state.sha = sha; show(); }
+const viewKey = (sha, scope) => [state.repo, sha, scope].join("\n");
+async function load(sha, scope) {
+  const key = viewKey(sha, scope);
+  if (!views.has(key)) {
+    const view = await get("/v0/ui/commits/" + encodeURIComponent(sha) + "?" + new URLSearchParams({ repo: state.repo, scope }));
+    if (views.size > 200) views.clear();
+    views.set(key, view);
+  }
+  return views.get(key);
+}
+/** The view request that runs now. Fast key presses wait for it, and then only the last one starts. */
+let running = null;
+/** Show the selected commit. A later request wins over an earlier one. */
+async function show() {
+  const own = ++request;
+  drawCommits();
+  if (!state.sha) return;
+  if (!views.has(viewKey(state.sha, state.scope))) while (running) await running;
+  if (own !== request) return;
+  const mine = running = showView(own);
+  await mine;
+  if (running === mine) running = null;
+}
+async function showView(own) {
+  try {
+    const [view] = await Promise.all([load(state.sha, state.scope), state.commits[0] && load(state.commits[0].sha, state.scope)]);
+    if (own !== request) return;
+    state.view = view; state.sha = view.commit.sha;
+    if (!view.components.some(item => item.id === state.selected)) state.selected = null;
+    history.replaceState(null, "", location.pathname + "?" + new URLSearchParams({ repo: state.repo, commit: state.sha === state.commits[0]?.sha ? "" : state.sha, scope: state.scope }));
+    showError(null); drawCommits(); drawBar(); drawDiagram(); drawDetails();
+    list.querySelector('[aria-current="true"]')?.scrollIntoView({ block: "nearest" });
+  } catch (error) { if (own === request) showError(error); }
+}
+const page = skip => get("/v0/ui/commits?" + new URLSearchParams({ repo: state.repo, skip }));
+async function loadMore() {
+  try { const next = await page(state.commits.length), known = new Set(state.commits.map(commit => commit.sha)); state.commits.push(...next.commits.filter(commit => !known.has(commit.sha))); state.more = next.more; drawCommits(); } catch (error) { showError(error); }
+}
+async function openRepo(id, keep) {
+  request++; state.repo = id; state.commits = []; state.view = null; state.selected = null; state.zoom = null; drawn = null;
+  if (!keep) { state.sha = ""; state.scope = ""; }
+  state.trail = state.scope ? [state.scope] : [];
+  canvas.replaceChildren(); details.replaceChildren(); byId("crumbs").replaceChildren(); byId("summary").textContent = "Loading.";
+  try {
+    // The address can name the commit. Then its view loads at the same time as the list.
+    const early = /^[0-9a-f]{40,64}$/.test(state.sha) ? load(state.sha, state.scope).catch(() => null) : null;
+    const first = await page(0);
+    if (state.repo !== id) return;
+    await early;
+    state.commits = first.commits; state.more = first.more;
+    const wanted = state.commits.find(commit => state.sha && commit.sha.startsWith(state.sha));
+    state.sha = wanted ? wanted.sha : state.sha || state.commits[0]?.sha || "";
+    if (!state.sha) byId("summary").textContent = "This repository has no commits.";
+    await show();
+  } catch (error) { showError(error); byId("summary").textContent = ""; }
+}
+/** Look for new commits. The page keeps the selection, or follows the newest commit if it was selected. */
+async function refresh() {
+  if (document.hidden || !state.repo || byId("find").value) return;
+  try {
+    const repo = state.repo, next = await page(0), newest = state.commits[0]?.sha;
+    if (repo !== state.repo || !next.commits.length) return;
+    const refs = items => items.map(commit => commit.sha + commit.refs).join();
+    if (refs(next.commits) === refs(state.commits.slice(0, next.commits.length))) return;
+    const follow = state.sha === newest;
+    state.commits = next.commits; state.more = next.more;
+    if (follow) state.sha = next.commits[0].sha;
+    await show();
+  } catch (error) { showError(error); }
+}
+
+byId("repo").addEventListener("change", event => openRepo(event.target.value, false));
+byId("find").addEventListener("input", drawCommits);
+byId("find").addEventListener("keydown", event => {
+  if (event.key !== "Enter") return;
+  const text = event.target.value.trim(), found = visibleCommits();
+  if (found.length) choose(found[0].sha); else if (/^[0-9a-f]{7,64}$/i.test(text)) choose(text.toLowerCase());
+});
+list.addEventListener("keydown", event => {
+  const step = { ArrowDown: 1, ArrowUp: -1 }[event.key]; if (!step) return;
+  event.preventDefault();
+  const commits = visibleCommits(), next = commits[commits.findIndex(commit => commit.sha === state.sha) + step];
+  if (next) choose(next.sha);
+});
+byId("fit").addEventListener("click", () => { state.moved = true; fit(true); });
+byId("larger").addEventListener("click", () => zoom(1.2));
+byId("smaller").addEventListener("click", () => zoom(1 / 1.2));
+canvas.addEventListener("wheel", event => { event.preventDefault(); const area = canvas.getBoundingClientRect(); zoom(Math.exp(-event.deltaY * 0.0015), event.clientX - area.left, event.clientY - area.top); }, { passive: false });
+let drag = null, dragged = false;
+canvas.addEventListener("pointerdown", event => { dragged = false; if (event.button === 0 && state.zoom) drag = { x: event.clientX, y: event.clientY, from: state.zoom, moved: false }; });
+addEventListener("pointermove", event => {
+  if (!drag) return;
+  const x = event.clientX - drag.x, y = event.clientY - drag.y;
+  if (!drag.moved && Math.hypot(x, y) < 5) return;
+  drag.moved = state.moved = true; canvas.classList.add("panning"); state.zoom = { ...drag.from, x: drag.from.x + x, y: drag.from.y + y }; move();
+});
+["pointerup", "pointercancel"].forEach(name => addEventListener(name, () => { canvas.classList.remove("panning"); dragged = Boolean(drag?.moved); drag = null; }));
+// The click at the end of a drag selects nothing. A drag that ends outside the diagram has no click here, so each press clears the mark.
+canvas.addEventListener("click", event => { if (dragged) event.stopPropagation(); dragged = false; }, { capture: true });
+canvas.addEventListener("click", event => { if (event.target === canvas && state.view) select(null); });
+addEventListener("keydown", event => { if (event.key === "Escape" && state.selected) select(null); });
+addEventListener("resize", () => { if (state.view) { state.zoom = null; drawDiagram(); } });
+
+(async () => {
+  try {
+    const { repos } = await get("/v0/ui/repos");
+    byId("repo").append(...repos.map(repo => el("option", { value: repo.id }, repo.name)));
+    if (!repos.length) { byId("summary").textContent = "Matricis knows no repository. Run: matricis index <folder>"; return; }
+    const wanted = repos.find(repo => repo.id === state.repo) || repos[0];
+    byId("repo").value = wanted.id;
+    await openRepo(wanted.id, wanted.id === state.repo);
+  } catch (error) { showError(error); } finally { document.dispatchEvent(new Event("matricis-drawn")); }
+  setInterval(refresh, REFRESH_MS);
+})();
+})();
+</script>
+</body>
+</html>
