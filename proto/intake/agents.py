@@ -21,6 +21,7 @@ from store import Store
 CLAUDE = ("opus", "sonnet", "haiku")
 STEPS = {
     "intake": ("sonnet", "codex"),
+    "english": ("sonnet", "haiku", "codex"),
     "research": ("opus", "codex"),
     "plan": ("opus", "codex"),
     "review": ("opus", "codex"),
