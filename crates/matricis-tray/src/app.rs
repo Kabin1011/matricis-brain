@@ -222,6 +222,8 @@ impl App {
         let _ = view.focus();
         *self.shown.borrow_mut() = url.unwrap_or_default();
         *self.view.borrow_mut() = Some(view);
+        // The owner can also select a different mode during this time.
+        self.recolor();
         Ok(())
     }
 
