@@ -5,6 +5,9 @@
 
 use std::path::{Path, PathBuf};
 
+#[path = "../windows_resource.rs"]
+mod windows_resource;
+
 const PROGRAMS: [&str; 4] = [
     "matricisd.exe",
     "matricis-hook.exe",
@@ -27,14 +30,6 @@ fn main() {
     let out = PathBuf::from(std::env::var_os("OUT_DIR").expect("cargo sets OUT_DIR"));
     std::fs::write(out.join("programs.rs"), format!("&[{list}]")).expect("OUT_DIR is writable");
 
-    let windows = std::env::var("CARGO_CFG_TARGET_OS").is_ok_and(|os| os == "windows");
-    if windows && cfg!(windows) {
-        let mut resource = winresource::WindowsResource::new();
-        resource.set_icon("../matricis-tray/matricis.ico");
-        resource.set("FileDescription", "Matricis Setup");
-        resource.set("ProductName", "Matricis");
-        if let Err(error) = resource.compile() {
-            println!("cargo:warning=The setup program gets no icon: {error}");
-        }
-    }
+    println!("cargo:rerun-if-changed=../windows_resource.rs");
+    windows_resource::add("Matricis Setup", "../matricis-tray/matricis.ico");
 }

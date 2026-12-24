@@ -15,6 +15,8 @@ use std::time::{Duration, Instant};
 const PREVIOUS: &str = "previous";
 /// Windows examines a new program before its first start, so this limit is long.
 const START_LIMIT: Duration = Duration::from_secs(30);
+/// During an update from the menu, the app closes the bot and the daemon before it ends.
+const APP_CLOSES: Duration = Duration::from_secs(15);
 /// SQLite keeps new rows in the `-wal` file until a checkpoint.
 const DATABASE_PARTS: [&str; 3] = ["", "-wal", "-shm"];
 
@@ -36,7 +38,11 @@ pub fn run(dry_run: bool, force: bool) -> Result<(), String> {
     }
 
     println!("stop the old version");
-    stop(&paths, &target)?;
+    stop(
+        &paths,
+        &target,
+        if force { APP_CLOSES } else { Duration::ZERO },
+    )?;
     let databases = [
         Some(target.dir.join("matricis.db")),
         matricisd::config::read_intake_dir(&target.dir).map(|dir| dir.join("intake.db")),
@@ -89,9 +95,10 @@ fn works_on_a_task(target: &Target) -> bool {
 }
 
 /// Stop the app and the daemon that run from the installed folder. The app must stop first, because
-/// it starts the daemon again. Windows ends the bot together with the app.
-fn stop(paths: &Paths, target: &Target) -> Result<(), String> {
-    if !processes::stop_at(&paths.installed_tray(), Duration::ZERO) {
+/// it starts the daemon again. It gets the time `wait` to end without help. Windows ends the bot
+/// together with the app.
+fn stop(paths: &Paths, target: &Target, wait: Duration) -> Result<(), String> {
+    if !processes::stop_at(&paths.installed_tray(), wait) {
         return Err("Cannot stop Matricis. Quit it in the menu of its icon and try again.".into());
     }
     if processes::running_at(&paths.installed_daemon()).is_empty() {
@@ -131,7 +138,7 @@ fn start(paths: &Paths, target: &Target) -> Result<(), String> {
 
 fn go_back(previous: &Previous, paths: &Paths, target: &Target) -> Result<(), String> {
     println!("put the old version back");
-    stop(paths, target)?;
+    stop(paths, target, Duration::ZERO)?;
     previous
         .put_back(&paths.bin_dir)
         .map_err(|error| error.to_string())?;
