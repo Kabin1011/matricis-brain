@@ -1,6 +1,6 @@
 # I3. Ask the bot, and act on each task
 
-Status: 2026-12-24. Decisions D-034 and D-035.
+Status: 2026-12-24. Decisions D-034, D-035 and D-037.
 
 ## Problem
 
@@ -20,10 +20,13 @@ The owner used the bot in one direction only: a message became a task. Data from
 | Selects a task | Sends its card with all actions. |
 | Selects **Answer 3 questions** on a card | Shows one question at a time, with ready answers, "Type answer", "You decide" and "Ask requester". |
 | Sends the answers | Changes the task or the plan one time, with all answers. It can then start the research and the plan. |
+| Selects **All 7 questions in one list**, sends `/questions`, or asks for the list in own words | Sends all open questions of all tasks as plain text that the owner can copy. Each question has a number and its ready answers. |
+| Sends one reply, for example the words of the boss, or "1a 2b" | Puts each part below its question and shows all answers. The owner changes an answer, or sends all of them to the tasks with one button. |
 | Types a question, or uses `/ask` or **Ask Claude** | Answers in a few seconds. For a question about code, it reads one commit and names the places. |
 | Selects **Web research** below an answer | Starts research (D-030). |
 
-The window of the app has the same functions: "Ask Claude" in the sidebar, and a form for the questions of a task.
+The window of the app has the same functions: "Ask Claude" in the sidebar, a form for the questions of a task, and
+"All questions" with the list, one field for the reply, and the answers of all tasks.
 
 ## Structure
 
@@ -31,6 +34,9 @@ The window of the app has the same functions: "Ask Claude" in the sidebar, and a
 - `questions.py` keeps the answers until the owner sends them, and writes them as one note for the task or the plan.
   A question has the fields `text`, `why`, `options`, `send` (for the requester) and `blocking`. The bot writes the open
   questions of an older version again one time.
+- `gather.py` makes the list of all questions. A question keeps its number until it is closed, because the reply can come a day
+  later. The step `match` (Sonnet) puts a reply below the questions. The program drops an answer when its quote is not in the
+  message, and shows it as "not used". A reply such as "1a 2b" needs no model.
 - `talk.py` answers. It has its own thread, store and agents, so an answer comes also during a build.
   - Step 1 (`talk`, Haiku) gets the state of the work and has no tools. It answers, or it says "code", "web" or "work".
   - Step 2 (`look`, Sonnet) reads an exported commit with read-only tools. It gets the last commits, the branches and the

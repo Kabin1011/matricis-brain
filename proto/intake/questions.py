@@ -7,6 +7,7 @@ A question that has no options comes from an older version. `clarify` writes it 
 from __future__ import annotations
 
 import json
+import threading
 
 import board
 import model
@@ -26,6 +27,8 @@ do not answer one, and do not add a fact that is not in the input. When an old q
 that decides the work, and let the options cover the other part.
 """ + model.QUESTION_RULES
 
+_LOCK = threading.Lock()  # The desk, the thread that answers and the main thread change the same setting.
+
 
 def _all(store: Store) -> dict:
     return json.loads(store.get("answers") or "{}")
@@ -41,16 +44,18 @@ def given(store: Store, key: str) -> dict[int, dict]:
 
 
 def give(store: Store, key: str, index: int, kind: str, text: str = "") -> None:
-    flows = _all(store)
-    flows.setdefault(key, {}).setdefault("given", {})[str(index)] = {"kind": kind, "text": text}
-    _save(store, flows)
+    with _LOCK:
+        flows = _all(store)
+        flows.setdefault(key, {}).setdefault("given", {})[str(index)] = {"kind": kind, "text": text}
+        _save(store, flows)
 
 
 def show(store: Store, key: str, index: int, card: int) -> None:
     """Remember the message that shows a question. A reply to it is the answer."""
-    flows = _all(store)
-    flows.setdefault(key, {}).update(card=card, at=index)
-    _save(store, flows)
+    with _LOCK:
+        flows = _all(store)
+        flows.setdefault(key, {}).update(card=card, at=index)
+        _save(store, flows)
 
 
 def shown(store: Store, key: str) -> int:
@@ -63,9 +68,10 @@ def by_card(store: Store, card: int) -> tuple[str, int] | None:
 
 
 def forget(store: Store, key: str) -> None:
-    flows = _all(store)
-    if flows.pop(key, None) is not None:
-        _save(store, flows)
+    with _LOCK:
+        flows = _all(store)
+        if flows.pop(key, None) is not None:
+            _save(store, flows)
 
 
 def to_requester(row: dict, answers: dict[int, dict]) -> list[str]:
@@ -100,12 +106,12 @@ def old(store: Store) -> list[str]:
     found = []
     for item in board.open_work(store):
         row = board.find(store, item["key"]) if item["key"][0] in "dp" else None
-        if board.is_open(row) and any("options" not in one for one in board.questions(row)) and not _is_form(row):
+        if board.is_open(row) and any("options" not in one for one in board.questions(row)) and not is_form(row):
             found.append(item["key"])
     return found
 
 
-def _is_form(row: dict) -> bool:
+def is_form(row: dict) -> bool:
     return "plan" not in row and "form" in row["draft"]
 
 

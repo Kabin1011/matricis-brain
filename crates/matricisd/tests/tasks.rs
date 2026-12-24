@@ -365,6 +365,29 @@ async fn the_page_gets_the_questions_and_the_answers() {
 }
 
 #[tokio::test]
+async fn the_page_gets_the_open_questions_with_the_answers_that_wait() {
+    let app = app();
+    let conn = bot_db(&app.home.path);
+    assert_eq!(app.get("/v0/ui/tasks").await["questions"], json!([]));
+    let set = |name: &str, value: Value| {
+        conn.execute(
+            "INSERT OR REPLACE INTO setting VALUES(?1,?2)",
+            (name, value.to_string()),
+        )
+        .unwrap();
+    };
+    let one = |n: i64, index: i64| json!({"n": n, "key": "d2", "index": index, "text": "Which page?"});
+    set("listed", json!([one(1, 0), one(2, 1)]));
+    set(
+        "answers",
+        json!({"d2": {"card": 5, "given": {"1": {"kind": "own", "text": "Home"}}}, "d9": {}}),
+    );
+    let found = &app.get("/v0/ui/tasks").await["questions"];
+    assert_eq!(found[0]["given"], Value::Null);
+    assert_eq!(found[1]["given"]["text"], "Home");
+}
+
+#[tokio::test]
 async fn the_state_of_the_bot_is_visible() {
     let app = app();
     let conn = bot_db(&app.home.path);

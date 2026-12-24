@@ -17,6 +17,7 @@ import time
 import agents
 import board
 import cards
+import gather
 import model
 import questions
 import repo as repository
@@ -31,11 +32,14 @@ MOST_TASKS = 4  # Buttons below an answer.
 MOST_PLACES = 5
 WAIT_SECONDS = 30
 TALK_SECONDS, LOOK_SECONDS = 120, 400  # The longest time of a call.
+PAUSE_SECONDS = 2  # Time for the next part of a reply that has more than one message.
+# The fields of an answer.
+NOTHING = {"answer": "", "tasks": [], "places": [], "repo": "", "commit": "", "old": False, "ask_repo": False}
 WAKE = threading.Event()  # A new question is in the store. One process has one bot.
 
 _T = model._TEXT
 SCHEMA = model._object({
-    "kind": {"enum": ["question", "request"]}, "look": {"enum": ["none", "code", "web"]},
+    "kind": {"enum": ["question", "request"]}, "look": {"enum": ["none", "code", "web", "questions"]},
     "repo": _T, "question": _T, "answer": _T, "tasks": model._TEXTS,
 })
 CODE_SCHEMA = model._object({
@@ -62,9 +66,11 @@ The input has the state of all work, the help of the bot, the last talk, and the
   A message that asks you to approve, start or stop a task of the bot is also a "question": say which button does it.
 - "look": "none" when the input is sufficient. "code" when the answer is in a repository: its code, its documents, its
   commits, its branches or its pull requests. "web" when it needs facts from outside the owner's computer.
+  "questions" when the owner wants to collect the open questions of more than one task, for example to ask their boss, or
+  wants to answer them together. The program then sends the full list, so use "" for "answer".
 - "repo": for "code", the name from "repositories" that the message, the task or the talk is about. Use "" when it is not clear.
 - "question": the message as one complete question that a person understands without the talk.
-- "answer": for "none", the answer. For "code" and "web", use "".
+- "answer": for "none", the answer. For the other values, use "".
 - "tasks": the ids of the open tasks that the owner probably opens after the answer, 4 or fewer. The program makes a button for each one."""
 CODE_PROMPT = _COMMON + """
 The current folder is a copy of one commit of the repository. Read AGENTS.md, CLAUDE.md or README.md first, if they exist.
@@ -77,7 +83,7 @@ history. Build output and generated files are not source.
 _LIST = re.compile(r"(?:xem |cho (?:tôi |t )?xem |liệt kê |list |show |see )?(?:các |all |my |the )?(?:active |open )?"
                    r"(?:task|tasks|việc|status|tình trạng)(?: đang mở| đang làm| active| hiện tại)?\W*", re.I)
 _START = re.compile(r"(?:xem|liệt kê|list|show|tóm tắt|cho (?:tôi|mình|t) (?:xem|biết|hỏi)|tại sao|vì sao|sao|làm sao|làm thế nào|"
-                    r"có (?:task|việc|cái|pr) nào|what|why|how|which|where|when|who|is|are|does|did|can|tiến độ|giải thích|explain)\b", re.I)
+                    r"có (?:task|việc|cái|pr) nào|(?:ask claude\W*)?(?:gom|tổng hợp|gather|collect)\b.{0,60}(?:câu hỏi|question)s?|what|why|how|which|where|when|who|is|are|does|did|can|tiến độ|giải thích|explain)\b", re.I)
 _END = re.compile(r"(?:\?|\b(?:không|khong|ko|chưa|chua|nào|nao|gì|sao|đâu|thế nào))\s*[.!]*$", re.I)
 _TASK = re.compile(r"\b([TRN])-?0*(\d{1,6})\b", re.I)
 
@@ -103,13 +109,13 @@ def from_app(store: Store, line: str) -> bool:
     """Keep a question from the window of the app. Return False for each other order."""
     try:
         order = json.loads(line)
-        if order["do"] != "ask":
+        if order["do"] not in ("ask", "match"):
             return False
         text, key = str(order["note"]).strip(), str(order["id"])
     except (ValueError, TypeError, KeyError):
         return False
     if text:
-        add(store, text, sure=True, order=key, chosen=str(order.get("repo", "")))
+        add(store, text, sure=True, answers=order["do"] == "match", order=key, chosen=str(order.get("repo", "")))
     return True
 
 
@@ -194,7 +200,7 @@ def named(text: str) -> list[str]:
 
 def _talk_before(store: Store, row: dict) -> list[dict]:
     """Return the answers that this question can continue. A reply to an old answer continues that one."""
-    before = [item for item in store.talks() if item["number"] < row["number"] and item["state"] == "done"
+    before = [item for item in store.talks() if item["number"] < row["number"] and item["state"] == "done" and not item.get("answers")
               and row["asked"] - item["changed"] < CONTEXT_SECONDS][-CONTEXT_TALKS:]
     first = store.talk(row["after"]) if row.get("after") else None
     if first and first["number"] not in {item["number"] for item in before}:
@@ -253,8 +259,8 @@ def answer(store: Store, row: dict, configs: dict, ask, help_text: str = "", tel
     # A message that names a task of the bot is about this task. It is not new work.
     if first["kind"] == "request" and not row.get("sure") and not ids & set(mentioned):
         return {"request": True}
-    found = {"look": first["look"], "tasks": [name for name in dict.fromkeys(first["tasks"]) if name in ids][:MOST_TASKS],
-             "answer": first["answer"], "places": [], "repo": "", "commit": "", "old": False, "stats": [dict(stats, step="talk")], "ask_repo": False}
+    found = {**NOTHING, "look": first["look"], "tasks": [name for name in dict.fromkeys(first["tasks"]) if name in ids][:MOST_TASKS],
+             "answer": first["answer"], "stats": [dict(stats, step="talk")]}
     if first["look"] != "code":
         return found
     name = row.get("chosen") or (first["repo"] if first["repo"] in configs else names[0] if len(names) == 1 else "")
@@ -269,10 +275,10 @@ class Talker:
     """The thread that answers. `make_desk` gives a desk with a store of its own: a store belongs to one thread."""
 
     def __init__(self, make_desk, configs, steps: dict | None = None, *, make_agents=agents.Agents, help_text: str = "",
-                 new_message=lambda: None, say=print):
+                 new_message=lambda: None, say=print, pause: float = PAUSE_SECONDS):
         self._make_desk, self._configs, self._steps, self._make_agents = make_desk, configs, steps, make_agents
         self._help, self._new_message, self._say = help_text, new_message, say
-        self._ended = threading.Event()
+        self._ended, self._pause = threading.Event(), pause
         self._refused: set[str] = set()  # Tasks whose questions did not get better. The next start of the program tries again.
         self._thread = threading.Thread(target=self._run, daemon=True)
 
@@ -302,10 +308,10 @@ class Talker:
         desk.store.close()
 
     def work(self, desk, ask) -> bool:
-        """Answer the oldest question, or improve the words of old questions. Return False when there is nothing to do."""
+        """Answer the oldest question, put a reply below the open questions, or improve the words of old questions. Return False when there is nothing to do."""
         row = next((row for row in desk.store.talks() if row["state"] == "waiting"), None)
         if row:
-            self._answer(desk, ask, row)
+            self._answer(desk, ask, self._joined(desk.store, row) if row.get("answers") else row)
             return True
         key = next((key for key in questions.old(desk.store) if key not in self._refused), "")
         if key:
@@ -316,11 +322,26 @@ class Talker:
                 self._refused.add(key)
         return bool(key)
 
+    def _joined(self, store: Store, row: dict) -> dict:
+        """Join the messages that come together. The requester can use three short messages for one answer."""
+        self._ended.wait(self._pause)
+        same = [one for one in store.talks() if one["state"] == "waiting" and one.get("answers") and not one.get("order")]
+        if row.get("order") or len(same) < 2:
+            return row
+        store.move_talk(row["number"], "waiting", question="\n".join(one["question"] for one in same),
+                        pictures=[number for one in same for number in one.get("pictures", [])])
+        for one in same[1:]:
+            store.move_talk(one["number"], "work")
+        return store.talk(row["number"])
+
     def _answer(self, desk, ask, row: dict) -> None:
         number, store = row["number"], desk.store
         desk.thinks()
         try:
-            found = answer(store, row, dict(self._configs()), ask, self._help, lambda name: desk.reads_code(number, name))
+            if row.get("answers"):
+                found = {**NOTHING, "look": "answers", **gather.match(store, row, ask)}
+            else:
+                found = answer(store, row, dict(self._configs()), ask, self._help, lambda name: desk.reads_code(number, name))
         except agents.NoQuota as error:
             store.move_talk(number, "failed", error="quota", until=error.until)
         except (ClaudeError, repository.RepoError) as error:

@@ -33,6 +33,7 @@ STEPS = {
     "talk": ("haiku", "sonnet", "codex"),
     "look": ("sonnet", "opus", "codex"),
     "clarify": ("sonnet", "haiku", "codex"),
+    "match": ("sonnet", "haiku", "codex"),
     # Errands. Codex cannot do them: its calls have no network and no connector.
     "web": ("sonnet", "opus"),
     "notion": ("haiku", "sonnet"),

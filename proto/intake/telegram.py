@@ -22,6 +22,7 @@ import cards
 import discover
 import errands
 import forms
+import gather
 import notion
 import pipeline
 import questions
@@ -321,6 +322,7 @@ class Bot:
             self._last_item = None
             self._read(next(iter(self.configs)))
         self._show_inbox()
+        gather.listed(self.store)  # The app shows this list.
         self._tell_quota()
         if not self._last_item and self._clock() >= self._next_compare and self.store.not_compared():
             self._find_repeats(asked=False)
@@ -556,7 +558,7 @@ class Bot:
             if action != "trust" and not refused:
                 self._list_repos()
             return
-        if action in SLOW + ("inbox", "move", "choose", "go", "web", "notion", "clear", "todraft", "toplan", "qsend", "qplan", "talkweb",
+        if action in SLOW + ("inbox", "move", "choose", "go", "web", "notion", "clear", "todraft", "toplan", "qsend", "qplan", "qsendall", "qsendplan", "talkweb",
                               "talkfix") + NEXT_WORK:
             self._reply(query)  # Answer first. Telegram shows an error on the phone when the answer comes late.
         if action == "inbox":
@@ -579,6 +581,13 @@ class Bot:
             self._answer_of_inbox(action, int(value))
         elif action in ("qsend", "qplan"):
             self._send_answers(value, questions.given(self.store, value), then_plan=action == "qplan")
+        elif action in ("qsendall", "qsendplan"):
+            ready = gather.ready(gather.with_answers(self.store))
+            if ready and cards.mark_of(ready) == value:
+                self._send_all(ready, action == "qsendplan")
+            else:  # The owner must see the answers that go to the tasks.
+                self._send(cards.CHANGED)
+                self.desk.review()
         elif action in ("talkweb", "talkfix"):
             self._use_talk(action, int(value))
         elif action in NEXT_WORK:
@@ -655,6 +664,18 @@ class Bot:
             else:
                 self._start("plan", new["number"])
         return refused
+
+    def _send_all(self, ready: dict[str, dict[int, dict]], then_plan: bool) -> str:
+        """Send the answers of all tasks, one task after the other. A task that fails keeps its answers. Return the first refusal."""
+        refused = [self._send_answers(key, answers, then_plan and key[0] == "d") for key, answers in ready.items()]
+        return next(filter(None, refused), "")
+
+    def _send_listed(self, answers: dict[int, dict], then_plan: bool) -> str:
+        """Send the answers of the app. The app names each question by its number in the list."""
+        items = [item for item in gather.with_answers(self.store) if item["n"] in answers]
+        for item in items:
+            questions.give(self.store, item["key"], item["index"], **answers[item["n"]])
+        return self._send_all(gather.ready([dict(item, given=answers[item["n"]]) for item in items]), then_plan) if items else "closed"
 
     def _use_talk(self, action: str, number: int) -> None:
         """Use a question of the owner for work: research on the web, or a change of the task that it is about."""
@@ -771,6 +792,8 @@ class Bot:
             refused = "closed" if note.startswith(ASKED_FIRST) else self._go(note)
         elif action in ("hide", "show", "trust"):
             refused = self._repo_order(action, repo, note)
+        elif action == "answer_all":
+            refused = self._send_listed(answers, then_plan=note == "plan")
         elif action not in DRAFT_ORDERS + PLAN_ORDERS + ERRAND_ORDERS or self._name(action, number) != name:
             refused = "closed"  # The owner approved a different task than the number says.
         elif action == "totask":
