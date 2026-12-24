@@ -961,6 +961,13 @@ class TelegramServer(BaseHTTPRequestHandler):
         pass
 
 
+class NoTalk:
+    """The agents of the thread for questions. This test has no question."""
+
+    def __call__(self, *_, **__):
+        raise claude_cli.ClaudeError("no agent")
+
+
 class BotBase(Base):
     def setUp(self):
         super().setUp()
@@ -970,7 +977,7 @@ class BotBase(Base):
         self.addCleanup(self.server.server_close)
         self.addCleanup(self.server.shutdown)
         self.now, self.log = 1000.0, []
-        self.ask = FakeClaude(extraction())
+        self.ask, self.talk = FakeClaude(extraction()), NoTalk()
         self.api = telegram.Api("SECRET", f"http://127.0.0.1:{self.server.server_port}")
         self.configs = [pipeline.Config()]
         self.bot = self.make_bot()
@@ -981,10 +988,11 @@ class BotBase(Base):
         self.bot.forever(events, until=until)
         self.end.set()
         self.bot.listener.join(10)
+        self.bot.talker.join(10)
 
     def make_bot(self):
         return telegram.Bot(self.api, self.store, self.configs, OWNER, clock=lambda: self.now, say=self.log.append,
-                            ask=self.ask)
+                            ask=self.ask, talker_agents=lambda store, steps: self.talk)
 
     def push(self, sender=OWNER, **content):
         self.state["updates"].append({"update_id": len(self.state["updates"]) + 1, "message": {
@@ -1777,7 +1785,7 @@ class BotPlanTests(BotBase):
 
     def make_plan_bot(self):
         return telegram.Bot(self.api, self.store, [self.config], OWNER, clock=lambda: self.now, say=self.log.append,
-                            ask=self.ask)
+                            talker_agents=lambda store, steps: self.talk, ask=self.ask)
 
     def send_form(self):
         self.push(text=BUG_FORM)
