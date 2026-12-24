@@ -74,6 +74,7 @@ INTERRUPTED = "Lần làm trước bị ngắt giữa chừng. Chưa có gì tha
 WRITE_INTERRUPTED = ("Bị ngắt trong lúc ghi vào Notion, nên có thể đã ghi một phần. Xem trang trong Notion trước. "
                      "Nút Try again đọc lại Notion rồi soạn thay đổi mới.")
 STEP = {
+    "english": "{id}: đang dịch task sang tiếng Anh kỹ thuật (ASD-STE100).",
     "research": "{id}: đang nghiên cứu code. Chưa sửa gì.",
     "plan": "{id}: đang viết spec và plan. Chưa sửa gì.",
     "review": "{id}: đang phản biện plan để tìm lỗi. Chưa sửa gì.",
@@ -86,7 +87,7 @@ STEP = {
     "notion": "{id}: đang đọc Notion và soạn thay đổi. Chưa ghi gì.",
     "write": "{id}: đang ghi thay đổi bạn đã duyệt vào Notion.",
 }
-STEP_NAMES = {"intake": "đọc tin", "research": "nghiên cứu", "plan": "viết plan", "review": "phản biện plan",
+STEP_NAMES = {"intake": "đọc tin", "english": "viết tiếng Anh", "research": "nghiên cứu", "plan": "viết plan", "review": "phản biện plan",
               "build": "sửa code", "verify": "đối chiếu yêu cầu", "browser": "thử trình duyệt",
               "report": "viết báo cáo", "check": "chạy lệnh kiểm tra", "read": "đọc tin", "compare": "so các task",
               "revise": "sửa task", "web": "tìm trên web", "research_web": "tìm trên web", "notion": "soạn thay đổi Notion",
@@ -645,7 +646,9 @@ def result_card(row: dict) -> str:
               + ("" if item["passed"] else "\n" + item["output"][-400:]) for item in result["checks"]]
     steps = [f"Bước {item['number']}: {'làm một phần' if item['state'] == 'partly' else 'chưa làm'}. {item['note']}"
              for item in result["report"]["steps"] if item["state"] != "done"]
+    # The report is in English for the app. The phone gets the words for the owner. An old report has one language.
     verdict, summary = result.get("verification"), result.get("summary")
+    summary = (summary or {}).get("owner") or summary
     states = {"met": "Đạt", "not_met": "KHÔNG ĐẠT", "cannot_tell": "Chưa rõ"}
     needs = [f"{states[item['state']]}: {item['id']}. {item['evidence']}" for item in (verdict or {}).get("requirements", [])]
     faults = [item["problem"] for item in (verdict or {}).get("problems", []) if item["effect"] != "minor"]
