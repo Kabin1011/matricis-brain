@@ -29,7 +29,7 @@ HELP = ("Gửi hoặc chia sẻ tin của sếp vào đây: chữ, ảnh chụp,
         "/forms: hai mẫu để sếp điền (báo lỗi, đề xuất thay đổi).\n"
         "/repos: các repo để giao task, ẩn hoặc hiện.\n"
         "/compare: so lại ngay các task đang mở (tôi cũng tự so khi có task mới).\n\n"
-        "Muốn sửa một thẻ, hoặc trả lời câu hỏi của nó: trả lời (reply) vào thẻ.\n"
+        "Muốn sửa một thẻ: trả lời (reply) vào thẻ, nói cần sửa gì.\n"
         "Tôi chỉ sửa code sau khi bạn duyệt plan, và chỉ ghi vào Notion sau khi bạn duyệt thay đổi.")
 # The menu of Telegram.
 COMMANDS = (("tasks", "Show the open tasks"), ("ask", "Ask Claude a question"),
@@ -187,7 +187,7 @@ def _card(row: dict, scale: float) -> str:
 
 
 def _answers(note: str) -> str:
-    return note.replace("Question: ", "").replace("\nAnswer: ", " Trả lời: ").replace(open_questions.DECIDE_TEXT, "bạn để tôi tự quyết")
+    return note.replace("Question: ", "").replace("\nAnswer: ", " Trả lời: ").replace(open_questions.DECIDE_TEXT, "để tôi tự quyết")
 
 
 def task_id(number: int) -> str:
@@ -372,7 +372,7 @@ def talk(row: dict) -> str:
         lines += ["", "Đọc ở:"] + [f"• {place['path']}{':' + str(place['line']) if place['line'] else ''}" for place in row["places"]]
     if row.get("commit"):
         lines += ["", f"Theo code của {row['repo']} ở {row['commit']}."
-                  + (" Bản trên GitHub mới hơn: chạy git fetch rồi hỏi lại nếu cần." if row.get("old") else "")]
+                  + (" Không lấy được bản mới nhất từ GitHub, nên bản này có thể cũ." if row.get("old") else "")]
     return "\n".join(lines)
 
 

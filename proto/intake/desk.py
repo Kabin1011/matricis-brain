@@ -124,12 +124,22 @@ class Desk:
             self._own_answer(waits["key"], waits["index"], text)
         elif self_made and talk.wants_list(text):
             self.status()
+        elif self_made and len(text) <= talk.LONGEST_TYPED and (item := self._named_task(text)):
+            # Only the owner knows the ids, so this is not a message of the requester.
+            self._ask(text, message, update_id, sure=True, about=item["id"], key=item["key"], change=item["key"][0] in "dp"
+                      and board.is_open(board.find(self.store, item["key"])))
         elif self_made and talk.is_question(text):
             self._ask(text, message, update_id)
         else:
             return False
         self._expect({})
         return True
+
+    def _named_task(self, text: str) -> dict | None:
+        """Return the open task that a text names, if it is only one."""
+        names = talk.named(text)
+        found = [item for item in board.open_work(self.store) if item["id"] in names]
+        return found[0] if len(names) == len(found) == 1 else None
 
     def _expect(self, what: dict) -> None:
         """Remember what the next text of the owner is for."""

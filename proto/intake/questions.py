@@ -13,7 +13,7 @@ import model
 from store import Store
 
 OWN, OPTION, DECIDE, REQUESTER = "own", "option", "decide", "requester"
-DECIDE_TEXT = "Decide. Choose the answer that agrees with the request and the code, and write your choice down."
+DECIDE_TEXT = "You decide. Write your choice down."
 # The start of a note with answers. The task keeps the answers as words of the owner.
 NOTE = ("The owner answered open questions. Obey each answer: put it in the task, and remove its question. Keep each question "
         "that is not in this list, with the same words. The answers:\n")
@@ -90,6 +90,11 @@ def note(row: dict, answers: dict[int, dict]) -> str:
                             for text, answer in pairs)
 
 
+def pairs(text: str) -> list[str]:
+    """Return each question with its answer from a note."""
+    return ["Question: " + part.strip() for part in text.removeprefix(NOTE).split("Question: ") if part.strip()]
+
+
 def old(store: Store) -> list[str]:
     """Return the open tasks and plans whose questions have no options field."""
     found = []
@@ -116,6 +121,6 @@ def clarify(store: Store, key: str, ask) -> bool:
     if len(after) != len(before) or not board.is_open(now) or board.questions(now) != before:
         return False
     # The words for the requester stay as they were. The program decides which question stops the work.
-    store.set_questions(key, [dict(new, blocking=item["blocking"], send=item.get("send") or item["text"])
+    store.set_questions(key, [{**item, **new, "blocking": item["blocking"], "send": item.get("send") or item["text"]}
                               for new, item in zip(after, before)])
     return True

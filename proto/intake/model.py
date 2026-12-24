@@ -20,7 +20,8 @@ _QUESTION = {
 # Each prompt that writes questions has these rules. An old question has "text" and "blocking" only.
 QUESTION_RULES = """The owner reads a question on a phone, away from the computer, and did not read the code. The fields of a question:
 - "text": one question in simple Vietnamese, 25 words or fewer. Describe the screen and what a person does on it. Do not
-  use names of files, functions, routes or commits. Do not put two questions in one: use options that cover both.
+  use names of files, functions, routes or commits. Write "bạn" for the owner and "người yêu cầu" for the requester, who saw
+  the problem. Do not use the "m" and "t" of a chat. Do not put two questions in one: use options that cover both.
 - "why": one short Vietnamese sentence that says what the answer changes in the work.
 - "options": 2 to 4 possible answers in Vietnamese, 10 words or fewer each. Each one gives different work. Put the most
   probable one first. Use an empty list when the answer is a free text. Do not add "other" or "you decide".

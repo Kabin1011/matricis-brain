@@ -995,6 +995,7 @@ class Bot:
             self._idle()
         self._ended.set()
         self.talker.stop()
+        self.talker.join(5)  # Its store must be closed. A long call of Claude can continue after this time.
 
     def _tell_news(self) -> None:
         """Tell the owner one time about the new functions. The message also puts the two buttons below the text box."""

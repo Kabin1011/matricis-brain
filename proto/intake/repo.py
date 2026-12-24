@@ -113,6 +113,23 @@ def base(repo: Path, text: str, ref: str) -> str:
     return ref
 
 
+def newest(repo: Path, ref: str, folder: Path) -> tuple[Path, str]:
+    """Get the branches of the remote repository into a repository of the bot in `folder`. Return its place and the ref.
+
+    The local copy of the owner can be some weeks old. This does not change it: the new objects go into `folder` only.
+    """
+    if not ref.startswith("origin/"):
+        return repo, ref  # The owner selected a local ref, so the local copy is correct.
+    if not (folder / "HEAD").is_file():
+        folder.mkdir(parents=True, exist_ok=True)
+        git(folder, "init", "-q", "--bare")
+        objects = (repo / git(repo, "rev-parse", "--git-path", "objects")).resolve()
+        (folder / "objects" / "info" / "alternates").write_bytes(objects.as_posix().encode() + b"\n")
+    git(folder, "fetch", "-q", "--no-tags", "--prune", "--no-auto-gc", git(repo, "remote", "get-url", "origin"),
+        "+refs/heads/*:refs/heads/*", timeout=120)
+    return folder, "refs/heads/" + ref.removeprefix("origin/")
+
+
 def is_old(repo: Path, ref: str, commit: str) -> bool:
     """Return True when the remote branch has a different commit than the local copy of it."""
     if not ref.startswith("origin/"):
