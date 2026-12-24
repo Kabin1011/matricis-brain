@@ -46,11 +46,33 @@ def change(**given):
     return {"page_id": PAGE, "command": "update_properties", "properties": {"Status": "Done", "Due": None}, **given}
 
 
+def said(*changes, **more):
+    """Return the words of the model about its calls."""
+    return {"title": "Đổi Notion", "place": "", "changes": list(changes), "question": "", "asks_place": False, "choices": [], **more}
+
+
 def proposal(*changes, question="", read=PAGE_LINK):
     trace = [call(notion.PREFIX + "fetch", {"id": PAGE}, f"The page {read}")]
     trace += [call(notion.PREFIX + "update-page", given, "refused", True, number) for number, given in enumerate(changes, 1)]
     words = [{"page": "Fix login", "url": PAGE_LINK, "now": "Status: Doing"} for _ in changes]
-    return {"title": "Chuyển Fix login sang Done", "changes": words, "question": question}, trace
+    return said(*words, title="Chuyển Fix login sang Done", question=question), trace
+
+
+SOURCE, HOME, TEAM = "a" * 32, "b" * 32, "c" * 32
+SPRINT_LINK, HOME_LINK = f"https://app.notion.com/p/{'d' * 32}?pvs=204", f"https://app.notion.com/p/{HOME}?pvs=204"
+# The same form as the results of the connector.
+READ_PLACES = [
+    call(notion.PREFIX + "list-pages", {"source": "recent"}, json.dumps({"results": [{"type": "page", "url": HOME_LINK, "title": "Shop Team"}]})),
+    call(notion.PREFIX + "get-teams", {}, json.dumps({"joinedTeams": [{"type": "team", "id": TEAM, "name": "Shop HQ"}], "otherTeams": []})),
+    call(notion.PREFIX + "fetch", {"id": SPRINT_LINK}, json.dumps({"title": "Sprint Work", "url": SPRINT_LINK, "text":
+         f'<data-source url="collection://{SOURCE}" database-url="{SPRINT_LINK}">\nThe title of this Data Source is: Sprint Work\n'})),
+]
+
+
+def new_page(place="", parent=None, title="thử Matricis", **more):
+    given = {"pages": [{"properties": {"title": title}, "content": "xin chào"}], "allow_async": True, **({"parent": parent} if parent else {})}
+    trace = [*READ_PLACES, call(notion.PREFIX + "create-pages", given, "refused", True, 9)]
+    return said({"page": "", "url": "", "now": ""}, place=place, **more), trace
 
 
 class Server(base.TelegramServer):
@@ -449,7 +471,114 @@ class NotionTests(ErrandBase):
 
     def test_write_before_the_approval_is_an_error(self):
         with self.assertRaisesRegex(claude_cli.ClaudeError, "before the approval"):
-            errands.proposal([], [call(notion.PREFIX + "update-page", change(), "ok")])
+            errands.proposal(said(), [call(notion.PREFIX + "update-page", change(), "ok")], "")
+
+    def ask_for(self, text, result):
+        self.ask.results = [result]
+        self.send(f"/notion {text}")
+        return max(self.store.errands("waiting"), key=lambda row: row["number"])
+
+    def test_new_page_without_a_place_gives_a_question(self):
+        """Regression: the bot put the page at a place that the owner did not choose, and the owner could not find it."""
+        text = "tạo ra 1 trang mới trên notion tên thử Matricis"
+        for given in (new_page(), new_page('""'), new_page("trên notion"), new_page("Sprint Work", {"data_source_id": SOURCE})):
+            with self.subTest(place=given[0]["place"]):
+                row = self.ask_for(text, given)
+                self.assertEqual((row["calls"], row["question"], row["ask_place"]), ([], errands.WHERE, True))
+                self.assertNotIn(f"write:{row['number']}", self.keys())
+        self.assertEqual(row["choices"], [{"name": "Sprint Work", "url": SPRINT_LINK}], "the guess of the model is a choice only")
+        self.assertEqual(self.keys(), ["choose:4:0", "choose:4:1", "refuse:4"])
+
+    def test_button_answers_the_question_about_the_place(self):
+        asked = said(question="Lưu ở đâu?", asks_place=True, choices=[
+            {"name": "x", "url": SPRINT_LINK}, {"name": "Shop", "url": HOME_LINK}, {"name": "Invented", "url": f"https://www.notion.so/{'e' * 32}"}])
+        row = self.ask_for("tạo trang thử Matricis", (asked, READ_PLACES))
+        self.assertEqual([item["name"] for item in row["choices"]], ["Sprint Work", "Shop Team"], "the names come from Notion")
+        self.assertIn("bấm nút hoặc reply", self.texts()[-1])
+        self.step("choose:1:0", new_page("Sprint Work", {"data_source_id": SOURCE}))
+        row = self.store.errand(2)
+        self.assertIn(f"Nơi lưu: Sprint Work {SPRINT_LINK}", self.ask.calls[-1]["text"])
+        self.assertEqual((row["state"], row["calls"][0]["place"], row["calls"][0]["url"]), ("waiting", "Sprint Work", SPRINT_LINK))
+        self.assertIn(f'Nơi lưu: <a href="{SPRINT_LINK}">Sprint Work</a>', self.texts()[-1])
+        self.step("choose:1:1")
+        self.assertEqual(self.texts()[-1], cards.CLOSED, "the old question is closed")
+
+    def test_button_for_a_private_page(self):
+        self.ask_for("tạo trang thử Matricis", new_page())
+        self.step("choose:1:0", new_page("trang riêng (private)"))
+        self.assertEqual(self.store.errand(2)["calls"][0]["place"], notion.PRIVATE)
+        self.assertIn("Nơi lưu: mục Private", self.texts()[-1])
+
+    def test_place_in_the_words_of_the_owner(self):
+        for text, place, parent, name in [
+            ("tạo trang thử trong sprint work", "Sprint Work", {"data_source_id": SOURCE}, "Sprint Work"),
+            ("tạo trang thử ở Shop Team", "ở Shop Team", {"page_id": HOME}, "Shop Team"),
+            ("tạo trang thử ở teamspace Shop HQ", "teamspace Shop HQ", {"teamspace_id": TEAM}, "Shop HQ"),
+            ("tạo trang thử trong Sprint Work", "", {"data_source_id": SOURCE}, "Sprint Work"),
+            ("tạo 1 trang riêng tên thử", "trang riêng", None, notion.PRIVATE),
+            ("create a private page named test", "", None, notion.PRIVATE),
+        ]:
+            with self.subTest(place=place):
+                self.assertEqual([item["place"] for item in self.ask_for(text, new_page(place, parent))["calls"]], [name])
+        row = self.ask_for("tạo trang thử ở Shop Team", new_page("Shop Team"))
+        self.assertEqual((row["calls"], row["ask_place"]), ([], True), "the owner named a place, but the call has none")
+
+    def test_lost_words_of_the_name_come_back(self):
+        """Regression: the owner wrote "tên thử Matricis", and the model made the page "Matricis"."""
+        for words, title, name in [
+            ("tạo trang tên thử Matricis, nội dung: xin chào", "Matricis", "thử Matricis"),
+            ("tạo trang tên là Thử Matricis trong Sprint Work", "Matricis", "Thử Matricis"),
+            ('create a page called "test Matricis" on Shop Team', "Matricis", "test Matricis"),
+            ("tạo trang tên trang là Matricis", "Matricis", "Matricis"),
+            ("đặt tên cho nó là Matricis", "Matricis", "Matricis"),
+            ("tạo trang tên Matricis cho team", "Matricis", "Matricis"),
+            ("tạo trang tên thử Matricis", "Ghi chú", "Ghi chú"),
+            ("trang A tên thử X, trang B tên thử Y", "X", "X"),
+            ("tạo trang ghi chú họp", "họp", "họp"),
+        ]:
+            with self.subTest(words=words):
+                made = {"tool": notion.PREFIX + "create-pages", "input": {"pages": [{"properties": {"Work Item": title, "Status": "Done"}}]}}
+                notion.keep_name(made, words)
+                self.assertEqual(made["input"]["pages"][0]["properties"], {"Work Item": name, "Status": "Done"})
+        row = self.ask_for("tạo trang tên thử Matricis ở Shop Team", new_page("Shop Team", {"page_id": HOME}, title="Matricis"))
+        self.assertIn("Tên trang: thử Matricis", self.texts()[-1])
+        self.assertEqual(notion.title(row["calls"][0]), "thử Matricis")
+
+    def test_note_about_the_workspace_can_name_the_place(self):
+        self.send("/notion nhớ: trang mới để ở Shop Team")
+        self.assertEqual(len(self.ask_for("tạo trang thử", new_page("Shop Team", {"page_id": HOME}))["calls"]), 1)
+
+    def test_report_of_the_bot_names_no_place(self):
+        self.push(text="/tim phí?")
+        self.ask.results = [(answer(answer="Xem Sprint Work"), [])]
+        self.bot.step()
+        self.step("tonotion:1", new_page("Sprint Work", {"data_source_id": SOURCE}))
+        self.assertEqual((self.store.errand(2)["calls"], self.store.errand(2)["ask_place"]), ([], True))
+
+    def test_written_page_has_a_button_that_opens_it(self):
+        row = self.ask_for("tạo trang thử Matricis ở Shop Team", new_page("Shop Team", {"page_id": HOME}))
+        self.assertNotIn("allow_async", row["calls"][0]["input"], "in the background, Notion gives no address")
+
+        def run(folder):
+            self.guard(folder, {"tool_name": notion.PREFIX + "create-pages", "tool_use_id": "t1"})
+            return {"done": True}, [dict(call(notion.PREFIX + "create-pages", {}, json.dumps({"pages": [{"url": PAGE_LINK}]})), id="t1")]
+
+        row = self.approve(run)
+        self.assertEqual((row["state"], row["calls"][0]["made"], row["calls"][0]["url"]), ("done", PAGE_LINK, HOME_LINK))
+        self.assertEqual(self.keys(), [PAGE_LINK])
+        two = {**row, "calls": [row["calls"][0], {**row["calls"][0], "made": HOME_LINK, "input": {"pages": [{"properties": {"Work Item": "x"}}]}}]}
+        self.assertEqual([line[0]["text"] for line in cards.open_buttons(two)], ["Mở: thử Matricis", "Mở: trang mới"])
+        for text in ("Tên trang: thử Matricis", "Nơi lưu: <a", "Shop Team"):
+            self.assertIn(text, self.texts()[-1])
+
+    def test_names_come_from_the_results(self):
+        page = json.dumps({"title": "Shop Team", "url": HOME_LINK, "text":
+                           f'<database url="{SPRINT_LINK}" data-source-url="collection://{SOURCE}" inline="false">\nSprint Work\n</database>\n<database url="x" />'})
+        search = json.dumps({"results": [{"id": PAGE, "title": "Fix login", "url": PAGE_LINK, "path": "Shop Team / Sprint Work"}]})
+        names = notion.known([call(notion.PREFIX + "fetch", {"id": HOME}, page), call(notion.PREFIX + "search", {}, search),
+                              call(notion.PREFIX + "fetch", {"id": TEAM}, page, True), call(notion.PREFIX + "fetch", {}, "[1]")])
+        self.assertEqual(names, {HOME: ("Shop Team", HOME_LINK), "d" * 32: ("Sprint Work", SPRINT_LINK), SOURCE: ("Sprint Work", SPRINT_LINK),
+                                 PAGE: ("Shop Team / Sprint Work / Fix login", PAGE_LINK)})
 
     def test_answer_makes_a_new_proposal(self):
         self.do(question="Trang nào: A hay B?")
@@ -498,7 +627,7 @@ class NotionTests(ErrandBase):
         for name, given, words in [
             ("create-comment", {"page_id": PAGE, "markdown": "Xong"}, ("Thêm bình luận", ["Xong"])),
             ("create-pages", {"pages": [{"properties": {"title": "A", "Tags": ["x", "y"]}, "content": "B"}]},
-             ("Tạo 1 trang mới", ["title: A", "Tags: x, y", "Nội dung: B", "Nơi lưu: trang riêng của bạn"])),
+             ("Tạo 1 trang mới", ["Tên trang: A", "Tags: x, y", "Nội dung: B"])),
             ("update-page", change(command="update_content", content_updates=[{"old_str": "a", "new_str": ""}]), ("Sửa chữ trong trang", ["a -> (xoá)"])),
         ]:
             self.assertEqual(notion.show({"tool": notion.PREFIX + name, "input": given}), words)

@@ -546,7 +546,7 @@ class Bot:
             if action != "trust" and not refused:
                 self._list_repos()
             return
-        if action in SLOW + ("inbox", "move", "go", "web", "notion", "clear", "todraft", "toplan") + NEXT_WORK:
+        if action in SLOW + ("inbox", "move", "choose", "go", "web", "notion", "clear", "todraft", "toplan") + NEXT_WORK:
             self._reply(query)  # Answer first. Telegram shows an error on the phone when the answer comes late.
         if action == "inbox":
             self._read(value)
@@ -555,6 +555,11 @@ class Bot:
         elif action == "move":
             number, _, name = value.partition(":")
             self._note("move", int(number), name)
+        elif action == "choose":
+            number, _, index = value.partition(":")
+            row = self.store.errand(int(number))
+            waits = row is not None and row["state"] == "waiting"
+            self._note("again", int(number), errands.choice_note(row, int(index))) if waits else self._send(cards.CLOSED)
         elif action in cards.ERRANDS_OF_INBOX:
             self._errand_of_inbox(cards.ERRANDS_OF_INBOX[action])
         elif action == "clear":

@@ -123,6 +123,7 @@
 
 .note { display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: end; gap: 8px; margin-top: 28px; }
 .note label { grid-column: 1 / -1; font-weight: 600; }
+.answers { display: flex; flex-wrap: wrap; gap: 8px; margin: 12px 0; }
 .again { display: flex; align-items: baseline; gap: 12px; }
 .again .button { flex: none; }
 
@@ -896,11 +897,27 @@ function research(body) {
     cards("Next work", many(body.next).map(text => card("box", "", text))),
   ];
 }
-function changesOf(body) {
+// One button for each page that can answer the question. The bot sends the same buttons to Telegram.
+function answers(errand) {
+  const body = errand.body, order = orders.get(orderKey(errand)), place = body.ask_place;
+  if (!app || errand.state !== "waiting" || errand.step) return null;
+  const answer = (text, note) => {
+    const item = el("button", { class: "button", type: "button", onclick: () => give(errand, "again", errand.number, { note }) }, text);
+    item.disabled = !botRuns || Boolean(order && order.waits);
+    return item;
+  };
+  const buttons = many(body.choices).map(item => answer(item.name, (place ? "Place: " : "Page to change: ") + item.name + " " + item.url));
+  if (place) buttons.push(answer("Private page", "Place: private page"));
+  return buttons.length ? el("div", { class: "answers" }, buttons) : null;
+}
+function changesOf(errand) {
+  const body = errand.body;
   return [
     body.question ? cards("Needs an answer", [card("stop", "stops", body.question)]) : null,
+    answers(errand),
     many(body.calls).map((call, index) => el("section", { class: "change" }, el("h4", null, index + 1 + ". " + (CALLS[call.tool.split("notion-").pop()] || call.tool) + (CALL_STATES[call.state] ? ". " + CALL_STATES[call.state] : "")),
-      call.page || call.url ? el("p", null, web(call.url, call.page || "Open the page")) : null, call.now ? el("p", { class: "muted" }, (call.state === "open" ? "Now: " : "Before: ") + call.now) : null,
+      call.made ? el("p", null, web(call.made, "Open in Notion")) : null,
+      call.place ? el("p", null, "Place: ", web(call.url, call.place === "private" ? "your private section. No other person can see the page yet." : call.place)) : call.page || call.url ? el("p", null, web(call.url, call.page || "Open in Notion")) : null, call.now ? el("p", { class: "muted" }, (call.state === "open" ? "Now: " : "Before: ") + call.now) : null,
       call.result ? el("p", { class: "bad" }, call.result) : null, input(call.input))),
   ];
 }
@@ -910,7 +927,7 @@ function drawErrand(errand) {
     el("h3", null, errand.title), el("p", null, errand.note),
     el("div", { class: "facts muted" }, [[KINDS[errand.kind][0], KINDS[errand.kind][1]], ["clock", "Changed " + when(errand.changed)]].map(([mark, text]) => el("span", null, icon(mark), text))),
     body.error ? cards("Error", [card("alert", "fail", body.error)]) : null,
-    body.findings ? research(body) : body.calls ? changesOf(body) : null,
+    body.findings ? research(body) : body.calls ? changesOf(errand) : null,
     cards("Warnings", many(body.warnings).map(text => card("alert", "warning", text))),
     note, el("div", { class: "columns" }, el("div", null, costs(body))),
   ]);

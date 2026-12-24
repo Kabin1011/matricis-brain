@@ -88,6 +88,10 @@ try {
     Write-Host '== first install'
     Assert ((Invoke-Program $Setup '--quiet') -eq 0) 'the setup program succeeds'
     Assert ((Get-Health).version -eq $Version) "the daemon has version $Version"
+    foreach ($file in $Setup, (Join-Path $bin 'matricis-tray.exe')) {
+        $properties = (Get-Item $file).VersionInfo
+        Assert ($properties.FileVersion -eq $Version -and $properties.FileVersionRaw -eq "$Version.0") "the properties of $(Split-Path $file -Leaf) show the version"
+    }
     Wait-For 'the app runs' { Get-App }
     Assert (Test-Path (Join-Path $bin 'intake\intake.py')) 'the bot is installed'
     Assert (Select-String -Quiet 'matricis-hook.exe' $env:MATRICIS_CLAUDE_SETTINGS) 'Claude Code has the hooks'

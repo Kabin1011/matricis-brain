@@ -34,6 +34,7 @@ ERRANDS_OF_INBOX = {"web": "research", "notion": "notion"}
 ERRAND_HELP = {
     "research": "Gõ câu hỏi ngay sau lệnh. Ví dụ: /tim nên dùng Stripe hay Paddle cho SaaS ở Úc?",
     "notion": ("Gõ việc cần đổi ngay sau lệnh. Ví dụ: /notion chuyển task đăng nhập sang Done\n\n"
+               "Tạo trang mới thì nói luôn chỗ lưu. Ví dụ: /notion tạo trang Ghi chú họp trong Sprint. Không nói thì tôi hỏi lại.\n\n"
                "Để tôi khỏi hỏi lại, ghi chú một lần. Ví dụ: /notion nhớ: task của tôi ở database Sprint, người làm là An"),
 }
 REMEMBERED = "Đã nhớ cho mọi lần cập nhật Notion sau này:\n{note}\n\nGõ /notion nhớ: để xoá."
@@ -430,8 +431,10 @@ def _notion(row: dict, scale: float) -> list[str]:
     lines = []
     for call in row["calls"]:
         what, details = notion.show(call)
-        page = escape(_cut(call["page"] or "Xem trang", max(20, int(80 * scale))))
-        page = f"<a href=\"{escape(call['url'])}\">{page}</a>" if call["url"] else page if call["page"] else ""
+        words = notion.place(call) or call["page"]
+        page = escape(_cut(words or "Xem trang", max(20, int(80 * scale))))
+        page = f"<a href=\"{escape(call['url'])}\">{page}</a>" if call["url"] else page if words else ""
+        page = f"Nơi lưu: {page}" if call.get("place") else page
         done = f"[{CALL_STATE[call['state']]}] " if CALL_STATE[call["state"]] else ""
         lines += ["", f"<b>{call['number'] + 1}. {done}{escape(what)}</b>", *([page] if page else [])]
         lines += [f"{'Hiện tại' if call['state'] == 'open' else 'Trước đó'}: {escape(_cut(call['now'], int(200 * scale)))}"] if call["now"] else []
@@ -440,8 +443,27 @@ def _notion(row: dict, scale: float) -> list[str]:
     if row["state"] == "waiting" and (scale < 1 or notion.long(row["calls"])):
         lines += ["", "<b>Nội dung dài hơn thẻ này. Đọc file đi kèm trước khi duyệt.</b>"]
     if row.get("question"):
-        lines += ["", f"<b>Cần bạn trả lời (reply vào thẻ này)</b>\n{escape(_cut(row['question'], 600))}"]
+        way = "bấm nút hoặc reply" if choice_buttons(row) else "reply"
+        lines += ["", f"<b>Cần bạn trả lời ({way} vào thẻ này)</b>\n{escape(_cut(row['question'], 600))}"]
     return lines + _list("Cảnh báo", row.get("warnings", []), 4, 160)
+
+
+def choice_buttons(row: dict) -> list[list[dict]]:
+    """Return a button for each page that can answer the question. The last one is for a private page."""
+    names = [item["name"] for item in row.get("choices", [])] + (["Trang riêng (Private)"] if row.get("ask_place") else [])
+    # The end of a path says more than its start.
+    return [[_button(name if len(name) <= 48 else "…" + name[-47:], "choose", f"{row['number']}:{index}")] for index, name in enumerate(names)]
+
+
+def open_buttons(row: dict) -> list[list[dict]]:
+    """Return a button that opens each changed page in Notion."""
+    links = {}
+    for call in row["calls"]:
+        if call["state"] == "done" and (link := call.get("made") or call["url"]):
+            links.setdefault(link, notion.title(call) if notion.new_pages(call) else call["page"])
+    if len(links) == 1:
+        return [[{"text": "Mở trong Notion", "url": link}] for link in links]
+    return [[{"text": _cut(f"Mở: {name or 'trang trong Notion'}", 48), "url": link}] for link, name in links.items()]
 
 
 def errand_buttons(row: dict) -> dict:
@@ -451,10 +473,13 @@ def errand_buttons(row: dict) -> dict:
     elif row["state"] == "waiting":
         if any(call["state"] == "open" for call in row["calls"]):
             keys.append([_button("Duyệt, ghi vào Notion", "write", number)])
+        keys += choice_buttons(row)
         keys.append([_button("Bỏ", "refuse", number)])
     elif row["state"] == "done" and row["kind"] == "research":
         keys = [[_button("Tạo task code", "totask", number), _button("Lưu vào Notion", "tonotion", number)]]
         keys += [[_button("Câu trả lời cho sếp", "tellerrand", number)]] if row["reply"] else []
+    elif row["state"] == "done":
+        keys = open_buttons(row)
     return {"inline_keyboard": keys}
 
 

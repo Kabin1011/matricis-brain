@@ -56,7 +56,7 @@ The laptop needs no change for this. On mains power it does not sleep, also with
 
 The bot uses the Notion connector of the owner's Claude account. It has no token of Notion.
 
-1. The step that prepares can use five tools that read. The write tools are visible, but Claude Code refuses them. The
+1. The step that prepares can use seven tools that read. The write tools are visible, but Claude Code refuses them. The
    program takes the input of the refused calls as the proposal. Thus the card shows the real input, not a description.
 2. The program removes a proposal when the step did not read its target, or when the command can delete content.
 3. After the approval, a second call gets the write tools of the approved changes only. A hook
@@ -64,9 +64,20 @@ The bot uses the Notion connector of the owner's Claude account. It has no token
    model. When the hook has an error, Claude Code stops the call.
 4. When the connection breaks after a call, the card says "sent, result not known". The bot does not send it again.
 
+A new page needs a place, and the place is the choice of the owner:
+
+- The model copies the words that name the place. The program looks for these words in the request, in the later answers of
+  the owner, and in the note about the workspace. When they are not there, the program removes the proposal and asks.
+  Thus the rule does not depend on the model. A report that the bot itself made cannot name a place.
+  The model can also forget to copy the words. Then the name of the place from Notion must be in the text of the owner.
+- The program puts back the first words of a name when the model left them out ("Matricis" for "thử Matricis").
+- The question has one button for each place that can fit, and one for a private page. A text answer is also possible.
+- The card shows the name of the place from the results of Notion, not from the words of the model.
+- After the write, a button on the card opens the page.
+
 ## Tests
 
-- 179 tests of the bot pass, 47 of them new. They use fake models and a local copy of the Bot API over real HTTP.
+- 188 tests of the bot pass, 56 of them new. They use fake models and a local copy of the Bot API over real HTTP.
 - A test in a browser used the real daemon, the real bot without Telegram, and prepared answers of the models:
   research from the inbox, a new request for Notion, the approval, an error and a rejection.
 - A live test on the owner's laptop used the real Claude Code and the real Notion connector. No page changed.
@@ -93,9 +104,16 @@ A second run gave eight requests for Notion to Haiku and to Sonnet. A separate s
 Haiku now does this step first. Most questions asked for the database, so the owner can keep a note one time:
 `/notion nhớ: my tasks are in the database X`. Each request ran one time, so this comparison is a hint and not a proof.
 
+A third run tested the place of a new page: 23 requests with Haiku and the real workspace, in two rounds. Nothing was written.
+In the second round, 13 of 13 requests gave the correct place or the correct question, in 4 to 12 s and for less than
+0.01 USD each. In 2 of 13 the title lost its first word, so the program now repairs this.
+
 ## Limits
 
-- A real write to Notion was not tested. It needs the approval of the owner.
+- The owner approved the first real write on 2026-12-24, with version 0.1.13. The page was correct in Notion, but the owner
+  could not find it: the link was behind one word, and nobody had asked for the place. The title also lost one word.
+  The rules for the place come from this test.
+- The program proves that the owner named a place. It does not prove that the model found the correct one. The card shows it.
 - The new buttons were not used on a phone with the real Telegram.
 - The bot still does one job at a time. It answers at once, but a second task waits.
 - The bot cannot read voice messages. The microphone key of the phone keyboard gives text.
