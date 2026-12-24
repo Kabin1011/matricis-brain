@@ -185,6 +185,18 @@ def save(folder: Path, message: str) -> str:
     return git(folder, "rev-parse", "HEAD")
 
 
+def github(folder: Path, *args: str, text: str = "") -> str:
+    """Run the GitHub command line. It uses the sign-in of the owner."""
+    env = dict(os.environ, GH_PROMPT_DISABLED="1", GH_NO_UPDATE_NOTIFIER="1")
+    try:
+        done = subprocess.run(["gh", *args], cwd=folder, input=text.encode(), capture_output=True, timeout=120, env=env)
+    except (subprocess.TimeoutExpired, FileNotFoundError) as error:
+        raise RepoError(f"gh {args[0]}: {error}") from error
+    if done.returncode:
+        raise RepoError(f"gh {args[0]}: {done.stderr.decode('utf-8', 'replace').strip()[:300]}")
+    return done.stdout.decode("utf-8", errors="replace").strip()
+
+
 def push(folder: Path, branch: str) -> None:
     """Send the new branch to the remote repository. It never forces."""
     git(folder, "push", "-q", "origin", f"refs/heads/{branch}:refs/heads/{branch}", timeout=300)

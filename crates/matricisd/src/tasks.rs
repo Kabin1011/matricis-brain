@@ -4,7 +4,9 @@
 //! - The bot is the only writer of `intake.db`. This module opens the file with read-only access.
 //! - The text of a task goes only to the page. It never goes to `matricis.db` or to a log.
 //! - The chat messages, the quotes and the pictures stay in `intake.db`. The page does not get them.
-//! - The bot can be older than this program. A missing file or a missing `plan` table is not an error.
+//!   For this reason, the page does not get the fields `request` and `before` of an errand.
+//! - The bot can be older than this program. A missing file, a missing `plan` table or a missing `errand` table is
+//!   not an error.
 
 use rusqlite::{Connection, OpenFlags, OptionalExtension};
 use serde_json::{json, Value};
@@ -13,6 +15,7 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 /// The page shows the newest tasks only.
 const MAX_TASKS: usize = 200;
+const MAX_ERRANDS: usize = 50;
 /// Time that a read waits for the bot, in milliseconds.
 const BUSY_MS: u64 = 500;
 /// The bot writes the time each 15 s. After this time without a new value, the bot does not run.
@@ -124,6 +127,99 @@ fn repeats(conn: &Connection, draft: i64) -> Result<Vec<Value>, String> {
     Ok(found)
 }
 
+/// Fields of an errand that hold words of the chat, or that the page does not use.
+const PRIVATE_ERRAND: [&str; 3] = ["request", "before", "pictures"];
+
+/// Return the errands (web research and changes in Notion), newest first. The list has all details of each one.
+fn errands(conn: &Connection, bot: &Value) -> Result<Vec<Value>, String> {
+    let mut stmt = conn
+        .prepare(
+            "SELECT id, kind, state, body, changed FROM errand WHERE state <> 'replaced' ORDER BY id DESC LIMIT ?1",
+        )
+        .map_err(text_error)?;
+    let rows = stmt
+        .query_map([MAX_ERRANDS as i64], |row| {
+            Ok((
+                row.get::<_, i64>(0)?,
+                row.get::<_, String>(1)?,
+                row.get::<_, String>(2)?,
+                parse(row.get(3)?),
+                row.get::<_, f64>(4)?,
+            ))
+        })
+        .map_err(text_error)?;
+    let mut found = Vec::new();
+    for row in rows {
+        let (number, kind, state, mut body, changed) = row.map_err(text_error)?;
+        let letter = if kind == "notion" { "N" } else { "R" };
+        let id = format!("{letter}-{number:04}");
+        let held = items(&bot["held"])
+            .iter()
+            .find(|entry| entry["task"] == json!(id));
+        let step = bot["work"]["step"]
+            .as_str()
+            .filter(|_| bot["work"]["id"] == json!(id));
+        let (column, note) = match step {
+            Some(step) => ("working", step_text(step).to_owned()),
+            None => errand_place(&kind, &state, &body, held.is_some()),
+        };
+        let has_result = body["findings"].is_array() || body["calls"].is_array();
+        if let Some(fields) = body.as_object_mut() {
+            if !has_result {
+                fields.remove("title");
+            }
+            PRIVATE_ERRAND.iter().for_each(|name| {
+                fields.remove(*name);
+            });
+        }
+        found.push(json!({
+            "number": number,
+            "id": id,
+            "kind": kind,
+            "state": state,
+            "step": step,
+            "column": column,
+            "held": held,
+            "note": note,
+            // Without a result, the title is the first line of the chat.
+            "title": body["title"].as_str().filter(|_| has_result).unwrap_or(if kind == "notion" {
+                "Change in Notion"
+            } else {
+                "Web research"
+            }),
+            "changed": changed,
+            "body": body,
+        }));
+    }
+    Ok(found)
+}
+
+/// Return the column of the board and one line that says what the errand waits for.
+fn errand_place(kind: &str, state: &str, body: &Value, held: bool) -> (&'static str, String) {
+    let open = items(&body["calls"])
+        .iter()
+        .filter(|call| call["state"] == "open")
+        .count();
+    match state {
+        "running" | "writing" if held => ("waiting", "Waits for quota.".into()),
+        "running" | "writing" => ("working", "Waits for the bot.".into()),
+        "waiting" if open > 0 => (
+            "waiting",
+            count(
+                open,
+                "change waits for your approval",
+                "changes wait for your approval",
+            ),
+        ),
+        "waiting" => ("waiting", "The bot has a question.".into()),
+        "failed" => ("waiting", "Did not finish.".into()),
+        "done" if kind == "notion" => ("closed", "Written to Notion.".into()),
+        "done" => ("closed", "Research finished.".into()),
+        "rejected" => ("closed", "Rejected".into()),
+        other => ("closed", other.to_owned()),
+    }
+}
+
 fn setting(conn: &Connection, name: &str) -> Result<String, String> {
     conn.query_row("SELECT value FROM setting WHERE name=?1", [name], |row| {
         row.get(0)
@@ -180,6 +276,9 @@ fn step_text(step: &str) -> &'static str {
         "verify" => "A different agent compares the code with the requirements.",
         "browser" => "The bot uses the changed part in a browser.",
         "report" => "The bot writes the report.",
+        "research_web" => "The bot searches and reads the web.",
+        "notion" => "The bot reads Notion and prepares the changes.",
+        "write" => "The bot writes the approved changes to Notion.",
         _ => "The bot changes the task.",
     }
 }
@@ -232,6 +331,9 @@ fn place(draft: &Draft, plan: Option<&Plan>) -> (&'static str, String) {
             "ready",
             "All checks pass. The branch is ready to push.".into(),
         ),
+        "pushed" if plan.body["pull_request"].is_string() => {
+            ("closed", "Draft pull request is open.".into())
+        }
         "pushed" => ("closed", "Branch pushed. No pull request.".into()),
         "rejected" => ("closed", "Plan rejected".into()),
         "waiting" => {
@@ -285,7 +387,9 @@ fn summary(draft: &Draft, plans: &[Plan], bot: &Value) -> Value {
 /// Return the tasks for the board, newest first. `available` is false if the bot has no data yet.
 pub fn list(folder: &Path) -> Result<Value, String> {
     let Some(conn) = open(folder)? else {
-        return Ok(json!({"available": false, "tasks": [], "bot": bot(folder, None)?}));
+        return Ok(
+            json!({"available": false, "tasks": [], "errands": [], "bot": bot(folder, None)?}),
+        );
     };
     let bot = bot(folder, Some(&conn))?;
     let with_plans = has_table(&conn, "plan")?;
@@ -298,7 +402,12 @@ pub fn list(folder: &Path) -> Result<Value, String> {
         };
         tasks.push(summary(&draft, &plans, &bot));
     }
-    Ok(json!({"available": true, "tasks": tasks, "bot": bot}))
+    let errands = if has_table(&conn, "errand")? {
+        errands(&conn, &bot)?
+    } else {
+        Vec::new()
+    };
+    Ok(json!({"available": true, "tasks": tasks, "errands": errands, "bot": bot}))
 }
 
 /// Return one task with its newest plan. Return `None` if the task does not exist or has a new version.

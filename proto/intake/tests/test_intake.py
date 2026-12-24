@@ -4,11 +4,13 @@ The chat text in these tests is invented. Never put a real chat in this reposito
 """
 import contextlib
 import datetime
+import html
 import io
 import json
 import os
 import queue
 import socket
+import re
 import sqlite3
 import subprocess
 import sys
@@ -102,7 +104,7 @@ class FakeClaude:
     def has_results(self):
         return False
 
-    def __call__(self, system, text, pictures, schema, *, step, folder=None, write=False, timeout=0, not_by=()):
+    def __call__(self, system, text, pictures, schema, *, step, folder=None, write=False, timeout=0, not_by=(), reach=None):
         self.watch()
         if schema is repeats.SCHEMA:
             self.compared.append(json.loads(text))
@@ -114,8 +116,8 @@ class FakeClaude:
             return self.verdicts.pop(0) if self.verdicts else {"requirements": [], "problems": []}, {"cost_usd": 0.01}
         if schema is rpi.REPORT_SCHEMA:
             self.reported = text
-            return {"result": "Xong.", "proof": ["Test đạt."], "look_at": [], "new_tasks": []}, {"cost_usd": 0.01}
-        self.calls.append({"text": text, "pictures": pictures, "folder": folder, "write": write})
+            return {"result": "Xong.", "proof": ["Test đạt."], "look_at": [], "new_tasks": [], "reply": "Anh ơi, đồng hồ đã đúng, chờ duyệt."}, {"cost_usd": 0.01}
+        self.calls.append({"text": text, "pictures": pictures, "folder": folder, "write": write, "reach": reach})
         result = {"problems": self.review} if schema is rpi.REVIEW_SCHEMA else self.results.pop(0)
         if result is KeyboardInterrupt:
             raise KeyboardInterrupt
@@ -123,6 +125,8 @@ class FakeClaude:
             result = result(folder)
         if isinstance(result, Exception):
             raise result
+        if reach:  # The result comes with the list of the tool calls.
+            return result[0], {"cost_usd": 0.01, "trace": result[1]}
         return result, {"cost_usd": 0.01}
 
 
@@ -767,6 +771,11 @@ class RepeatTests(Base):
         self.assertIn("bấm hai lần", pipeline.approve(self.store, 1).read_text(encoding="utf-8"))
 
 
+def shown(text):
+    """Return the length that Telegram counts: without the tags."""
+    return len(html.unescape(re.sub("<[^>]*>", "", text)))
+
+
 class CardTests(unittest.TestCase):
     def row(self, **extra):
         return {"number": 1, "id": "T-0001", "batch": 1, "state": "draft", "draft": draft(**extra), "quotes": ["a < b"]}
@@ -779,7 +788,7 @@ class CardTests(unittest.TestCase):
         long = ["word " * 200] * 9
         text = cards.card(self.row(what="w " * 3000, why="y " * 900, done_when=long, assumptions=long, findings=long,
                                    warnings=long, questions=[{"text": long[0], "blocking": True}] * 9))
-        self.assertLessEqual(len(text), cards.LIMIT)
+        self.assertLessEqual(shown(text), cards.LIMIT)
         self.assertEqual(text.count("<b>"), text.count("</b>"))
 
 
@@ -836,6 +845,13 @@ class BotBase(Base):
         self.api = telegram.Api("SECRET", f"http://127.0.0.1:{self.server.server_port}")
         self.configs = [pipeline.Config()]
         self.bot = self.make_bot()
+
+    def run_until(self, until, events=None):
+        """Run the bot, then end its second thread. Windows cannot delete a file that a thread has open."""
+        self.end = threading.Event()
+        self.bot.forever(events, until=until)
+        self.end.set()
+        self.bot.listener.join(10)
 
     def make_bot(self):
         return telegram.Bot(self.api, self.store, self.configs, OWNER, clock=lambda: self.now, say=self.log.append,
@@ -930,7 +946,8 @@ class BotTests(BotBase):
         def updates(offset, wait):
             return_value = next(results, None)
             if return_value is None:
-                threading.Event().wait()  # Telegram has no news.
+                self.end.wait()  # Telegram has no news.
+                return []
             if isinstance(return_value, Exception):
                 raise return_value
             return return_value
@@ -940,7 +957,7 @@ class BotTests(BotBase):
             return seen[-1] == "" and len(seen) > 2
 
         with mock.patch.object(self.bot, "_updates", updates), mock.patch.object(telegram.time, "sleep"):
-            self.bot.forever(until=until)
+            self.run_until(until)
         self.assertEqual(seen, ["", "Telegram request failed: 409.", ""])
 
     def test_messages_wait_in_their_order_for_the_connection(self):
@@ -1122,7 +1139,7 @@ class ManyRepoTests(BotBase):
 
     def test_question_comes_before_the_reading(self):
         self.send(answer="")
-        self.assertIn("thuộc repo nào", self.texts()[-1])
+        self.assertIn("việc gì?", self.texts()[-1])
         self.assertIn("inbox:server", self.keys())
         self.assertEqual((self.store.drafts(), self.store.get("inbox")), ([], "1"))
         count = len(self.texts())

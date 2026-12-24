@@ -206,6 +206,68 @@ async fn detail_shows_the_newest_plan_and_no_chat() {
 }
 
 #[tokio::test]
+async fn errands_have_their_result_but_no_words_of_the_chat() {
+    let app = app();
+    let conn = bot_db(&app.home.path);
+    conn.execute(
+        "INSERT INTO setting VALUES('alive', '9999999999'), ('held', '[{\"id\":\"errand:3\",\"task\":\"R-0003\"}]')",
+        [],
+    )
+    .unwrap();
+    for (kind, state, more) in [
+        ("research", "done", json!({"title": "T", "findings": []})),
+        (
+            "notion",
+            "waiting",
+            json!({"title": "T", "calls": [{"state": "open", "input": {"page_id": "p"}}]}),
+        ),
+        ("research", "running", json!({})),
+        ("notion", "failed", json!({"error": "E"})),
+        ("notion", "replaced", json!({})),
+    ] {
+        let mut body = json!({"title": "CHAT-SECRET", "request": "CHAT-SECRET", "before": ["CHAT-SECRET"], "pictures": [1]});
+        body.as_object_mut()
+            .unwrap()
+            .extend(more.as_object().unwrap().clone());
+        conn.execute(
+            "INSERT INTO errand(kind,state,body,changed) VALUES(?1,?2,?3,10)",
+            (kind, state, body.to_string()),
+        )
+        .unwrap();
+    }
+    let data = app.get("/v0/ui/tasks").await;
+    assert!(!data.to_string().contains("CHAT-SECRET"));
+    let rows: Vec<_> = data["errands"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|row| {
+            (
+                row["id"].as_str().unwrap(),
+                row["column"].as_str().unwrap(),
+                row["note"].as_str().unwrap(),
+            )
+        })
+        .collect();
+    assert_eq!(
+        rows,
+        [
+            ("N-0004", "waiting", "Did not finish."),
+            ("R-0003", "waiting", "Waits for quota."),
+            ("N-0002", "waiting", "1 change waits for your approval"),
+            ("R-0001", "closed", "Research finished."),
+        ]
+    );
+    assert_eq!(
+        data["errands"][2]["body"]["calls"][0]["input"]["page_id"],
+        "p"
+    );
+    // An older bot has no such table.
+    conn.execute("DROP TABLE errand", []).unwrap();
+    assert_eq!(app.get("/v0/ui/tasks").await["errands"], json!([]));
+}
+
+#[tokio::test]
 async fn missing_data_of_the_bot_is_not_an_error() {
     let app = app();
     let empty = app.get("/v0/ui/tasks").await;

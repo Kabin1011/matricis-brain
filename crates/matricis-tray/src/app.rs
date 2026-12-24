@@ -235,6 +235,21 @@ impl App {
             self.menu();
             return;
         }
+        if let Some(link) = supervisor::web_link(&text) {
+            let (verb, link) = (wide("open"), wide(link));
+            // SAFETY: the texts live during the call. `web_link` permits only an address with https.
+            unsafe {
+                ShellExecuteW(
+                    self.window.get(),
+                    verb.as_ptr(),
+                    link.as_ptr(),
+                    null(),
+                    null(),
+                    SW_SHOW,
+                )
+            };
+            return;
+        }
         let Some(order) = supervisor::page_order(&text) else {
             return;
         };
