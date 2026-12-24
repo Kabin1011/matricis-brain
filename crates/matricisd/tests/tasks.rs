@@ -376,7 +376,8 @@ async fn the_page_gets_the_open_questions_with_the_answers_that_wait() {
         )
         .unwrap();
     };
-    let one = |n: i64, index: i64| json!({"n": n, "key": "d2", "index": index, "text": "Which page?"});
+    let one =
+        |n: i64, index: i64| json!({"n": n, "key": "d2", "index": index, "text": "Which page?"});
     set("listed", json!([one(1, 0), one(2, 1)]));
     set(
         "answers",
