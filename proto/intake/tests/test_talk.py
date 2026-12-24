@@ -168,7 +168,7 @@ class QuestionTests(TalkBase):
         self.step("qplan:d1", grounding(0), research(), plan())
         note = self.ask.calls[0]["text"]
         self.assertIn("Question: Bỏ trang cũ hay thay?\nAnswer: Thay bằng trang mới", note)
-        self.assertIn("Question: Ai được xem?\nAnswer: Decide.", note)
+        self.assertIn("Question: Ai được xem?\nAnswer: You decide.", note)
         new = self.store.draft(2)
         self.assertEqual((self.store.draft(1)["state"], new["state"], questions.given(self.store, "d1")), ("replaced", "approved", {}))
         self.assertIn("Thay bằng trang mới", new["draft"]["notes"][0])
@@ -388,7 +388,7 @@ class AnswerTests(TalkBase):
         self.ask.results = [grounding(0)]
         self.bot.order(json.dumps({"id": "k", "do": "correct", "number": 1, "task": "T-0001", "answers": {"0": "Bỏ hẳn", "1": ""}}))
         self.assertEqual(json.loads(self.store.get("replies"))[-1]["result"], "done")
-        self.assertIn("Answer: Bỏ hẳn\nQuestion: Ai được xem?\nAnswer: Decide.", self.ask.calls[0]["text"])
+        self.assertIn("Answer: Bỏ hẳn\nQuestion: Ai được xem?\nAnswer: You decide.", self.ask.calls[0]["text"])
 
     def test_answer_comes_during_long_work(self):
         """The thread that answers has its own store and its own agents."""

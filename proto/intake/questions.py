@@ -13,7 +13,7 @@ import model
 from store import Store
 
 OWN, OPTION, DECIDE, REQUESTER = "own", "option", "decide", "requester"
-DECIDE_TEXT = "Decide. Choose the answer that agrees with the request and the code, and write your choice down."
+DECIDE_TEXT = "You decide. Write your choice down."
 # The start of a note with answers. The task keeps the answers as words of the owner.
 NOTE = ("The owner answered open questions. Obey each answer: put it in the task, and remove its question. Keep each question "
         "that is not in this list, with the same words. The answers:\n")
@@ -88,6 +88,11 @@ def note(row: dict, answers: dict[int, dict]) -> str:
         return "\n".join(f"{text} {answer['text']}" for text, answer in pairs)  # The text is the label of the empty field.
     return NOTE + "\n".join(f"Question: {text}\nAnswer: {DECIDE_TEXT if answer['kind'] == DECIDE else answer['text']}"
                             for text, answer in pairs)
+
+
+def pairs(text: str) -> list[str]:
+    """Return each question with its answer from a note."""
+    return ["Question: " + part.strip() for part in text.removeprefix(NOTE).split("Question: ") if part.strip()]
 
 
 def old(store: Store) -> list[str]:

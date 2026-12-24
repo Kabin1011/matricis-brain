@@ -320,6 +320,51 @@ async fn the_page_reads_only_and_the_data_needs_the_token() {
 }
 
 #[tokio::test]
+async fn the_page_gets_the_questions_and_the_answers() {
+    let app = app();
+    let conn = bot_db(&app.home.path);
+    let questions = json!([{"text": "A?", "blocking": true}, {"text": "B?", "blocking": false}]);
+    add_draft(
+        &conn,
+        1,
+        "draft",
+        json!({"title": "A", "questions": questions}),
+    );
+    for (number, state, body) in [
+        (
+            1,
+            "done",
+            json!({"question": "Q1", "answer": "A1", "tasks": ["T-0001"], "message": 77}),
+        ),
+        (2, "work", json!({"question": "CHAT-SECRET"})),
+        (
+            3,
+            "failed",
+            json!({"question": "Q3", "error": "quota", "order": "k", "stats": []}),
+        ),
+    ] {
+        conn.execute(
+            "INSERT INTO talk(id,state,body,changed) VALUES(?1,?2,?3,30)",
+            (number, state, body.to_string()),
+        )
+        .unwrap();
+    }
+    let data = app.get("/v0/ui/tasks").await;
+    assert_eq!(data["tasks"][0]["note"], "2 questions for you");
+    let talks = data["talks"].as_array().unwrap();
+    assert_eq!(talks.len(), 2, "a message that was work is not a question");
+    assert_eq!(
+        (&talks[0]["answer"], &talks[1]["order"]),
+        (&json!("A1"), &json!("k"))
+    );
+    assert!(!data.to_string().contains("CHAT-SECRET") && talks[0]["message"].is_null());
+
+    // The bot of an older version has no table.
+    conn.execute_batch("DROP TABLE talk").unwrap();
+    assert_eq!(app.get("/v0/ui/tasks").await["talks"], json!([]));
+}
+
+#[tokio::test]
 async fn the_state_of_the_bot_is_visible() {
     let app = app();
     let conn = bot_db(&app.home.path);

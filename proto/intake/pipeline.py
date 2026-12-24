@@ -235,7 +235,7 @@ def revise(store: Store, config: Config, number: int, note: str, ask, pictures=(
 
 def _with_answers(draft: dict, old: dict, note: str) -> dict:
     """Keep the answers of the owner in the task. The research and the plan get the exact words."""
-    new = [note.removeprefix(open_questions.NOTE)] if note.startswith(open_questions.NOTE) else []
+    new = open_questions.pairs(note) if note.startswith(open_questions.NOTE) else []
     notes = old.get("notes", []) + new
     return dict(draft, notes=notes) if notes else draft
 

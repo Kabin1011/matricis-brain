@@ -19,14 +19,14 @@ code, pre, .files { font: 12px/18px "Cascadia Mono", Consolas, ui-monospace, mon
 /* Glass is only for navigation and controls that content can pass below. Content stays solid. */
 .glass { background: var(--glass); box-shadow: var(--shadow); backdrop-filter: blur(28px) saturate(1.6); }
 
-.button, select, textarea, input[type="search"] { min-height: 32px; border: 1px solid transparent; border-radius: 8px; color: var(--text); font: inherit; }
+.button, select, textarea, input:is([type="search"], [type="text"]) { min-height: 32px; border: 1px solid transparent; border-radius: 8px; color: var(--text); font: inherit; }
 .button, select { padding: 5px 12px; background: var(--raised); cursor: pointer; }
 .button:hover:enabled, select:hover:enabled { background: color-mix(in srgb, var(--text) 18%, transparent); }
 .button.next { background: var(--accent); color: var(--on-accent); font-weight: 600; }
 .button.next:hover:enabled { background: color-mix(in srgb, var(--accent) 88%, var(--text)); }
 .button:disabled, select:disabled { opacity: 0.45; cursor: default; }
 option { background: var(--panel); color: var(--text); }
-textarea, input[type="search"] { display: block; width: 100%; padding: 5px 10px; border-color: var(--control); background: var(--bg); }
+textarea, input:is([type="search"], [type="text"]) { display: block; width: 100%; padding: 5px 10px; border-color: var(--control); background: var(--bg); }
 textarea { padding-block: 8px; resize: vertical; }
 ::placeholder { color: var(--muted); opacity: 1; }
 

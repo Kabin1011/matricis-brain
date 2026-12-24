@@ -16,6 +16,7 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 /// The page shows the newest tasks only.
 const MAX_TASKS: usize = 200;
 const MAX_ERRANDS: usize = 50;
+const MAX_TALKS: usize = 30;
 /// Time that a read waits for the bot, in milliseconds.
 const BUSY_MS: u64 = 500;
 /// The bot writes the time each 15 s. After this time without a new value, the bot does not run.
@@ -194,6 +195,36 @@ fn errands(conn: &Connection, bot: &Value) -> Result<Vec<Value>, String> {
     Ok(found)
 }
 
+/// Fields of an answer that the page uses. The question is the text of the owner, and not of the chat.
+const TALK_FIELDS: [&str; 12] = [
+    "question", "answer", "look", "repo", "commit", "old", "places", "tasks", "error", "until",
+    "ask_repo", "order",
+];
+
+/// Return the questions of the owner to Claude with their answers, oldest first.
+fn talks(conn: &Connection) -> Result<Vec<Value>, String> {
+    let mut stmt = conn
+        .prepare("SELECT id, state, body, changed FROM talk WHERE state <> 'work' ORDER BY id DESC LIMIT ?1")
+        .map_err(text_error)?;
+    let rows = stmt
+        .query_map([MAX_TALKS as i64], |row| {
+            let body = parse(row.get(2)?);
+            let mut talk = json!({
+                "number": row.get::<_, i64>(0)?,
+                "state": row.get::<_, String>(1)?,
+                "changed": row.get::<_, f64>(3)?,
+            });
+            TALK_FIELDS
+                .iter()
+                .for_each(|name| talk[*name] = body[*name].clone());
+            Ok(talk)
+        })
+        .map_err(text_error)?;
+    let mut found = rows.collect::<Result<Vec<_>, _>>().map_err(text_error)?;
+    found.reverse();
+    Ok(found)
+}
+
 /// Return the column of the board and one line that says what the errand waits for.
 fn errand_place(kind: &str, state: &str, body: &Value, held: bool) -> (&'static str, String) {
     let open = items(&body["calls"])
@@ -311,7 +342,13 @@ fn place(draft: &Draft, plan: Option<&Plan>) -> (&'static str, String) {
     let Some(plan) = plan else {
         return match draft.state.as_str() {
             "draft" => match items(&draft.body["missing"]).len() {
-                0 => ("waiting", "No plan yet.".into()),
+                0 => (
+                    "waiting",
+                    match items(&draft.body["questions"]).len() {
+                        0 => "No plan yet.".into(),
+                        open => count(open, "question for you", "questions for you"),
+                    },
+                ),
                 empty => (
                     "waiting",
                     count(empty, "field is empty", "fields are empty"),
@@ -388,7 +425,7 @@ fn summary(draft: &Draft, plans: &[Plan], bot: &Value) -> Value {
 pub fn list(folder: &Path) -> Result<Value, String> {
     let Some(conn) = open(folder)? else {
         return Ok(
-            json!({"available": false, "tasks": [], "errands": [], "bot": bot(folder, None)?}),
+            json!({"available": false, "tasks": [], "errands": [], "talks": [], "bot": bot(folder, None)?}),
         );
     };
     let bot = bot(folder, Some(&conn))?;
@@ -407,7 +444,12 @@ pub fn list(folder: &Path) -> Result<Value, String> {
     } else {
         Vec::new()
     };
-    Ok(json!({"available": true, "tasks": tasks, "errands": errands, "bot": bot}))
+    let talks = if has_table(&conn, "talk")? {
+        talks(&conn)?
+    } else {
+        Vec::new()
+    };
+    Ok(json!({"available": true, "tasks": tasks, "errands": errands, "talks": talks, "bot": bot}))
 }
 
 /// Return one task with its newest plan. Return `None` if the task does not exist or has a new version.

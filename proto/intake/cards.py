@@ -186,7 +186,7 @@ def _card(row: dict, scale: float) -> str:
 
 
 def _answers(note: str) -> str:
-    return note.replace("Question: ", "").replace("\nAnswer: ", " Trả lời: ").replace(open_questions.DECIDE_TEXT, "bạn để tôi tự quyết")
+    return note.replace("Question: ", "").replace("\nAnswer: ", " Trả lời: ").replace(open_questions.DECIDE_TEXT, "để tôi tự quyết")
 
 
 def task_id(number: int) -> str:

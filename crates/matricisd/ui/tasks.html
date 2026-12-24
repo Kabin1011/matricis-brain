@@ -124,6 +124,22 @@
 .note { display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: end; gap: 8px; margin-top: 28px; }
 .note label { grid-column: 1 / -1; font-weight: 600; }
 .answers { display: flex; flex-wrap: wrap; gap: 8px; margin: 12px 0; }
+/* The open questions of a task: ready answers, and a field for other words. */
+.ask { margin-top: 28px; padding: 4px 16px 16px; border-radius: 10px; background: var(--fill); }
+.ask fieldset { min-width: 0; margin: 0; padding: 16px 0; border: 0; border-bottom: 1px solid var(--line); }
+.ask legend { float: left; width: 100%; max-width: 70ch; padding: 0; font-size: 17px; font-weight: 600; line-height: 24px; }
+.ask legend + * { clear: both; }
+.ask .choices { display: flex; flex-wrap: wrap; gap: 8px; margin: 12px 0 8px; }
+.ask .choices .button { height: auto; min-height: 32px; text-align: left; white-space: normal; }
+.ask .choices .button[aria-pressed="true"] { box-shadow: inset 0 0 0 2px var(--accent); }
+.ask input { width: 100%; }
+.ask > .row { justify-content: flex-end; margin-top: 16px; }
+/* Questions to Claude, newest first. */
+.talk { max-width: 76ch; padding: 20px 0; border-bottom: 1px solid var(--line); }
+.talk h4 { margin: 0 0 8px; font-size: 14px; line-height: 20px; color: var(--muted); }
+.talk .text { font-size: 15px; line-height: 23px; }
+.talk .row { margin-top: 12px; }
+.talk small { display: block; margin-top: 8px; color: var(--muted); font-size: 12px; line-height: 16px; }
 .again { display: flex; align-items: baseline; gap: 12px; }
 .again .button { flex: none; }
 
@@ -240,7 +256,7 @@ summary { cursor: pointer; }
 <div class="sidebar glass">
 <header class="app-header">
 <!--TABS-->
-<div class="side"><button id="add" class="button" type="button" hidden>New request</button></div>
+<div class="side"><button id="ask" class="button" type="button" aria-pressed="false" hidden>Ask Claude</button><button id="add" class="button" type="button" hidden>New request</button></div>
 </header>
 <div id="add-result"></div>
 <div id="message" class="bad" role="alert" hidden></div>
@@ -301,7 +317,7 @@ const asked = new URLSearchParams(location.search).get("task") || "";
 const keyOf = item => item.kind ? item.id : item.number;
 const idOf = key => typeof key === "string" ? key : "T-" + String(key).padStart(4, "0");
 const allItems = data => [...data.tasks, ...many(data.errands)];
-let selected = /^[RN]-\d+$/.test(asked) ? asked : Number(asked) || null, showAll = false, lastList = "", lastDetail = "";
+let selected = /^([RN]-\d+|ask)$/.test(asked) ? asked : Number(asked) || null, showAll = false, lastList = "", lastDetail = "";
 
 // All text goes to the page as a text node. The task text comes from other people.
 function el(name, attributes, ...children) {
@@ -426,18 +442,19 @@ const RESULTS = {
 };
 const LOST_MS = 30000;
 const orders = new Map();   // Key of a task: the last order and its result.
+let answering = null;       // The open questions of the task stay the same element for the same reason.
 let composer = null;        // The text box stays the same element, so a redraw does not remove the text.
 // Work that has no quota. The bot keeps the finished steps, and the owner starts it again.
 const HELD_STEPS = { intake: "reading", research: "research", plan: "plan", review: "review of the plan", build: "implementation", verify: "verification", browser: "browser test" };
 const quota = held => held.until * 1000 > Date.now() ? "No agent has quota for the " + (HELD_STEPS[held.step] || held.step) + ". Expected again: " + when(held.until) + ". The finished steps stay." : "Quota can be back. Continue when you want.";
 const orderKey = task => task ? task.id : "";
 const ASKED = ["build", "push", "pr", "write", "trust"];
-function give(task, action, number, { note = "", name = orderKey(task), repo = "", kind = "" } = {}) {
+function give(task, action, number, { note = "", name = orderKey(task), repo = "", kind = "", answers = null } = {}) {
   const id = crypto.randomUUID();
   // For these orders, the time starts after the answer in the dialog. The owner can read the plan first.
   const asks = ASKED.includes(action);
   orders.set(orderKey(task), { id, action, at: asks ? Infinity : Date.now(), text: asks ? "Answer the question in the dialog." : "Sent to the bot.", waits: true });
-  app.postMessage(JSON.stringify({ id, do: action, number, task: name, note, repo, kind }));
+  app.postMessage(JSON.stringify({ id, do: action, number, task: name, note, repo, kind, answers }));
   redraw();
   setTimeout(poll, 700);
 }
@@ -448,6 +465,8 @@ window.orderSent = id => { for (const order of orders.values()) if (order.id ===
 // Read the results of the bot. Select the new task or the new version.
 function readReplies(data) {
   const replies = new Map(many(data.bot.replies).map(reply => [reply.id, reply]));
+  // A question to Claude has no reply in this list. It is in the list of the questions.
+  many(data.talks).forEach(talk => { if (talk.order) replies.set(talk.order, { id: talk.order, result: "done" }); });
   let changed = false;
   for (const [key, order] of orders) {
     const reply = replies.get(order.id);
@@ -842,10 +861,71 @@ function needs(task) {
   const missing = many(task.draft && task.draft.missing);
   const questions = task.plan ? many(task.plan.plan && task.plan.plan.questions) : many(task.draft && task.draft.questions).slice(missing.length);
   if (task.column !== "waiting" || !(missing.length || questions.length)) return null;
+  if (app && !task.step && !task.held) return answerForm(task, missing);
   const row = item => item.blocking ? card("stop", "stops", item.text, "Stops the work") : card("question", "", item.text);
   return cards("Needs an answer", [...questions].sort((a, b) => Boolean(b.blocking) - Boolean(a.blocking)).map(row).concat(missing.map(label => card("box", "", label, "Empty field"))));
 }
+// The owner selects or writes an answer for each question, then sends all of them one time.
+function answerForm(task, missing) {
+  const body = task.plan, version = many(task.versions).at(-1), number = version ? version.number : task.number;
+  const questions = body ? many(body.plan && body.plan.questions) : many(task.draft.questions), key = JSON.stringify([task.id, number, questions]);
+  if (!answering || answering.key !== key) {
+    const picked = {}, send = el("button", { class: "button next", type: "button", onclick: () => give(task, body ? "answer" : "correct", number, { answers: picked }) }, "Send answers");
+    const count = () => { const some = Object.keys(picked).length; send.textContent = some ? "Send " + plural(some, "answer") : "Send answers"; answering.count = some; ready(); };
+    const row = (item, index) => {
+      const field = !body && index < missing.length;
+      const own = el("input", { type: "text", maxlength: "4000", "aria-label": "Your answer", placeholder: field ? "Text of this field" : "Or write a different answer" });
+      const buttons = [...many(item.options).map(text => [text, text]), ...field ? [] : [["You decide", ""]]].map(([name, text]) => {
+        const button = el("button", { class: "button", type: "button", "aria-pressed": "false", onclick: () => {
+          const off = button.getAttribute("aria-pressed") === "true";
+          buttons.forEach(other => other.setAttribute("aria-pressed", "false"));
+          own.value = "";
+          if (off) delete picked[index]; else { picked[index] = text; button.setAttribute("aria-pressed", "true"); }
+          count();
+        } }, name);
+        return button;
+      });
+      own.addEventListener("input", () => {
+        buttons.forEach(other => other.setAttribute("aria-pressed", "false"));
+        if (own.value.trim()) picked[index] = own.value.trim(); else delete picked[index];
+        count();
+      });
+      return el("fieldset", null, el("legend", null, field ? "Empty field: " + missing[index] : item.text),
+        el("p", { class: "muted" }, [item.why, item.blocking && !field ? "The work cannot start without this answer." : ""].filter(Boolean).join(" ")),
+        buttons.length ? el("div", { class: "choices" }, buttons) : null, own);
+    };
+    answering = { key, count: 0, send };
+    answering.box = el("section", { class: "ask", "aria-label": "Questions" }, questions.map(row), el("div", { class: "row" }, send));
+  }
+  const ready = () => { const order = orders.get(orderKey(task)); answering.send.disabled = !answering.count || !botRuns || Boolean(order && order.waits); };
+  ready();
+  return answering.box;
+}
+// Questions to Claude. An answer changes nothing. The buttons below it open a task, or start work.
+const talkBox = el("textarea", { id: "talk-text", rows: "3", maxlength: "4000", placeholder: "For example: What stops T-0002? Which task is the most important one? Where does the app keep the settings?" });
+const askClaude = (text, repo = "") => give({ id: "ask" }, "ask", 0, { note: text, name: "", repo });
+function drawTalk(view) {
+  const order = orders.get("ask"), waits = !botRuns || Boolean(order && order.waits);
+  const button = (text, action, style = "") => { const item = el("button", { class: "button " + style, type: "button", onclick: action }, text); item.disabled = waits; return item; };
+  const send = button("Ask", () => { const text = talkBox.value.trim(); if (!text) { talkBox.focus(); return; } askClaude(text); orders.get("ask").note = talkBox; }, "next");
+  const answer = talk => {
+    if (talk.state === "waiting") return el("p", { class: "muted", role: "status" }, "Claude reads the state of the work.");
+    if (talk.state === "failed") return [el("p", { class: "warn" }, talk.error === "quota" ? "No agent has quota now." + (talk.until ? " Expected again: " + when(talk.until) + "." : "") : "No answer: " + talk.error), el("div", { class: "row" }, button("Try again", () => askClaude(talk.question)))];
+    if (talk.ask_repo) return [el("p", null, "This question needs the code. Select the repository."), el("div", { class: "row" }, repos.map(name => button(name, () => askClaude(talk.question, name))))];
+    if (talk.look === "web") return [el("p", null, "This question needs the web."), el("div", { class: "row" }, button("Web research", () => give(null, "add", 0, { note: talk.question, kind: "research" })))];
+    return [el("p", { class: "text" }, talk.answer), files(many(talk.places).map(place => place.path + (place.line ? ":" + place.line : ""))),
+      talk.commit ? el("small", null, "From " + talk.repo + " at " + talk.commit + "." + (talk.old ? " GitHub has a newer version." : "")) : null,
+      many(talk.tasks).length ? el("div", { class: "row" }, talk.tasks.map(id => el("button", { class: "button", type: "button", onclick: () => choose(id.startsWith("T-") ? Number(id.slice(2)) : id) }, "Open " + id))) : null];
+  };
+  drawPanel(view, () => [
+    el("h3", null, "Ask Claude"), el("p", null, "Ask about the tasks, about a repository, or how to do something. Claude reads only, also while the bot works."),
+    app ? el("div", { class: "note" }, el("label", { for: "talk-text" }, "Your question"), talkBox, send) : el("p", { class: "muted" }, "To ask, open the Matricis app or use Telegram."),
+    orderText(order),
+    [...view.talks].reverse().filter((talk, index, all) => !(talk.ask_repo || talk.state === "failed") || !all.slice(0, index).some(later => later.question === talk.question)).map(talk => el("section", { class: "talk" }, el("h4", null, talk.question), answer(talk))),
+  ]);
+}
 function drawDetail(task) {
+  if (task.talks) { drawTalk(task); return; }
   if (task.kind) { drawErrand(task); return; }
   const draft = task.draft || {}, body = task.plan, plan = (body && body.plan) || {};
   const facts = [[TYPE_ICONS[task.type] || "box", TYPES[task.type] || "Unknown"], ["clock", "Changed " + when(task.changed)]];
@@ -853,7 +933,7 @@ function drawDetail(task) {
   const warnings = many(body ? body.warnings : draft.warnings);
   const causes = many(body && body.research && body.research.causes).map(cause => { const [mark, style, name] = CAUSES[cause.state] || ["question", "maybe", cause.state]; return card(mark, style, cause.cause, name); });
   if (!body) causes.push(...many(draft.suspects).map(text => card("question", "maybe", text, "Possible. Check it before a repair.")));
-  const reason = [lines("Reason", draft.why), marked("Done when", "box", draft.done_when), section("Your notes", (body && body.task && body.task.notes) || draft.notes),
+  const reason = [lines("Reason", draft.why), marked("Done when", "box", draft.done_when), section("Your notes", many((body && body.task && body.task.notes) || draft.notes).map(text => el("span", { class: "text" }, text))),
     section("The same request came again", repeated(task))];
   drawPanel(task, note => [
     el("h3", null, plan.title || task.title),
@@ -935,10 +1015,10 @@ function drawErrand(errand) {
 // Draw the toolbar and the text of a task or of an errand. Keep the focus, the open parts and the position.
 function drawPanel(task, content) {
   const open = new Set([...panel.querySelectorAll("details[open] > summary")].map(item => item.textContent));
-  const active = document.activeElement, typing = composer && active === composer.box;
+  const active = document.activeElement, typing = active === talkBox || Boolean(composer && active === composer.box) || Boolean(answering && answering.box.contains(active));
   const focused = panel.contains(active) ? [...panel.querySelectorAll("button, summary")].indexOf(active) : -1;
-  const { status, buttons, note } = actions(task);
-  panel.replaceChildren(el("div", { class: "toolbar glass" }, el("p", { class: "where" }, el("strong", null, task.id), task.repo ? el("span", { class: "muted" }, task.repo) : null),
+  const { status, buttons, note } = task.talks ? {} : actions(task);
+  panel.replaceChildren(el("div", { class: "toolbar glass" }, el("p", { class: "where" }, el("strong", null, task.talks ? "Ask Claude" : task.id), task.repo ? el("span", { class: "muted" }, task.repo) : null),
     el("div", { class: "status" }, status), el("div", { class: "row" }, buttons)), el("div", { class: "sheet" }, content(note)));
   panel.querySelectorAll("details").forEach(item => { item.open = open.has(item.firstChild.textContent); });
   if (typing && panel.contains(active)) active.focus({ preventScroll: true });
@@ -951,7 +1031,10 @@ function drawPanel(task, content) {
     if (!matchMedia("(min-width: 900px)").matches) panel.scrollIntoView();
   }
 }
-let turn = 0, shownTask = null, fresh = "";
+const askButton = document.getElementById("ask");
+askButton.hidden = false;
+askButton.addEventListener("click", () => { choose("ask"); talkBox.focus(); });
+let soon = 0, turn = 0, shownTask = null, fresh = "";
 const empty = document.getElementById("empty");
 empty.lastChild.textContent = app ? "Select New request, then paste a chat text or a filled form." : "Send a request in the Matricis app or in Telegram.";
 function redraw() { drawAdd(); drawRepoList(); if (shownTask) drawDetail(shownTask); }
@@ -965,9 +1048,9 @@ async function poll() {
     botBusy = Boolean(data.bot.work);
     if (JSON.stringify(many(data.bot.repos)) !== JSON.stringify(repos)) { repos = many(data.bot.repos); drawRepos(); lastDetail = ""; }
     if (readReplies(data) || ran !== botRuns || [...orders.values()].some(order => order.waits)) lastDetail = "";
-    const items = allItems(data), found = items.find(item => keyOf(item) === selected) || COLUMNS.map(([key]) => items.find(item => item.column === key)).find(Boolean);
-    selected = found ? keyOf(found) : null;
-    const task = found && !found.kind ? await get("/v0/ui/tasks/" + selected) : found || null;
+    const items = allItems(data), talks = selected === "ask" ? { id: "ask", talks: many(data.talks) } : null, found = talks ? null : items.find(item => keyOf(item) === selected) || COLUMNS.map(([key]) => items.find(item => item.column === key)).find(Boolean);
+    selected = talks ? "ask" : found ? keyOf(found) : null;
+    const task = found && !found.kind ? await get("/v0/ui/tasks/" + selected) : talks || found || null;
     if (mine !== turn) return;
     drawStates(data.bot, state);
     // Draw only after a change, so that the focus and the scroll position stay.
@@ -979,7 +1062,10 @@ async function poll() {
     drawAdd();
     drawInbox(data.bot.inbox, many(data.bot.held).find(held => held.id === "read:0"));
     message.hidden = true;
-    empty.hidden = items.length > 0;
+    empty.hidden = items.length > 0 || Boolean(talks);
+    askButton.setAttribute("aria-pressed", String(Boolean(talks)));
+    clearTimeout(soon);
+    if (talks && (orders.has("ask") || talks.talks.some(talk => talk.state === "waiting"))) soon = setTimeout(poll, 1000);
     fresh = new Date().toLocaleTimeString();
   } catch (error) {
     if (mine !== turn) return;
