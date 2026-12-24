@@ -201,7 +201,7 @@ class QuestionTests(TalkBase):
         still = grounding(0)
         still["drafts"][0]["questions"] = [TWO[0]]
         self.step("qplan:d1", still)
-        self.assertIn("T-0002: đã cập nhật, nhưng còn câu hỏi chặn việc", self.texts()[-1])
+        self.assertIn("T-0001: đã cập nhật, nhưng còn câu hỏi chặn việc", self.texts()[-1])
         self.assertIsNone(self.store.plan(1))
 
     def test_answers_stay_after_an_error_and_old_buttons_do_nothing(self):
@@ -390,6 +390,24 @@ class ListTests(TalkBase):
         self.assertEqual(self.store.get("answers"), "{}")
         self.bot.order(json.dumps({"id": "t", "do": "answer_all", "answers": {"7": "x"}}))
         self.assertEqual(json.loads(self.store.get("replies"))[-1]["result"], "closed")
+
+    def test_task_keeps_its_id_after_an_answer(self):
+        self.bot._idle()
+        self.ask.results.append({"drafts": [grounding(0)["drafts"][0]]})
+        self.bot.order(json.dumps({"id": "s", "do": "correct", "number": 1, "task": "T-0001", "note": "Bỏ hẳn"}))
+        row = self.store.open_drafts()[-1]
+        self.assertEqual((row["number"], row["id"], row["state"]), (3, "T-0001", "draft"))
+        self.assertEqual(sorted(item["id"] for item in board.open_work(self.store)), ["T-0001", "T-0002"])
+        self.assertEqual(talk.named("t3 với T-0001, N-3", self.store), ["T-0001", "N-0003"], "an old card has the number of a version")
+        self.store.set("held", json.dumps([{"id": "plan:3", "task": "T-0003", "until": 0, "step": "plan", "told": True, "note": ""}]))
+        self.bot.recover()
+        self.assertEqual(self.bot._held()[0]["task"], "T-0001", "work from before D-040 has the old id")
+        # A button of the first version does not change the new version.
+        self.bot.order(json.dumps({"id": "t", "do": "reject", "number": 1, "task": "T-0001"}))
+        self.assertEqual(json.loads(self.store.get("replies"))[-1]["result"], "closed")
+        self.assertEqual(self.store.draft(3)["state"], "draft")
+        self.store.decide(3, "rejected")
+        self.assertEqual(talk._closed(self.store, "T-0001")["state"], "rejected")
 
     def test_answer_does_not_go_to_a_new_question_with_the_same_number(self):
         """The owner sends the answers two times. The first order closes all questions, so number 1 is free again."""

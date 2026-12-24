@@ -940,7 +940,12 @@ class Bot:
         """Tell the owner about a build that stopped with the program. Do not start it again."""
         for number in self.store.stopped_builds():
             self._send(cards.STOPPED.format(id=self.store.plan(number)["id"]))
-        held = {entry["id"] for entry in self._held()}
+        entries = self._held()
+        for entry in entries:  # Work from before D-040 has the id of a version, and the app would not find its task.
+            action, _, number = entry["id"].partition(":")
+            entry["task"] = self._name(action, int(number)) or entry["task"]
+        self.store.set("held", json.dumps(entries))
+        held = {entry["id"] for entry in entries}
         for state, error in (("running", cards.INTERRUPTED), ("writing", cards.WRITE_INTERRUPTED)):
             for row in self.store.errands(state):
                 if f"errand:{row['number']}" not in held:

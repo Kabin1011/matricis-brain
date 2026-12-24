@@ -1,9 +1,12 @@
 //! Check that the hooks really work: compare the last hook event with the last Claude Code session.
 //!
 //! On 23 December 2026 the daemon got no event for a day while sessions ran, and nothing showed it.
-//! This module reads only the change time of the session files of Claude Code. It never reads their content.
+//! This module reads the change time of the session files of Claude Code. For the newest files, it also reads the
+//! time of the last message, because a different program can change the time of an old file. It keeps no content.
 
 use serde_json::{json, Value};
+use std::fs::File;
+use std::io::{Read, Seek, SeekFrom};
 use std::path::{Path, PathBuf};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
@@ -11,6 +14,8 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 pub const CACHE: Duration = Duration::from_secs(60);
 /// A session file can change without a hook, for example at the end of a turn. Ignore short differences.
 const TOLERANCE_S: i64 = 15 * 60;
+/// Size of the part at the end of a session file that has the time of the last message.
+const TAIL_BYTES: u64 = 64 * 1024;
 
 /// Folder where Claude Code keeps one folder for each project.
 pub fn claude_projects() -> Option<PathBuf> {
@@ -23,18 +28,51 @@ fn is_bot_folder(name: &str) -> bool {
     name.contains("--matricis-") || name.contains("-Temp-")
 }
 
-/// Return the change time of the newest session file, in Unix seconds.
+/// Return the time of the last message in a session file. Return `None` when the end of the file has no such time.
+fn last_message(path: &Path) -> Option<i64> {
+    const KEY: &str = "\"timestamp\":\"";
+    let mut file = File::open(path).ok()?;
+    let size = file.metadata().ok()?.len();
+    file.seek(SeekFrom::Start(size.saturating_sub(TAIL_BYTES)))
+        .ok()?;
+    let mut tail = Vec::new();
+    file.read_to_end(&mut tail).ok()?;
+    let tail = String::from_utf8_lossy(&tail);
+    tail.match_indices(KEY)
+        .filter_map(|(at, _)| tail[at + KEY.len()..].split('"').next())
+        .filter_map(|text| chrono::DateTime::parse_from_rfc3339(text).ok())
+        .map(|time| time.timestamp())
+        .max()
+}
+
+/// Return the time of the newest session, in Unix seconds. A file without a readable time counts with its change
+/// time: a false alarm is better than a loss that nobody sees.
 pub fn last_session_change(projects: &Path) -> Option<i64> {
     let seconds = |time: SystemTime| Some(time.duration_since(UNIX_EPOCH).ok()?.as_secs() as i64);
-    std::fs::read_dir(projects)
+    let mut files: Vec<(i64, PathBuf)> = std::fs::read_dir(projects)
         .ok()?
         .flatten()
         .filter(|folder| !is_bot_folder(&folder.file_name().to_string_lossy()))
         .filter_map(|folder| std::fs::read_dir(folder.path()).ok())
         .flat_map(|files| files.flatten())
         .filter(|file| file.path().extension().is_some_and(|e| e == "jsonl"))
-        .filter_map(|file| seconds(file.metadata().ok()?.modified().ok()?))
-        .max()
+        .filter_map(|file| {
+            Some((
+                seconds(file.metadata().ok()?.modified().ok()?)?,
+                file.path(),
+            ))
+        })
+        .collect();
+    files.sort_unstable_by(|a, b| b.cmp(a));
+    let mut newest = None;
+    for (changed, path) in files {
+        // A message is not newer than the change of its file, so the files after this one cannot be newer.
+        if newest.is_some_and(|time| time >= changed) {
+            break;
+        }
+        newest = newest.max(Some(last_message(&path).unwrap_or(changed).min(changed)));
+    }
+    newest
 }
 
 /// Number of hook calls with a problem.
@@ -88,6 +126,43 @@ mod tests {
         assert_eq!(recording(None, Some(5000))["missing"], true);
         assert_eq!(recording(None, None)["missing"], false);
         assert_eq!(recording(Some(5000), Some(1000))["missing"], false);
+    }
+
+    #[test]
+    fn a_new_change_time_of_an_old_session_is_no_session() {
+        let root = std::env::temp_dir().join(format!("matricisd-old-{}", std::process::id()));
+        std::fs::create_dir_all(root.join("C--a")).unwrap();
+        let write = |file: &str, text: &str| {
+            std::fs::write(root.join("C--a").join(file), text).unwrap();
+        };
+        let line = |time: &str| {
+            format!("{{\"message\":\"say \\\"timestamp\\\":\\\"2026-12-24T09:00:00Z\\\"\",\"timestamp\":\"{time}\"}}\n")
+        };
+        let at = |time: &str| {
+            Some(
+                chrono::DateTime::parse_from_rfc3339(time)
+                    .unwrap()
+                    .timestamp(),
+            )
+        };
+        // All files have the change time of now. Only the time of the last message counts.
+        write("old.jsonl", &line("2020-12-08T10:00:00.123Z"));
+        assert_eq!(last_session_change(&root), at("2020-12-08T10:00:00Z"));
+        let long = "x".repeat(TAIL_BYTES as usize);
+        let two = format!(
+            "{long}{}{}",
+            line("2020-12-09T10:00:00Z"),
+            line("2020-12-10T10:00:00Z")
+        );
+        write("resumed.jsonl", &two);
+        assert_eq!(last_session_change(&root), at("2020-12-10T10:00:00Z"));
+        // Without a readable time, the change time counts, so that a real loss stays visible.
+        write(
+            "other.jsonl",
+            &format!("{}{long}", line("2020-12-08T10:00:00Z")),
+        );
+        assert!(last_session_change(&root) > at("2026-01-01T00:00:00Z"));
+        std::fs::remove_dir_all(&root).unwrap();
     }
 
     #[test]

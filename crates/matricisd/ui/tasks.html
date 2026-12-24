@@ -316,8 +316,9 @@ let changedByOwner = false, traced = null;
 // A task has a number. An errand (web research, or a change in Notion) has an id with a letter.
 const asked = new URLSearchParams(location.search).get("task") || "";
 const keyOf = item => item.kind ? item.id : item.number;
-const idOf = key => typeof key === "string" ? key : "T-" + String(key).padStart(4, "0");
 const allItems = data => [...data.tasks, ...many(data.errands)];
+// The number is for one version of a task. The id stays when an answer makes a new version.
+let ids = new Map();
 let selected = /^([RN]-\d+|ask|questions)$/.test(asked) ? asked : Number(asked) || null, showAll = false, lastList = "", lastDetail = "";
 
 // All text goes to the page as a text node. The task text comes from other people.
@@ -485,7 +486,7 @@ function readReplies(data) {
     if (reply.result === "commands") openRepos();
     if (reply.result === "done" && order.note) order.note.value = "";
     const made = reply.errand || reply.number;
-    if (reply.result === "done" && made && (key === "" || key === idOf(selected))) { selected = made; changedByOwner = true; history.replaceState(null, "", "?task=" + selected); }
+    if (reply.result === "done" && made && (key === "" || key === (ids.get(selected) || selected))) { selected = made; changedByOwner = true; history.replaceState(null, "", "?task=" + selected); }
   }
   return changed;
 }
@@ -509,7 +510,7 @@ function choices(task) {
   const empty = many(draft.missing).length > 0;
   return {
     number: task.number, next: go ? ["go", "Continue"] : empty ? null : ["plan", task.held ? "Continue the plan" : "Research and plan"], reject: ["reject", "Reject"],
-    repo: true, more: [draft.same ? ["join", "Join to T-" + String(draft.same.number).padStart(4, "0")] : null, empty ? null : ["approve", "Save as a task file only"]].filter(Boolean),
+    repo: true, more: [draft.same ? ["join", "Join to " + draft.same.id] : null, empty ? null : ["approve", "Save as a task file only"]].filter(Boolean),
     note: ["correct", empty ? "Fill in an empty field" : "Say what to change in this task", "Send", empty ? draft.missing[0] + ": ..." : ""],
   };
 }
@@ -561,7 +562,7 @@ function repeated(task) {
   return many(task.repeats).map(item => {
     const text = item.id + ": " + (many(item.adds).join("; ") || "no new facts");
     if (!app || task.column === "closed") return text;
-    const split = el("button", { class: "button", type: "button", onclick: () => give(task, "split", Number(item.id.slice(2)), { name: item.id }) }, "Split");
+    const split = el("button", { class: "button", type: "button", onclick: () => give(task, "split", item.number, { name: item.id }) }, "Split");
     split.disabled = !botRuns;
     return el("span", { class: "again" }, el("span", null, text), split);
   });
@@ -921,7 +922,7 @@ function drawTalk(view) {
     if (talk.look === "web") return [el("p", null, "This question needs the web."), el("div", { class: "row" }, button("Web research", () => give(null, "add", 0, { note: talk.question, kind: "research" })))];
     return [el("p", { class: "text" }, talk.answer), files(many(talk.places).map(place => place.path + (place.line ? ":" + place.line : ""))),
       talk.commit ? el("small", null, "From " + talk.repo + " at " + talk.commit + "." + (talk.old ? " The bot could not get the newest version from GitHub, so this one can be old." : "")) : null,
-      many(talk.tasks).length ? el("div", { class: "row" }, talk.tasks.map(id => el("button", { class: "button", type: "button", onclick: () => choose(id.startsWith("T-") ? Number(id.slice(2)) : id) }, "Open " + id))) : null];
+      many(talk.tasks).length ? el("div", { class: "row" }, talk.tasks.map(id => { const open = [...ids].find(([, name]) => name === id); return open ? el("button", { class: "button", type: "button", onclick: () => choose(open[0]) }, "Open " + id) : null; })) : null];
   };
   drawPanel(view, () => [
     el("h3", null, "Ask Claude"), el("p", null, "Ask about the tasks, about a repository, or how to do something. Claude reads only, also while the bot works."),
@@ -1115,6 +1116,7 @@ async function poll() {
     const ran = botRuns;
     botRuns = data.bot.state === "running";
     botBusy = Boolean(data.bot.work);
+    ids = new Map(allItems(data).map(item => [keyOf(item), item.id]));
     if (JSON.stringify(many(data.bot.repos)) !== JSON.stringify(repos)) { repos = many(data.bot.repos); drawRepos(); lastDetail = ""; }
     if (readReplies(data) || ran !== botRuns || [...orders.values()].some(order => order.waits)) lastDetail = "";
     const items = allItems(data), talks = selected === "ask" ? { id: "ask", talks: many(data.talks).filter(talk => !talk.answers) } : selected === "questions" ? { id: "questions", questions: many(data.questions), work: data.bot.work, talks: many(data.talks).filter(talk => talk.answers) } : null, found = talks ? null : items.find(item => keyOf(item) === selected) || COLUMNS.map(([key]) => items.find(item => item.column === key)).find(Boolean);

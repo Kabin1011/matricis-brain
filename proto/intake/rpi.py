@@ -213,6 +213,11 @@ def _json(**values) -> str:
     return json.dumps(values, ensure_ascii=False, indent=1)
 
 
+def _place(store: Store, kind: str, plan: dict):
+    """Return the folder of the work on a plan. It has the number of the version, so two versions never share a folder."""
+    return store.folder / kind / f"T-{plan['draft']:04d}"
+
+
 def branch_name(row: dict, title: str) -> str:
     text = unicodedata.normalize("NFD", title.replace("đ", "d").replace("Đ", "D"))
     words = re.sub(r"[^a-z0-9]+", "-", text.encode("ascii", "ignore").decode().lower()).strip("-")
@@ -331,7 +336,8 @@ def _keep(store: Store, draft: int, body: dict) -> int:
     number = store.add_plan(draft, body)
     folder = store.folder / "plans"
     folder.mkdir(exist_ok=True)
-    (folder / f"T-{draft:04d}-plan-{number}.md").write_text(plan_markdown(store.plan(number)), encoding="utf-8")
+    plan = store.plan(number)
+    (folder / f"{plan['id']}-plan-{number}.md").write_text(plan_markdown(plan), encoding="utf-8")
     return number
 
 
@@ -424,7 +430,7 @@ def _use(store: Store, config: Config, row: dict, folder, files, ask) -> tuple[d
     setup = config.browser
     if not setup or not repository.matches(files, setup.get("when", ["*"])):
         return None, []
-    pictures = store.folder / "pictures" / row["id"]
+    pictures = _place(store, "pictures", row)
     shutil.rmtree(pictures, ignore_errors=True)
     pictures.mkdir(parents=True)
     done, stats, answer = [], [], {"results": [], "problems": []}
@@ -490,7 +496,7 @@ AUTHORS = {"codex": "Codex <noreply@openai.com>", "claude": "Claude <noreply@ant
 
 
 def _build(store: Store, config: Config, row: dict, ask, say) -> dict:
-    folder = store.folder / "work" / row["id"]
+    folder = _place(store, "work", row)
     # After a stop for quota, the folder has the changes of the finished steps. Continue there.
     if not (ask.has_results() and folder.is_dir()):
         repository.workspace(config.repo, row["commit"], row["branch"], folder)
@@ -569,14 +575,14 @@ def push(store: Store, number: int) -> bool:
     row = store.plan(number)
     if row is None or row["state"] != "built":
         return False
-    repository.push(store.folder / "work" / row["id"], row["branch"])
+    repository.push(_place(store, "work", row), row["branch"])
     return store.move_plan(number, "built", "pushed")
 
 
 def compare_link(store: Store, row: dict) -> str:
     """Return the page of GitHub that makes a pull request from the branch, or ""."""
     try:
-        origin = repository.git(store.folder / "work" / row["id"], "config", "remote.origin.url")
+        origin = repository.git(_place(store, "work", row), "config", "remote.origin.url")
     except repository.RepoError:
         return ""
     found = re.search(r"github\.com[:/]+([\w.-]+/[\w.-]+?)(?:\.git)?/?$", origin)
@@ -604,7 +610,7 @@ def request_text(row: dict, public: bool) -> str:
 def pull_request(store: Store, number: int) -> str:
     """Open a draft pull request for a pushed branch, and return its address. Only the owner starts this."""
     row = store.plan(number)
-    folder = store.folder / "work" / row["id"]
+    folder = _place(store, "work", row)
     public = repository.github(folder, "repo", "view", "--json", "visibility", "--jq", ".visibility") != "PRIVATE"
     link = repository.github(folder, "pr", "create", "--draft", "--base", _base(row), "--head", row["branch"],
                              "--title", row["plan"]["title"], "--body-file", "-", text=request_text(row, public)).splitlines()[-1]

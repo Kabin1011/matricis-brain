@@ -148,7 +148,7 @@ def _card(row: dict, scale: float) -> str:
     where = [f"{place['path']}{':' + str(place['line']) if place['line'] else ''}" for place in draft.get("where", [])]
     ask = [("(chặn việc) " if item["blocking"] else "") + item["text"] for item in draft["questions"]]
     same = draft.get("same")
-    repeats = [("Có thể trùng", [f"{task_id(same['number'])}: {same['reason']}"], 1, 300)] if same and row["state"] == "draft" else []
+    repeats = [("Có thể trùng", [f"{same['id']}: {same['reason']}"], 1, 300)] if same and row["state"] == "draft" else []
     repeats.append(("Đã được nhắc lại", [": ".join([item["id"], "; ".join(item["draft"]["same"]["adds"]) or "không có gì mới"])
                                          for item in row.get("repeats", [])], 4, 260))
     if "form" in draft:
@@ -177,10 +177,6 @@ def _answers(note: str) -> str:
     return note.replace("Question: ", "").replace("\nAnswer: ", " Trả lời: ").replace(open_questions.DECIDE_TEXT, "để tôi tự quyết")
 
 
-def task_id(number: int) -> str:
-    return f"T-{number:04d}"
-
-
 def joined(rows: list[dict], firsts: dict[int, dict]) -> tuple[str, dict]:
     """Return one message about all joined tasks, with a button to split each of them."""
     lines, keys = [JOINED], []
@@ -207,7 +203,7 @@ def buttons(row: dict) -> dict:
         keys[0].insert(0, _button("Save task only", "approve", number))
         keys.insert(0, [_button("Research and plan", "plan", number)])
     if "same" in row["draft"]:
-        keys.insert(0, [_button(f"Join to {task_id(row['draft']['same']['number'])}", "join", number)])
+        keys.insert(0, [_button(f"Join to {row['draft']['same']['id']}", "join", number)])
     if row.get("can_move"):
         keys[-1].append(_button("Change repository", "repo", number))
     keys = answer_button(f"d{number}", row["draft"]["questions"]) + keys

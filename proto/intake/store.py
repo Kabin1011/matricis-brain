@@ -211,19 +211,38 @@ class Store:
                         "WHERE state IN ('draft','duplicate') AND json_extract(body,'$.same.number')=? AND id<>?",
                         (new, old, new))
 
+    def first_version(self, number: int) -> int:
+        """Return the first version of a draft. Its number is the number of the task for the owner."""
+        return self.db.execute(
+            "WITH RECURSIVE old(id, before) AS (SELECT id, replaces FROM draft WHERE id=:n UNION "
+            "SELECT draft.id, draft.replaces FROM draft JOIN old ON draft.id=old.before) "
+            "SELECT coalesce(min(id), :n) FROM old", {"n": number}).fetchone()[0]
+
+    def last_version(self, number: int) -> int:
+        """Return the newest version of a draft."""
+        return self.db.execute(
+            "WITH RECURSIVE new(id) AS (SELECT :n UNION SELECT draft.id FROM draft JOIN new ON draft.replaces=new.id) "
+            "SELECT max(id) FROM new", {"n": number}).fetchone()[0]
+
+    def task_id(self, number: int) -> str:
+        """Return the id of a task. All versions of a task have the same id."""
+        return f"T-{self.first_version(number):04d}"
+
     def drafts(self, state: str | None = None) -> list[dict]:
         rows = self.db.execute(
             "SELECT draft.*, batch.commit_id FROM draft JOIN batch ON batch.id=draft.batch "
             "WHERE ? IS NULL OR draft.state=? ORDER BY draft.id", (state, state))
         return [self._draft(row) for row in rows]
 
-    @staticmethod
-    def _draft(row: sqlite3.Row) -> dict:
-        return {"number": row["id"], "id": f"T-{row['id']:04d}", "batch": row["batch"], "state": row["state"],
-                "draft": json.loads(row["body"]), "quotes": json.loads(row["quotes"]), "card": row["card"],
+    def _draft(self, row: sqlite3.Row) -> dict:
+        body = json.loads(row["body"])
+        if "same" in body:
+            body["same"]["id"] = self.task_id(body["same"]["number"])
+        return {"number": row["id"], "id": self.task_id(row["id"]), "batch": row["batch"], "state": row["state"],
+                "draft": body, "quotes": json.loads(row["quotes"]), "card": row["card"],
                 "changed": row["changed"],
                 # A draft that the owner moved to a different repository has a commit of its own.
-                "commit": json.loads(row["body"]).get("commit") or row["commit_id"]}
+                "commit": body.get("commit") or row["commit_id"]}
 
     def batch(self, number: int) -> dict:
         row = self.db.execute("SELECT * FROM batch WHERE id=?", (number,)).fetchone()
@@ -273,7 +292,7 @@ class Store:
 
     def _plan(self, where: str, value) -> dict | None:
         row = self.db.execute(f"SELECT * FROM plan WHERE {where}=?", (value,)).fetchone()
-        return row and {"number": row["id"], "draft": row["draft"], "id": f"T-{row['draft']:04d}",
+        return row and {"number": row["id"], "draft": row["draft"], "id": self.task_id(row["draft"]),
                         "state": row["state"], "card": row["card"], "changed": row["changed"], **json.loads(row["body"])}
 
     def newest_plan(self, draft: int) -> dict | None:

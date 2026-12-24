@@ -174,7 +174,7 @@ async fn each_state_goes_to_its_column() {
     let first = app.get("/v0/ui/tasks/1").await;
     assert_eq!(
         first["repeats"],
-        json!([{"id": "T-0030", "adds": ["step 2"]}])
+        json!([{"number": 30, "id": "T-0030", "adds": ["step 2"]}])
     );
 }
 
@@ -362,6 +362,42 @@ async fn the_page_gets_the_questions_and_the_answers() {
     // The bot of an older version has no table.
     conn.execute_batch("DROP TABLE talk").unwrap();
     assert_eq!(app.get("/v0/ui/tasks").await["talks"], json!([]));
+}
+
+#[tokio::test]
+async fn a_task_keeps_its_id_after_an_answer() {
+    let app = app();
+    let conn = bot_db(&app.home.path);
+    add_draft(&conn, 1, "replaced", json!({"title": "A"}));
+    add_draft(&conn, 2, "draft", json!({"title": "B"}));
+    add_draft(&conn, 3, "replaced", json!({"title": "A"}));
+    add_draft(&conn, 4, "draft", json!({"title": "A"}));
+    let same =
+        |number: i64| json!({"title": "C", "same": {"number": number, "reason": "", "adds": []}});
+    add_draft(&conn, 5, "duplicate", same(4));
+    add_draft(&conn, 6, "draft", same(4));
+    conn.execute_batch(
+        "UPDATE draft SET replaces=1 WHERE id=3; UPDATE draft SET replaces=3 WHERE id=4",
+    )
+    .unwrap();
+    let body = app.get("/v0/ui/tasks").await;
+    let seen: Vec<(i64, &str)> = body["tasks"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|task| {
+            (
+                task["number"].as_i64().unwrap(),
+                task["id"].as_str().unwrap(),
+            )
+        })
+        .collect();
+    assert_eq!(seen, [(6, "T-0006"), (4, "T-0001"), (2, "T-0002")]);
+    let first = app.get("/v0/ui/tasks/4").await;
+    assert_eq!(first["repeats"][0]["id"], "T-0005");
+    assert_eq!(first["repeats"][0]["number"], 5);
+    let possible = app.get("/v0/ui/tasks/6").await;
+    assert_eq!(possible["draft"]["same"]["id"], "T-0001");
 }
 
 #[tokio::test]
