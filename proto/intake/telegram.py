@@ -41,6 +41,7 @@ IDLE_SECONDS = 5
 FIRST_DELAY = 5  # Seconds to the next try after an error of the connection.
 LOOK_SECONDS = 30  # Time between two looks for new repositories.
 KEPT_REPLIES = 20
+TALKER_SECONDS = 10  # Time to wait for the end of the thread that answers questions.
 NEWS = "2-way"  # The name of the last message about new functions.
 QUIET = {"disable_notification": True}  # Only a message that needs the owner makes a sound.
 SLOW = ("plan", "build", "push", "pr", "errand", "write")
@@ -995,6 +996,7 @@ class Bot:
             self._idle()
         self._ended.set()
         self.talker.stop()
+        self.talker.join(TALKER_SECONDS)  # The next bot has a thread of its own, and one question needs one answer.
 
     def _tell_news(self) -> None:
         """Tell the owner one time about the new functions. The message also puts the two buttons below the text box."""

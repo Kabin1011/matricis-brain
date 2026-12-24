@@ -859,7 +859,6 @@ class BotBase(Base):
         self.bot.forever(events, until=until)
         self.end.set()
         self.bot.listener.join(10)
-        self.bot.talker.join(10)
 
     def make_bot(self):
         return telegram.Bot(self.api, self.store, self.configs, OWNER, clock=lambda: self.now, say=self.log.append,

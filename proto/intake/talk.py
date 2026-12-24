@@ -287,8 +287,10 @@ class Talker:
     def _run(self) -> None:
         desk = self._make_desk()
         ask = self._make_agents(desk.store, self._steps)
-        while not self._ended.is_set():
+        while True:
             WAKE.clear()
+            if self._ended.is_set():  # Look after the clear. If not, a stop between the two lines is lost.
+                break
             try:
                 if not self.work(desk, ask):
                     WAKE.wait(WAIT_SECONDS)
