@@ -386,6 +386,16 @@ async fn the_page_gets_the_open_questions_with_the_answers_that_wait() {
     let found = &app.get("/v0/ui/tasks").await["questions"];
     assert_eq!(found[0]["given"], Value::Null);
     assert_eq!(found[1]["given"]["text"], "Home");
+    // An answer that is on its way to the task is not open, but only while the bot runs.
+    set("sent", json!([{"order": "a", "key": "d2", "index": 1}]));
+    let sent = |body: &Value| [0, 1].map(|at| body["questions"][at]["sent"] == true);
+    assert_eq!(sent(&app.get("/v0/ui/tasks").await), [false, false]);
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_secs();
+    set("alive", json!(now));
+    assert_eq!(sent(&app.get("/v0/ui/tasks").await), [false, true]);
 }
 
 #[tokio::test]

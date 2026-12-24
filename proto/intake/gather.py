@@ -85,6 +85,31 @@ def with_answers(store: Store) -> list[dict]:
     return [dict(item, given=given[item["key"]].get(item["index"])) for item in items]
 
 
+def same_questions(items: list[dict], asked: dict[int, str]) -> bool:
+    """True when each number still has the question that the owner saw. A closed number can come back with a new question."""
+    now = {item["n"]: item["question"]["text"] for item in items}
+    return bool(asked) and all(now.get(number) == text for number, text in asked.items())
+
+
+def order_sent(store: Store, line: str) -> None:
+    """Mark the answers in an order of the app as sent, before the bot has time for the order."""
+    try:
+        order = json.loads(line)
+        action, number = order["do"], int(order.get("number", 0))
+        wanted, key = {int(index) for index in order.get("answers") or {}}, str(order["id"])
+    except (ValueError, TypeError, KeyError, AttributeError):
+        return
+    if action == "answer_all":
+        # This runs in the thread that reads the orders, so it does not make the list again.
+        places = [(item["key"], item["index"]) for item in json.loads(store.get("listed") or "[]") if item["n"] in wanted]
+    elif action in ("answer", "correct"):
+        places = [(f"{'p' if action == 'answer' else 'd'}{number}", index) for index in sorted(wanted)]
+    else:
+        return
+    if places:
+        questions.mark_sent(store, key, places)
+
+
 def ready(items: list[dict]) -> dict[str, dict[int, dict]]:
     """Return the answers that the owner can send now, for each task."""
     found: dict[str, dict[int, dict]] = {}

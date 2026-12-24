@@ -433,6 +433,7 @@ board.addEventListener("keydown", event => {
 // Orders of the owner. The app gives them to the bot. The bot puts the result in the list `replies`.
 const RESULTS = {
   closed: "The bot did nothing, because this task or plan changed before.", missing: "A field is empty. Write \"name of the field: text\" in the box.",
+  questions_changed: "The questions changed, so the bot did not use your answers. Read the questions again.",
   answer_first: "Answer the question that stops the plan first.", join_closed: "One of the two tasks is closed, so the bot did not join them.",
   remembered: "The bot uses this note for each change in Notion.",
   no_repo: "The bot has no repository with this name.",
@@ -450,12 +451,12 @@ const HELD_STEPS = { intake: "reading", research: "research", plan: "plan", revi
 const quota = held => held.until * 1000 > Date.now() ? "No agent has quota for the " + (HELD_STEPS[held.step] || held.step) + ". Expected again: " + when(held.until) + ". The finished steps stay." : "Quota can be back. Continue when you want.";
 const orderKey = task => task ? task.id : "";
 const ASKED = ["build", "push", "pr", "write", "trust"];
-function give(task, action, number, { note = "", name = orderKey(task), repo = "", kind = "", answers = null } = {}) {
+function give(task, action, number, { note = "", name = orderKey(task), repo = "", kind = "", answers = null, asked = null } = {}) {
   const id = crypto.randomUUID();
   // For these orders, the time starts after the answer in the dialog. The owner can read the plan first.
   const asks = ASKED.includes(action);
-  orders.set(orderKey(task), { id, action, at: asks ? Infinity : Date.now(), text: asks ? "Answer the question in the dialog." : "Sent to the bot.", waits: true });
-  app.postMessage(JSON.stringify({ id, do: action, number, task: name, note, repo, kind, answers }));
+  orders.set(orderKey(task), { id, action, at: asks ? Infinity : Date.now(), text: asks ? "Answer the question in the dialog." : "Sent to the bot.", waits: true, answers, asked });
+  app.postMessage(JSON.stringify({ id, do: action, number, task: name, note, repo, kind, answers, asked }));
   redraw();
   setTimeout(poll, 700);
 }
@@ -934,15 +935,17 @@ const replyBox = el("textarea", { id: "reply-text", rows: "4", maxlength: "20000
 const waitsFor = item => !item.given || item.given.kind === "requester" ? null : item.given.kind === "decide" ? "" : item.given.text;
 let together = null;        // The fields stay the same elements, so a redraw does not remove the text.
 function questionFields(list) {
-  const key = JSON.stringify(list.map(({ given, ...item }) => item)), old = together;
+  const key = JSON.stringify(list.map(({ given, sent, ...item }) => item)), old = together, back = orders.get("all");
   if (!old || old.key !== key) {
-    together = { key, picked: {}, seen: {}, rows: {} };
+    together = { key, picked: {}, seen: {}, rows: {}, texts: Object.fromEntries(list.map(item => [item.n, item.text])) };
     const tasks = [...new Set(list.map(item => item.key))].map(name => list.filter(item => item.key === name));
     together.box = el("section", { class: "ask", "aria-label": "Questions" }, tasks.map(items => [
       el("h4", null, items[0].id + ": " + items[0].title), items.map(item => {
         const row = answerRow(item, item.n + ". " + (item.form ? "Empty field: " : "") + item.text, item.form, text => { if (text === null) delete together.picked[item.n]; else together.picked[item.n] = text; redraw(); });
         together.rows[item.n] = row;
-        if (old && item.n in old.picked) { together.picked[item.n] = old.picked[item.n]; together.seen[item.n] = old.seen[item.n]; row.set(old.picked[item.n]); }
+        // A closed number can come back with a new question. Then the old answer must not stay.
+        if (old && item.n in old.picked && old.texts[item.n] === item.text) { together.picked[item.n] = old.picked[item.n]; together.seen[item.n] = old.seen[item.n]; row.set(old.picked[item.n]); }
+        else if (back && !back.waits && back.asked[item.n] === item.text) { together.picked[item.n] = back.answers[item.n]; row.set(back.answers[item.n]); }
         return row.box;
       })]));
   }
@@ -955,26 +958,37 @@ function questionFields(list) {
   }
   return together;
 }
+// The answers that are on their way to a task. The questions stay in the list of the bot until the step ends.
+function sentAnswers(items, order, work) {
+  const now = work && work.id === items[0].id, answer = item => order && order.waits && item.n in order.answers ? order.answers[item.n] : waitsFor(item);
+  const words = item => { const text = answer(item); return text === null ? "" : text || "You decide"; };
+  return el("section", { class: "ask", "aria-label": "Sent answers" }, el("h4", null, items[0].id + ": " + items[0].title),
+    el("p", { role: "status" }, plural(items.length, "answer") + " sent. " + (now ? "The bot works on this task with your answers now. This can take some minutes."
+      : work ? "The bot starts with them after its current step" + (work.id ? " for " + work.id : "") + "." : "The bot starts with them now.")),
+    el("dl", { class: "form" }, items.map(item => [el("dt", null, item.n + ". " + item.text), el("dd", { class: "text" }, words(item))])));
+}
 function drawQuestions(view) {
-  const list = view.questions, form = questionFields(list), some = Object.keys(form.picked).length, order = orders.get("all"), asked = orders.get("match");
+  const order = orders.get("all"), asked = orders.get("match"), isSent = item => item.sent || Boolean(order && order.waits && order.asked[item.n] === item.text);
+  const list = view.questions.filter(item => !isSent(item)), away = view.questions.filter(isSent), form = questionFields(list), some = Object.keys(form.picked).length;
+  const sent = [...new Set(away.map(item => item.key))].map(key => sentAnswers(away.filter(item => item.key === key), order, view.work));
   const last = many(view.talks).at(-1), busy = !botRuns || Boolean(order && order.waits), matching = Boolean(asked && asked.waits) || Boolean(last && last.state === "waiting");
   const button = (text, off, action, style = "") => { const item = el("button", { class: "button " + style, type: "button", onclick: action }, text); item.disabled = off; return item; };
-  const send = note => give({ id: "all" }, "answer_all", 0, { note, name: "", answers: { ...form.picked } });
+  const send = note => give({ id: "all" }, "answer_all", 0, { note, name: "", answers: { ...form.picked }, asked: Object.fromEntries(Object.keys(form.picked).map(n => [n, form.texts[n]])) });
   const text = () => list.map((item, at) => (at && list[at - 1].key === item.key ? "" : (at ? "\n" : "") + item.id + ": " + item.title + "\n") + item.n + ". " + item.text + many(item.options).map((option, place) => "\n    " + "abcdefgh"[place] + ") " + option).join("")).join("\n");
   const copy = button("Copy all questions", false, async () => { try { await navigator.clipboard.writeText(text()); copy.textContent = "Copied"; } catch { copy.textContent = "Cannot copy"; } });
   const result = !last || matching ? null : last.state === "failed" ? el("p", { class: "warn", role: "status" }, last.error === "quota" ? "No agent has quota now." : "No result: " + last.error)
     : [el("p", { role: "status" }, many(last.matched).length ? "The last reply answered " + (last.matched.length > 1 ? "questions " : "question ") + last.matched.join(", ") + ". Examine the fields below." : "The last reply has no clear answer to a question."),
       last.not_used ? lines("Not used from the last reply", last.not_used) : null];
   drawPanel(view, () => list.length ? [
-    el("h3", null, "All open questions"), el("p", null, "Ask other people outside of this app, then put their reply here. No task changes before you send the answers."),
+    el("h3", null, "All open questions"), sent, el("p", null, "Ask other people outside of this app, then put their reply here. No task changes before you send the answers."),
     el("div", { class: "row" }, copy),
     app ? el("div", { class: "note" }, el("label", { for: "reply-text" }, "One reply for all questions"), replyBox,
       button("Match", !botRuns || matching, () => { const words = replyBox.value.trim(); if (!words) { replyBox.focus(); return; } give({ id: "match" }, "match", 0, { note: words, name: "" }); orders.get("match").note = replyBox; }, "next")) : null,
     matching ? el("p", { class: "muted", role: "status" }, "The bot puts the reply below the questions.") : null, orderText(asked), result,
     form.box,
     app ? el("div", { class: "row" }, button("Send " + plural(some, "answer") + " only", busy || !some, () => send("")), button("Send, then research and plan", busy || !some, () => send("plan"), "next")) : null,
-    orderText(order),
-  ] : [el("h3", null, "All open questions"), el("p", null, "No task has an open question."), orderText(order)]);
+    sent.length ? null : orderText(order),
+  ] : [el("h3", null, "All open questions"), sent.length ? sent : el("p", null, "No task has an open question."), sent.length ? null : orderText(order)]);
 }
 function drawDetail(task) {
   if (task.questions) { drawQuestions(task); return; }
@@ -1103,7 +1117,7 @@ async function poll() {
     botBusy = Boolean(data.bot.work);
     if (JSON.stringify(many(data.bot.repos)) !== JSON.stringify(repos)) { repos = many(data.bot.repos); drawRepos(); lastDetail = ""; }
     if (readReplies(data) || ran !== botRuns || [...orders.values()].some(order => order.waits)) lastDetail = "";
-    const items = allItems(data), talks = selected === "ask" ? { id: "ask", talks: many(data.talks).filter(talk => !talk.answers) } : selected === "questions" ? { id: "questions", questions: many(data.questions), talks: many(data.talks).filter(talk => talk.answers) } : null, found = talks ? null : items.find(item => keyOf(item) === selected) || COLUMNS.map(([key]) => items.find(item => item.column === key)).find(Boolean);
+    const items = allItems(data), talks = selected === "ask" ? { id: "ask", talks: many(data.talks).filter(talk => !talk.answers) } : selected === "questions" ? { id: "questions", questions: many(data.questions), work: data.bot.work, talks: many(data.talks).filter(talk => talk.answers) } : null, found = talks ? null : items.find(item => keyOf(item) === selected) || COLUMNS.map(([key]) => items.find(item => item.column === key)).find(Boolean);
     selected = talks ? talks.id : found ? keyOf(found) : null;
     const task = found && !found.kind ? await get("/v0/ui/tasks/" + selected) : talks || found || null;
     if (mine !== turn) return;
@@ -1120,7 +1134,7 @@ async function poll() {
     empty.hidden = items.length > 0 || Boolean(talks);
     askButton.setAttribute("aria-pressed", String(selected === "ask"));
     questionsButton.hidden = !many(data.questions).length && selected !== "questions";
-    questionsButton.textContent = "All questions (" + many(data.questions).length + ")";
+    questionsButton.textContent = "All questions (" + many(data.questions).filter(item => !item.sent).length + ")";
     questionsButton.setAttribute("aria-pressed", String(selected === "questions"));
     clearTimeout(soon);
     if (talks && (["ask", "match", "all"].some(name => orders.has(name)) || talks.talks.some(talk => talk.state === "waiting"))) soon = setTimeout(poll, 1000);

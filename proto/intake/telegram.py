@@ -628,6 +628,7 @@ class Bot:
             self._send(cards.CLOSED)
             return "closed"
         self._send(cards.ANSWERS_SENT.format(id=row["id"]), **QUIET)
+        questions.mark_sent(self.store, key, [(key, index) for index in answers])  # The answers of the phone have no other mark.
         refused = self._note("answer" if key[0] == "p" else "correct", row["number"], note)
         if refused in ("", "held"):
             questions.forget(self.store, key)
@@ -637,6 +638,8 @@ class Bot:
                 self._send(cards.STILL_OPEN.format(id=new["id"]))
             else:
                 self._start("plan", new["number"])
+        gather.listed(self.store)  # The new list comes first, so the app does not show the old questions as open.
+        questions.end_sent(self.store, key)
         return refused
 
     def _send_all(self, ready: dict[str, dict[int, dict]], then_plan: bool) -> str:
@@ -644,9 +647,11 @@ class Bot:
         refused = [self._send_answers(key, answers, then_plan and key[0] == "d") for key, answers in ready.items()]
         return next(filter(None, refused), "")
 
-    def _send_listed(self, answers: dict[int, dict], then_plan: bool) -> str:
-        """Send the answers of the app. The app names each question by its number in the list."""
+    def _send_listed(self, answers: dict[int, dict], asked: dict[int, str], then_plan: bool) -> str:
+        """Send the answers of the app. The app names each question by its number in the list and by its text."""
         items = [item for item in gather.with_answers(self.store) if item["n"] in answers]
+        if items and not gather.same_questions(items, {number: asked.get(number, "") for number in answers}):
+            return "questions_changed"
         for item in items:
             questions.give(self.store, item["key"], item["index"], **answers[item["n"]])
         return self._send_all(gather.ready([dict(item, given=answers[item["n"]]) for item in items]), then_plan) if items else "closed"
@@ -753,6 +758,7 @@ class Bot:
             kind = str(order.get("kind", ""))
             answers = {int(index): {"kind": questions.OWN if text else questions.DECIDE, "text": str(text).strip()}
                        for index, text in (order.get("answers") or {}).items()}
+            asked = {int(index): str(text) for index, text in (order.get("asked") or {}).items()}
         except (ValueError, TypeError, KeyError, AttributeError):
             self._say("Ignored an order of the app that has an error.")
             return
@@ -767,7 +773,7 @@ class Bot:
         elif action in ("hide", "show", "trust"):
             refused = self._repo_order(action, repo, note)
         elif action == "answer_all":
-            refused = self._send_listed(answers, then_plan=note == "plan")
+            refused = self._send_listed(answers, asked, then_plan=note == "plan")
         elif action not in DRAFT_ORDERS + PLAN_ORDERS + ERRAND_ORDERS or self._name(action, number) != name:
             refused = "closed"  # The owner approved a different task than the number says.
         elif action == "totask":
@@ -784,6 +790,9 @@ class Bot:
                  "number": self._made, "errand": self._made_errand}
         replies = json.loads(self.store.get("replies", "[]"))
         self.store.set("replies", json.dumps((replies + [reply])[-KEPT_REPLIES:]))
+        if answers:
+            gather.listed(self.store)
+            questions.end_sent(self.store, key)
 
     def _add(self, text: str, repo: str, kind: str = "") -> str:
         """Read a request that the owner wrote in the app. Messages from the phone stay in the inbox."""
