@@ -4,21 +4,35 @@ A plan or a build can take many minutes, and the bot does one job at a time. The
 for Telegram. It keeps each update in the store, and it does only what needs no model and no repository:
   - it asks what new messages are for,
   - it says that a pressed button waits for the present job,
-  - it shows what the bot does now and what waits for the owner.
+  - it shows what the bot does now, and the list of tasks,
+  - it goes through the open questions of a task with the owner,
+  - it keeps a question to Claude for the thread that answers (talk.py).
 """
 from __future__ import annotations
 
 import json
 import time
 
+import board
 import cards
+import questions
+import talk
 from store import Store
 from telegram_api import TelegramError
 
-STATUS = ("/viec", "/cho")
+TYPE_SECONDS = 600  # Time to type a text after the button that asks for it.
 TEXT_FILES = (".txt", ".md", ".log", ".csv", ".json")
 LONGEST_FILE = 200_000  # Bytes of a text file that the bot reads.
 MOST_ANSWERS = 3  # Tasks that the question about new messages offers.
+
+
+def command(text: str) -> tuple[str, str]:
+    """Return the command of a message with its present name, and the text after it."""
+    if not text.startswith("/"):
+        return "", text
+    name, *rest = text.split(None, 1)
+    name = name.partition("@")[0].lower()
+    return cards.OLD_COMMANDS.get(name, name), rest[0].strip() if rest else ""
 
 
 def content(message: dict) -> str:
@@ -56,22 +70,89 @@ class Desk:
                 kept.append(update)  # The bot writes these to its log.
             elif query:
                 action, _, value = query.get("data", "").partition(":")
-                if action == "card":
+                if action in self.BUTTONS:
                     self._quietly("answerCallbackQuery", callback_query_id=query["id"])
-                    self._show(value)
+                    getattr(self, self.BUTTONS[action])(value, query.get("message", {}).get("message_id", 0))
                     continue
                 if work:
                     self._quietly("answerCallbackQuery", callback_query_id=query["id"], text=cards.later(work))
                     query["answered"] = True
                 kept.append(update)
-            elif message.get("text") in STATUS:
-                self.status()
-            else:
+            elif not self._answer_now(message, update["update_id"]):
                 kept.append(update)
                 asks = asks or (content(message) not in ("", "command") and not self._answers_a_card(message))
         self.store.keep_news(kept, updates[-1]["update_id"] + 1 if updates else 0)
         if asks and self.many():
             self.offer()
+
+    BUTTONS = {"card": "_show", "list": "_turn", "q": "_question", "qpick": "_pick", "qtype": "_type", "qcopy": "_copy",
+               "talk": "_ask_inbox", "talkagain": "_ask_again", "talkrepo": "_ask_repo", "talktask": "_to_inbox"}
+
+    def _answer_now(self, message: dict, update_id: int) -> bool:
+        """Answer a message that needs no work of the bot. Return False for the other messages."""
+        text = (message.get("text") or "").strip()
+        name, rest = command(text)
+        if name == "/tasks" or text == cards.SHOW_TASKS:
+            self.status()
+        elif name == "/ask" and rest:
+            self._ask(rest, message, update_id, sure=True)
+        elif name == "/ask" or text == cards.ASK:
+            self._expect({"for": "talk"})
+            self._send(cards.ASK_HELP)
+        elif name or not text:
+            return False
+        else:
+            return self._typed(text, message, update_id)
+        return True
+
+    def _typed(self, text: str, message: dict, update_id: int) -> bool:
+        """Use a typed text as an answer or as a question to Claude. Return False when it is work."""
+        card, forwarded = message.get("reply_to_message", {}).get("message_id", 0), "forward_origin" in message
+        waits, self_made = self._expected(), not forwarded
+        if place := questions.by_card(self.store, card):
+            self._own_answer(*place, text)
+        elif card and (row := self.store.talk_by_card(card)):
+            self._ask(text, message, update_id, sure=True, after=row["number"])
+        elif card and self_made and talk.is_question(text) and (key := self._key_of_card(card)):
+            row = board.find(self.store, key)
+            self._ask(text, message, update_id, sure=True, about=row["id"], key=key, change=board.is_open(row))
+        elif card and self._answers_a_card(message):
+            return False
+        elif waits.get("for") == "talk" and self_made:
+            self._ask(text, message, update_id, sure=True)
+        elif waits.get("for") == "answer" and self_made:
+            self._own_answer(waits["key"], waits["index"], text)
+        elif self_made and talk.wants_list(text):
+            self.status()
+        elif self_made and len(text) <= talk.LONGEST_TYPED and (item := self._named_task(text)):
+            # Only the owner knows the ids, so this is not a message of the requester.
+            self._ask(text, message, update_id, sure=True, about=item["id"], key=item["key"], change=item["key"][0] in "dp"
+                      and board.is_open(board.find(self.store, item["key"])))
+        elif self_made and talk.is_question(text):
+            self._ask(text, message, update_id)
+        else:
+            return False
+        self._expect({})
+        return True
+
+    def _named_task(self, text: str) -> dict | None:
+        """Return the open task that a text names, if it is only one."""
+        names = talk.named(text)
+        found = [item for item in board.open_work(self.store) if item["id"] in names]
+        return found[0] if len(names) == len(found) == 1 else None
+
+    def _expect(self, what: dict) -> None:
+        """Remember what the next text of the owner is for."""
+        self.store.set("expects", json.dumps(dict(what, until=self._clock() + TYPE_SECONDS)) if what else "")
+
+    def _expected(self) -> dict:
+        what = json.loads(self.store.get("expects") or "{}")
+        return what if what.get("until", 0) > self._clock() else {}
+
+    def _key_of_card(self, card: int) -> str:
+        """Return the key of the task or plan of a card. A reply to the card of an errand is always for the errand."""
+        row, plan = self.store.by_card(card), self.store.plan_by_card(card)
+        return f"p{plan['number']}" if plan else f"d{row['number']}" if row else ""
 
     def _answers_a_card(self, message: dict) -> bool:
         card = message.get("reply_to_message", {}).get("message_id")
@@ -127,34 +208,19 @@ class Desk:
         return found[:MOST_ANSWERS]
 
     # State
-    def status(self) -> None:
+    def status(self, page: int = 0, old: int = 0) -> None:
         """Say what the bot does now and what waits for the owner. This reads the store only."""
         work = json.loads(self.store.get("work") or "{}")
         held = json.loads(self.store.get("held", "[]"))
-        text, keys = cards.status(work, self._clock(), self._waiting(), held, self._count() if self.many() else 0)
-        self._send(text, reply_markup=keys)
+        tasks = board.open_work(self.store) + board.closed_work(self.store)
+        text, keys = cards.status(work, self._clock(), tasks, held, self._count() if self.many() else 0, page)
+        if not old or self._quietly("editMessageText", chat_id=self.owner, message_id=old, text=text, reply_markup=keys) is None:
+            self._send(text, reply_markup=keys)
 
-    def _waiting(self) -> list[dict]:
-        """Return the things that wait for the owner, newest first: the button, the id, the title and the next action."""
-        found = [{"key": f"card:n{row['number']}", "id": row["id"], "title": row["title"], "next": "approve_errand"}
-                 for row in self.store.errands("waiting")]
-        for row in self.store.open_drafts():
-            plan = self.store.newest_plan(row["number"]) if row["state"] == "approved" else None
-            if plan and plan["state"] == "running":
-                continue
-            source = plan or row
-            key = f"card:p{plan['number']}" if plan else f"card:d{row['number']}"
-            questions = (plan["plan"] if plan else row["draft"])["questions"]
-            if plan and plan["state"] == "built":
-                todo = "push"
-            elif any(item["blocking"] for item in questions):
-                todo = "answer"
-            else:
-                todo = "approve_plan" if plan else "approve_task"
-            found.append({"key": key, "id": source["id"], "title": row["draft"]["title"], "next": todo})
-        return found
+    def _turn(self, value: str, card: int) -> None:
+        self.status(int(value), card)
 
-    def _show(self, value: str) -> None:
+    def _show(self, value: str, _card: int = 0) -> None:
         """Send a card again, below the newest message."""
         kind, number = value[:1], int(value[1:]) if value[1:].isdigit() else 0
         if kind == "d" and self.store.draft(number):
@@ -163,6 +229,111 @@ class Desk:
             self.post_plan(number, self._quietly)
         elif kind == "n" and self.store.errand(number):
             self.post_errand(number, self._quietly)
+
+    # The open questions of a task, one at a time
+    def _question(self, value: str, card: int, new: bool = False) -> None:
+        """Show one question in the place of the one before. After the last one, show the list of answers."""
+        key, index = value.split(":")[0], int(value.split(":")[1])
+        row = board.find(self.store, key)
+        if not board.is_open(row) or not (count := len(board.questions(row))):
+            self._send(cards.CLOSED)
+            return
+        answers = questions.given(self.store, key)
+        text, keys = (cards.question(row, key, index, answers) if index < count else cards.answers_card(row, key, answers))
+        shown = questions.shown(self.store, key)
+        if new or not card or card != shown:
+            if shown:
+                self._quietly("deleteMessage", chat_id=self.owner, message_id=shown)
+            card = (self._quietly("sendMessage", chat_id=self.owner, text=text, parse_mode="HTML", reply_markup=keys) or {}).get("message_id", 0)
+        else:
+            self._quietly("editMessageText", chat_id=self.owner, message_id=card, text=text, parse_mode="HTML", reply_markup=keys)
+        questions.show(self.store, key, min(index, count - 1), card)
+
+    def _pick(self, value: str, card: int) -> None:
+        key, index, choice = value.split(":")
+        row = board.find(self.store, key)
+        items = board.questions(row) if board.is_open(row) else []
+        if int(index) < len(items):
+            options = items[int(index)].get("options") or []
+            if choice in (questions.DECIDE, questions.REQUESTER):
+                questions.give(self.store, key, int(index), choice)
+            elif int(choice) < len(options):
+                questions.give(self.store, key, int(index), questions.OPTION, options[int(choice)])
+        self._question(f"{key}:{int(index) + 1}", card)
+
+    def _type(self, value: str, _card: int) -> None:
+        key, index = value.split(":")
+        self._expect({"for": "answer", "key": key, "index": int(index)})
+        self._send(cards.TYPE_ANSWER)
+
+    def _own_answer(self, key: str, index: int, text: str) -> None:
+        questions.give(self.store, key, index, questions.OWN, text)
+        self._question(f"{key}:{index + 1}", 0, new=True)
+
+    def _copy(self, key: str, _card: int) -> None:
+        """Give the questions that the owner left for the requester, as a text to copy."""
+        row = board.find(self.store, key)
+        if board.is_open(row) and (found := questions.to_requester(row, questions.given(self.store, key))):
+            self._send(cards.to_copy(cards.ASK_BOSS, "\n".join(found)), parse_mode="HTML")
+
+    # Questions to Claude. The thread of talk.py answers them with a desk of its own.
+    def _ask(self, text: str, message: dict, update_id: int | None, **more) -> None:
+        talk.add(self.store, text, update_id, message=message.get("message_id", 0), **more)
+
+    def _ask_inbox(self, _value: str, _card: int) -> None:
+        """Take the new messages as one question. The bot can have some of them in the store only as updates."""
+        items = self.store.waiting()
+        news = [update for update in self.store.news() if "message" in update and self.mine(update)
+                and content(update["message"]) == "text" and not self._answers_a_card(update["message"])]
+        words = [item["text"] for item in items] + [update["message"].get("text", "") for update in news]
+        pictures = [item["id"] for item in items if item["picture"]]
+        self.close_offer()
+        if not items and not news:
+            self._send(cards.CLOSED)
+            return
+        self.store.close_items([item["id"] for item in items])
+        for update in news:
+            self.store.drop_news(update["update_id"])
+        self._ask("\n".join(filter(None, words)) or "Ảnh này nói gì?", {}, None, sure=True, pictures=pictures)
+
+    def _ask_again(self, value: str, card: int) -> None:
+        if talk.again(self.store, int(value)) and card:
+            self._quietly("deleteMessage", chat_id=self.owner, message_id=card)
+
+    def _ask_repo(self, value: str, card: int) -> None:
+        number, _, name = value.partition(":")
+        if talk.again(self.store, int(number), chosen=name, ask_repo=None) and card:
+            self._quietly("deleteMessage", chat_id=self.owner, message_id=card)
+
+    def _to_inbox(self, value: str, _card: int) -> None:
+        """Use a message as work, although the bot took it as a question."""
+        if row := self.store.talk(int(value)):
+            self.store.add_item(row["question"], None)
+            self.offer()
+
+    def thinks(self) -> None:
+        if self.api is not None:
+            self._quietly("sendChatAction", chat_id=self.owner, action="typing")
+
+    def reads_code(self, number: int, repo: str) -> None:
+        """Say that this answer needs more time. The answer comes in the place of this message."""
+        if self.api is not None and not self.store.talk(number).get("order"):
+            sent = self._send(cards.READS_CODE.format(repo=repo), disable_notification=True)
+            self.store.set_talk_card(number, sent["message_id"] if sent else 0)
+
+    def post_talk(self, number: int) -> None:
+        """Send an answer. The answer to a question from the app is in the app only."""
+        row = self.store.talk(number)
+        if self.api is None or row.get("order"):
+            return
+        if row["card"]:
+            self._quietly("deleteMessage", chat_id=self.owner, message_id=row["card"])
+        named = {item["id"]: item for item in board.open_work(self.store) + board.closed_work(self.store)}
+        tasks = [named[name] for name in row.get("tasks", []) if name in named]
+        below = {"reply_parameters": {"message_id": row["message"], "allow_sending_without_reply": True}} if row.get("message") else {}
+        repos = json.loads(self.store.get("repos", "[]"))
+        sent = self._send(cards.talk(row), reply_markup=cards.talk_buttons(row, tasks, repos), link_preview_options={"is_disabled": True}, **below)
+        self.store.set_talk_card(number, sent["message_id"] if sent else 0)
 
     # Cards. `call` does the request, so the bot can keep a card that it cannot send now.
     def row(self, number: int) -> dict:

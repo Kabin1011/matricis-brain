@@ -5,7 +5,8 @@ It answers one person only, in a private chat. It ignores all other people witho
 
 The window of the Matricis app gives the same orders as the buttons in Telegram. One thread does all work, one order
 after the other. A second thread waits for Telegram and keeps each update in the store. It also has the front desk
-(desk.py), which answers the phone while the first thread works. The orders of the app also work without a connection.
+(desk.py), which answers the phone while the first thread works. A third thread answers the questions of the owner
+(talk.py). The orders of the app also work without a connection.
 """
 from __future__ import annotations
 
@@ -16,17 +17,20 @@ import threading
 import time
 from pathlib import Path
 
+import board
 import cards
 import discover
 import errands
 import forms
 import notion
 import pipeline
+import questions
 import repeats
 import rpi
+import talk
 from agents import Agents, NoQuota
 from claude_cli import ClaudeError
-from desk import Desk, content
+from desk import Desk, command, content
 from repo import RepoError
 from store import Store
 from telegram_api import POLL_SECONDS, Api, TelegramError, pair  # noqa: F401
@@ -37,6 +41,8 @@ IDLE_SECONDS = 5
 FIRST_DELAY = 5  # Seconds to the next try after an error of the connection.
 LOOK_SECONDS = 30  # Time between two looks for new repositories.
 KEPT_REPLIES = 20
+TALKER_SECONDS = 10  # Time to wait for the end of the thread that answers questions.
+NEWS = "2-way"  # The name of the last message about new functions.
 QUIET = {"disable_notification": True}  # Only a message that needs the owner makes a sound.
 SLOW = ("plan", "build", "push", "pr", "errand", "write")
 DRAFT_ORDERS = ("plan", "approve", "reject", "join", "split", "correct", "move")
@@ -55,7 +61,7 @@ def _below(message: dict) -> dict:
 class Bot:
     def __init__(self, api: Api | None, store: Store, configs: list[pipeline.Config], owner: int, *,
                  clock=time.time, say=print, ask=None, form_url: str = "",
-                 finder: discover.Finder | None = None):
+                 finder: discover.Finder | None = None, talker_agents=None):
         self.api, self.store, self.owner = api, store, owner
         self.configs = {config.name: config for config in configs}  # One for each repository.
         self._clock, self._say = clock, say
@@ -71,6 +77,8 @@ class Bot:
         self._step_card = 0  # The message that shows the present step.
         self._forget_result()
         self._problem = ""  # A fault in bot.json that the owner knows.
+        # A test gives its own agents. Without them, the thread uses the same steps as this one with a store of its own.
+        self._talker_agents = talker_agents or (lambda own, steps: Agents(own, steps))
         self._ended = threading.Event()  # The thread that waits for Telegram ends after its next answer.
 
     def _forget_result(self) -> None:
@@ -294,6 +302,8 @@ class Bot:
             if "callback_query" in update:
                 # A button can start long work. Do not start it a second time after a crash.
                 self.store.drop_news(update["update_id"])
+            elif not self.store.has_news(update["update_id"]):
+                continue  # The front desk took this message as a question during the work of this loop.
             try:
                 self._update(update)
             except TelegramError as error:
@@ -335,31 +345,31 @@ class Bot:
 
     def _message(self, message: dict, update_id: int) -> None:
         text = message.get("text") or message.get("caption") or ""
-        command, _, rest = text.partition(" ")
+        name, rest = command(text)
         card = message.get("reply_to_message", {}).get("message_id")
-        if command in ("/start", "/help"):
-            self._send(cards.HELP)
-        elif command == "/xong":
+        if name in ("/start", "/help"):
+            self._send(cards.HELP, reply_markup=cards.KEYBOARD)
+        elif name == "/read":
             self._last_item = None
             if self.desk.many():
                 self.desk.offer()
             else:
                 self._read(next(iter(self.configs)))
-        elif command == "/mau":
+        elif name == "/forms":
             self._send(cards.FORM_LINK.format(url=self._form_url) if self._form_url else cards.FORM_TEXT)
             for kind in forms.FIELDS:
                 self._send(forms.blank(kind))
-        elif command == "/repo":
+        elif name == "/repos":
             self._list_repos()
-        elif command == "/trung":
+        elif name == "/compare":
             self._find_repeats(asked=True)
-        elif command in cards.ERRAND_COMMANDS:
-            if rest.strip():
-                self.store.add_item(rest.strip(), self._picture(message), update_id)
+        elif name in cards.ERRAND_COMMANDS:
+            if rest:
+                self.store.add_item(rest, self._picture(message), update_id)
                 self.store.drop_news(update_id)  # The work is long. Do not start it a second time after a crash.
-                self._errand_from([self.store.newest_item()], cards.ERRAND_COMMANDS[command])
+                self._errand_from([self.store.newest_item()], cards.ERRAND_COMMANDS[name])
             else:
-                self._send(cards.ERRAND_HELP[cards.ERRAND_COMMANDS[command]])
+                self._send(cards.ERRAND_HELP[cards.ERRAND_COMMANDS[name]])
         elif card and (row := self.store.by_card(card)):
             self._note("correct", row["number"], text)
         elif card and (row := self.store.plan_by_card(card)):
@@ -438,7 +448,7 @@ class Bot:
         except ClaudeError as error:
             self._next_compare = max(self._clock() + COMPARE_AGAIN_SECONDS, getattr(error, "until", 0))
             if asked:
-                self._send(f"/trung: {error}")
+                self._send(f"/compare: {error}")
             else:
                 self._say(f"The compare of the open tasks failed. {error}")
             return
@@ -546,7 +556,8 @@ class Bot:
             if action != "trust" and not refused:
                 self._list_repos()
             return
-        if action in SLOW + ("inbox", "move", "choose", "go", "web", "notion", "clear", "todraft", "toplan") + NEXT_WORK:
+        if action in SLOW + ("inbox", "move", "choose", "go", "web", "notion", "clear", "todraft", "toplan", "qsend", "qplan", "talkweb",
+                              "talkfix") + NEXT_WORK:
             self._reply(query)  # Answer first. Telegram shows an error on the phone when the answer comes late.
         if action == "inbox":
             self._read(value)
@@ -566,6 +577,10 @@ class Bot:
             self._clear()
         elif action in ("todraft", "toplan"):
             self._answer_of_inbox(action, int(value))
+        elif action in ("qsend", "qplan"):
+            self._send_answers(value, questions.given(self.store, value), then_plan=action == "qplan")
+        elif action in ("talkweb", "talkfix"):
+            self._use_talk(action, int(value))
         elif action in NEXT_WORK:
             self._next_of(action, int(value))
         elif action in SLOW:
@@ -621,6 +636,38 @@ class Bot:
         order = "correct" if action == "todraft" else "answer"
         if self._note(order, number, note, pictures) == "error":
             self.store.close_items(items, None)  # The owner can try again.
+
+    def _send_answers(self, key: str, answers: dict[int, dict], then_plan: bool = False) -> str:
+        """Put the answers of the owner in a task or in a plan. After an error, the answers stay for the next try."""
+        row = board.find(self.store, key)
+        note = questions.note(row, answers) if board.is_open(row) else ""
+        if not note:
+            self._send(cards.CLOSED)
+            return "closed"
+        self._send(cards.ANSWERS_SENT.format(id=row["id"]), **QUIET)
+        refused = self._note("answer" if key[0] == "p" else "correct", row["number"], note)
+        if refused in ("", "held"):
+            questions.forget(self.store, key)
+        if then_plan and not refused:
+            new = self.store.draft(self._made)
+            if any(item["blocking"] for item in new["draft"]["questions"]):
+                self._send(cards.STILL_OPEN.format(id=new["id"]))
+            else:
+                self._start("plan", new["number"])
+        return refused
+
+    def _use_talk(self, action: str, number: int) -> None:
+        """Use a question of the owner for work: research on the web, or a change of the task that it is about."""
+        row = self.store.talk(number)
+        if row is None:
+            self._send(cards.CLOSED)
+        elif action == "talkweb":
+            self.store.add_item(row["question"], None)
+            self._errand_from([self.store.newest_item()], "research")
+        elif board.is_open(source := board.find(self.store, row.get("key", ""))):
+            self._note("answer" if row["key"][0] == "p" else "correct", source["number"], row["question"])
+        else:
+            self._send(cards.CLOSED)
 
     def _errand_of_inbox(self, kind: str) -> str:
         items = [row["id"] for row in self.store.waiting()]
@@ -709,7 +756,9 @@ class Bot:
             key, action, number = str(order["id"]), order["do"], int(order.get("number", 0))
             note, name, repo = str(order.get("note", "")).strip(), order.get("task", ""), str(order.get("repo", ""))
             kind = str(order.get("kind", ""))
-        except (ValueError, TypeError, KeyError):
+            answers = {int(index): {"kind": questions.OWN if text else questions.DECIDE, "text": str(text).strip()}
+                       for index, text in (order.get("answers") or {}).items()}
+        except (ValueError, TypeError, KeyError, AttributeError):
             self._say("Ignored an order of the app that has an error.")
             return
         if action == "add":
@@ -728,6 +777,8 @@ class Bot:
             refused = self._add(errands.as_request(self.store.errand(number)), repo)
         elif action in ("tonotion", "taskdone"):
             refused = self._to_notion(action, number)
+        elif answers and action in ("correct", "answer"):
+            refused = self._send_answers(f"{'p' if action == 'answer' else 'd'}{number}", answers)
         elif action in ("correct", "answer", "move", "again"):
             refused = self._note(action, number, repo if action == "move" else note)
         else:
@@ -917,6 +968,11 @@ class Bot:
             self._ended.clear()
             self.listener = threading.Thread(target=self._listen, args=(events,), daemon=True)
             self.listener.start()
+            self._tell_news()
+        self.talker = talk.Talker(lambda: Desk(self.api, Store(self.store.folder), self.owner, self._clock), lambda: self.configs,
+                                  getattr(self._ask, "steps", None), make_agents=self._talker_agents, help_text=cards.HELP,
+                                  new_message=lambda: events.put(("inbox", None)), say=self._say)
+        self.talker.start()
         while not until():
             try:
                 kind, value = events.get(timeout=IDLE_SECONDS)
@@ -930,6 +986,8 @@ class Bot:
                 self.store.set("error", str(value))
             elif kind == "news" and self.store.get("error") != self._problem:
                 self.store.set("error", self._problem)
+            elif kind == "inbox" and not self.desk.many():
+                self._last_item = self._clock()
             if self.api is not None:
                 try:
                     self._take()
@@ -937,3 +995,11 @@ class Bot:
                     self._say(f"{error} The bot tries again.")  # The update stays in the store.
             self._idle()
         self._ended.set()
+        self.talker.stop()
+        self.talker.join(TALKER_SECONDS)  # The next bot has a thread of its own, and one question needs one answer.
+
+    def _tell_news(self) -> None:
+        """Tell the owner one time about the new functions. The message also puts the two buttons below the text box."""
+        if self.store.get("news") != NEWS:
+            self._send(cards.NEWS, reply_markup=cards.KEYBOARD, **QUIET)
+            self.store.set("news", NEWS)

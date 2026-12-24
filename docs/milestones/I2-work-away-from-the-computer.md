@@ -108,6 +108,8 @@ A third run tested the place of a new page: 23 requests with Haiku and the real 
 In the second round, 13 of 13 requests gave the correct place or the correct question, in 4 to 12 s and for less than
 0.01 USD each. In 2 of 13 the title lost its first word, so the program now repairs this.
 
+Since D-035, the commands have English names: `/viec` is `/tasks` and `/tim` is `/research`.
+
 ## Limits
 
 - The owner approved the first real write on 2026-12-24, with version 0.1.13. The page was correct in Notion, but the owner

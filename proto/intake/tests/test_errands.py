@@ -119,7 +119,7 @@ class DeskTests(ErrandBase):
     def test_question_comes_at_once_and_stays_one_question(self):
         self.send("Đồng hồ bị trễ")
         self.assertIn("1 tin này là việc gì?", self.texts()[-1])
-        self.assertEqual(self.keys(), ["inbox:web", "inbox:server", "web:0", "notion:0", "clear:0"])
+        self.assertEqual(self.keys(), ["talk:0", "inbox:web", "inbox:server", "web:0", "notion:0", "clear:0"])
         self.push(photo=[{"file_id": "large"}])
         self.send("Anh thấy trên mobile")
         self.assertIn("3 tin này", self.texts()[-1])
@@ -155,7 +155,7 @@ class DeskTests(ErrandBase):
         self.ask.results = [RESEARCH]
         self.bot.step()
         self.assertIn("Đang làm: R-0001 tìm trên web, đã 3 phút.", seen["texts"][-2])
-        self.assertIn("• T-0001, chờ duyệt task: Đồng hồ bị trễ", seen["texts"][-2])
+        self.assertIn("• T-0001, chờ bạn duyệt task: Đồng hồ bị trễ", seen["texts"][-2])
         self.assertIn("1 tin này là việc gì?", seen["texts"][-1])
         self.assertIn("Tôi đang làm việc khác (R-0001 tìm trên web)", seen["notes"][-1])
         self.bot.step()
@@ -212,7 +212,7 @@ class DeskTests(ErrandBase):
         self.step("plan:1", research(), plan())
         steps = [(name, body) for name, body in self.state["sent"][start:] if name in ("sendMessage", "editMessageText", "deleteMessage")
                  and "đang" in body.get("text", "") or name == "deleteMessage"]
-        self.assertEqual([name for name, _ in steps], ["sendMessage", "editMessageText", "editMessageText", "deleteMessage"])
+        self.assertEqual([name for name, _ in steps], ["sendMessage", *["editMessageText"] * 3, "deleteMessage"])
         self.assertTrue(steps[0][1]["disable_notification"])
 
     def test_menu_and_two_threads(self):
@@ -347,7 +347,7 @@ class ResearchTests(ErrandBase):
 
     def test_command_without_a_question(self):
         self.send("/tim")
-        self.assertIn("/tim nên dùng", self.texts()[-1])
+        self.assertIn("/research nên dùng", self.texts()[-1])
         self.assertEqual(self.store.errands("running"), [])
 
     def test_messages_of_the_inbox(self):
@@ -567,7 +567,7 @@ class NotionTests(ErrandBase):
         self.assertEqual((row["state"], row["calls"][0]["made"], row["calls"][0]["url"]), ("done", PAGE_LINK, HOME_LINK))
         self.assertEqual(self.keys(), [PAGE_LINK])
         two = {**row, "calls": [row["calls"][0], {**row["calls"][0], "made": HOME_LINK, "input": {"pages": [{"properties": {"Work Item": "x"}}]}}]}
-        self.assertEqual([line[0]["text"] for line in cards.open_buttons(two)], ["Mở: thử Matricis", "Mở: trang mới"])
+        self.assertEqual([line[0]["text"] for line in cards.open_buttons(two)], ["Open: thử Matricis", "Open: trang mới"])
         for text in ("Tên trang: thử Matricis", "Nơi lưu: <a", "Shop Team"):
             self.assertIn(text, self.texts()[-1])
 

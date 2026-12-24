@@ -14,10 +14,14 @@ import shutil
 import stat
 import subprocess
 import tarfile
+import threading
 from pathlib import Path
 
 # A name with a slash, for example "feat/new-page". A file path also matches, so git decides.
 _BRANCH = re.compile(r"(?<![\w./:-])[A-Za-z][\w.-]*(?:/[\w.-]+)+")
+
+
+_EXPORT = threading.Lock()  # Two threads can want the same commit at the same time.
 
 
 class RepoError(Exception):
@@ -43,16 +47,17 @@ def export(repo: Path, ref: str, cache: Path, skip: tuple[str, ...] = ()) -> tup
     if skip:
         name += "-" + hashlib.sha256("\n".join(sorted(skip)).encode()).hexdigest()[:8]
     target = cache / name
-    if target.is_dir():
-        return commit, target
-    cache.mkdir(parents=True, exist_ok=True)
-    archive, partial = cache / f"{name}.tar", cache / f"{name}.partial"
-    git(repo, "archive", "--format=tar", "-o", str(archive), commit,
-        "--", ".", *[f":(exclude,top){path}" for path in skip], timeout=300)
-    with tarfile.open(archive) as tar:
-        tar.extractall(partial, filter="data")
-    archive.unlink()
-    partial.rename(target)
+    with _EXPORT:
+        if target.is_dir():
+            return commit, target
+        cache.mkdir(parents=True, exist_ok=True)
+        archive, partial = cache / f"{name}.tar", cache / f"{name}.partial"
+        git(repo, "archive", "--format=tar", "-o", str(archive), commit,
+            "--", ".", *[f":(exclude,top){path}" for path in skip], timeout=300)
+        with tarfile.open(archive) as tar:
+            tar.extractall(partial, filter="data")
+        archive.unlink()
+        partial.rename(target)
     return commit, target
 
 
@@ -106,6 +111,23 @@ def base(repo: Path, text: str, ref: str) -> str:
             continue
         return name
     return ref
+
+
+def newest(repo: Path, ref: str, folder: Path) -> tuple[Path, str]:
+    """Get the branches of the remote repository into a repository of the bot in `folder`. Return its place and the ref.
+
+    The local copy of the owner can be some weeks old. This does not change it: the new objects go into `folder` only.
+    """
+    if not ref.startswith("origin/"):
+        return repo, ref  # The owner selected a local ref, so the local copy is correct.
+    if not (folder / "HEAD").is_file():
+        folder.mkdir(parents=True, exist_ok=True)
+        git(folder, "init", "-q", "--bare")
+        objects = (repo / git(repo, "rev-parse", "--git-path", "objects")).resolve()
+        (folder / "objects" / "info" / "alternates").write_bytes(objects.as_posix().encode() + b"\n")
+    git(folder, "fetch", "-q", "--no-tags", "--prune", "--no-auto-gc", git(repo, "remote", "get-url", "origin"),
+        "+refs/heads/*:refs/heads/*", timeout=120)
+    return folder, "refs/heads/" + ref.removeprefix("origin/")
 
 
 def is_old(repo: Path, ref: str, commit: str) -> bool:

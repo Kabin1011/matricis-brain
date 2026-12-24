@@ -31,6 +31,7 @@ import cards  # noqa: E402
 import claude_cli  # noqa: E402
 import codex_cli  # noqa: E402
 import discover  # noqa: E402
+import english  # noqa: E402
 import forms  # noqa: E402
 import intake  # noqa: E402
 import model  # noqa: E402
@@ -87,6 +88,11 @@ Tần suất: Lần nào cũng bị
 Mức độ: Lỗi nhỏ"""
 
 
+def in_quotes(text):
+    """Stand in for a translation: a line that is not in English becomes a quote."""
+    return "\n".join(f'"{line}"' if english.is_foreign(line) else line for line in text.splitlines())
+
+
 class FakeClaude:
     """It gives prepared results and records the calls."""
 
@@ -94,6 +100,7 @@ class FakeClaude:
         self.results, self.calls, self.review = list(results), [], []
         self.same, self.compared = [], []
         self.verdicts, self.verified, self.watch = [], [], lambda: None
+        self.wrote, self.write_english, self.unclear = [], in_quotes, []
 
     def work(self, scope):
         return contextlib.nullcontext()
@@ -111,12 +118,17 @@ class FakeClaude:
             if isinstance(self.same, Exception):
                 raise self.same
             return {"same": self.same}, {"cost_usd": 0.01}
+        if schema is english.SCHEMA:
+            self.wrote.append(json.loads(text)["texts"])
+            return {"texts": [{"id": item["id"], "text": self.write_english(item["text"])} for item in self.wrote[-1]],
+                    "unclear": self.unclear}, {"cost_usd": 0.01}
         if schema is rpi.VERIFY_SCHEMA:
             self.verified.append({"text": text, "not_by": not_by, "write": write})
             return self.verdicts.pop(0) if self.verdicts else {"requirements": [], "problems": []}, {"cost_usd": 0.01}
         if schema is rpi.REPORT_SCHEMA:
             self.reported = text
-            return {"result": "Xong.", "proof": ["Test đạt."], "look_at": [], "new_tasks": [], "reply": "Anh ơi, đồng hồ đã đúng, chờ duyệt."}, {"cost_usd": 0.01}
+            return {"result": "It is done.", "proof": ["The test passes."], "look_at": [], "new_tasks": [],
+                    "owner": {"result": "Xong.", "proof": ["Test đạt."], "look_at": [], "new_tasks": []}, "reply": "Anh ơi, đồng hồ đã đúng, chờ duyệt."}, {"cost_usd": 0.01}
         self.calls.append({"text": text, "pictures": pictures, "folder": folder, "write": write, "reach": reach})
         result = {"problems": self.review} if schema is rpi.REVIEW_SCHEMA else self.results.pop(0)
         if result is KeyboardInterrupt:
@@ -406,7 +418,7 @@ def research(path="src/clock.py"):
 
 
 def plan(blocking=False, files=("src/clock.py",)):
-    return {"title": "Sửa đồng hồ", "size": "S", "approach": "Remove the offset.",
+    return {"title": "Repair the clock", "size": "S", "approach": "Remove the offset.",
             "requirements": [{"id": "R1", "text": "When the page opens, the system must show the time.", "source": "Giờ mới"}],
             "steps": [{"title": "Remove it", "change": "Delete the line.", "files": list(files), "requirements": ["R1"]}],
             "tests": [{"requirement": "R1", "file": "tests/clock.py", "check": "The time is correct."}],
@@ -424,7 +436,7 @@ def edit(text="a = 2\n", name="src/clock.py"):
 PASSES = f'"{sys.executable}" -c "import sys; sys.exit(\'a = 2\' not in open(\'src/clock.py\').read())"'
 
 
-class RpiTests(Base):
+class PlanBase(Base):
     def setUp(self):
         super().setUp()
         self.origin = self.make_repo()
@@ -436,17 +448,19 @@ class RpiTests(Base):
         self.store.add_item(BUG_FORM, PNG)
         pipeline.run(self.store, self.config, FakeClaude())
 
+
+class RpiTests(PlanBase):
     def state(self, path):
         return [repo.git(path, *line.split()) for line in ("status --porcelain", "for-each-ref", "rev-parse HEAD")]
 
     def test_plan_reads_only_and_keeps_the_pictures(self):
         ask, steps = FakeClaude(research(), plan()), []
         number = rpi.make_plan(self.store, self.config, 1, ask, steps.append)
-        self.assertEqual(steps, ["research", "plan", "review"])
+        self.assertEqual(steps, ["english", "research", "plan", "review"])
         self.assertEqual([(call["write"], call["pictures"]) for call in ask.calls], [(False, [PNG])] * 3)
         self.assertNotIn(str(self.clone), str(ask.calls[0]["folder"]))
         row = self.store.plan(number)
-        self.assertEqual((row["branch"], row["base"], row["warnings"]), ("fix/t-0001-sua-dong-ho", "origin/main", []))
+        self.assertEqual((row["branch"], row["base"], row["warnings"]), ("fix/t-0001-repair-the-clock", "origin/main", []))
         self.assertEqual(self.store.draft(1)["state"], "approved")
         self.assertIn("R1: When the page opens", (self.store.folder / "plans" / "T-0001-plan-1.md").read_text("utf-8"))
 
@@ -456,7 +470,7 @@ class RpiTests(Base):
         rpi.make_plan(self.store, self.config, 1, ask)
         self.assertIn("The button does nothing.", ask.calls[-1]["text"])
         row = self.store.plan(1)
-        self.assertEqual((row["plan"]["title"], len(row["stats"])), ("Second version", 4))
+        self.assertEqual((row["plan"]["title"], len(row["stats"])), ("Second version", 5))
         self.assertIn("The button does nothing.", cards.plan_card(row))
         ask = FakeClaude(plan())
         ask.review = [dict(ask_problem, effect="minor") for ask_problem in row["review"]]
@@ -522,7 +536,7 @@ class RpiTests(Base):
         self.assertEqual((self.state(self.clone), self.state(self.origin)), (before, remote))
         self.assertIsNone(rpi.build(self.store, self.config, 1, ask))
         self.assertTrue(rpi.push(self.store, 1))
-        self.assertEqual(repo.git(self.origin, "show", "fix/t-0001-sua-dong-ho:src/clock.py"), "a = 2")
+        self.assertEqual(repo.git(self.origin, "show", "fix/t-0001-repair-the-clock:src/clock.py"), "a = 2")
         self.assertEqual(repo.git(self.origin, "rev-parse", "main"), remote[2])
 
     def test_failed_check_goes_back_to_the_model_and_then_stops(self):
@@ -642,6 +656,121 @@ class RpiTests(Base):
 
 def match(key, same_as, certain=True, adds=("bấm hai lần",)):
     return {"key": key, "same_as": same_as, "certain": certain, "reason": "Cùng đồng hồ.", "adds": list(adds)}
+
+
+class EnglishTests(PlanBase):
+    """All agents after the intake read and write one language."""
+
+    TRANSLATED = {"Đồng hồ bị trễ": "The clock is late", "Giờ mới": "The new time"}
+    TEXT = {"text": "Múi giờ nào?", "english": "Which time zone is correct?", "blocking": False}
+
+    def translate(self, text):
+        return self.TRANSLATED.get(text) or in_quotes(text)
+
+    def make(self, *results, **extra):
+        self.ask = FakeClaude(*results)
+        self.ask.write_english = self.translate
+        for name, value in extra.items():
+            setattr(self.ask, name, value)
+        return rpi.make_plan(self.store, self.config, 1, self.ask)
+
+    def english_plan(self, **extra):
+        body = dict(plan(), questions=[self.TEXT], **extra)
+        body["requirements"][0]["source"] = "The new time"
+        return body
+
+    def test_agents_read_the_translation_and_the_review_reads_both(self):
+        self.make(research(), self.english_plan(), unclear=['"bấm hai lần" is a fault, or a step.'])
+        self.assertEqual(len(self.ask.wrote), 1)
+        for number, call in enumerate(self.ask.calls):
+            data = json.loads(call["text"])
+            with self.subTest(number):
+                self.assertEqual((data["task"]["title"], data["task"]["done_when"]), ("The clock is late", ["The new time"]))
+                self.assertIn("unclear", data["task"])
+                self.assertEqual("words_before_translation" in data, number == 2)
+        self.assertEqual(data["words_before_translation"]["title"], "Đồng hồ bị trễ")
+        self.assertEqual(data["plan"]["questions"], ["Which time zone is correct?"])
+        row = self.store.plan(1)
+        self.assertEqual(row["warnings"], [])
+        self.assertEqual(row["words_before_translation"]["title"], "Đồng hồ bị trễ")
+        self.assertIn("Múi giờ nào?", cards.plan_card(row))
+        self.assertIn("> Tóm tắt: Đồng hồ bị trễ", rpi.plan_markdown(row))
+
+    def test_task_in_english_from_the_intake_needs_no_call(self):
+        task = {"title": "Fix the clock", "type": "bug", "what": "The clock is late.", "done_when": ["The clock is correct."]}
+        ask = FakeClaude()
+        self.assertEqual(english.translate(task, ask, False), (task, [], []))
+        self.assertEqual(ask.wrote, [])
+        # Text without accents looks like English. A person typed it, so the call is necessary.
+        self.assertEqual(len(english.translate(dict(task, notes=["dong ho sai gio"]), ask, True)[2]), 1)
+
+    def test_bad_translation_gets_one_more_try_and_then_a_warning(self):
+        task = {"title": "Giảm 10% cho mã TET10", "what": "Xem src/total.js."}
+        answers = iter(["The code gives a discount.", "See src/total.js.", "Mã TET10 giảm 10%."])
+        ask = FakeClaude()
+        ask.write_english = lambda text: next(answers)
+        result, warnings, stats = english.translate(task, ask, True)
+        self.assertEqual((len(stats), result["what"]), (2, "See src/total.js."))
+        [again] = ask.wrote[1]
+        self.assertEqual(again["faults"], ["This is missing: 10", "This is missing: TET10"])
+        self.assertEqual(len(warnings), 1)
+        self.assertIn("not in English", warnings[0])
+
+    def test_faults(self):
+        for text, part in (("Đồng hồ bị trễ.", "not all in English"), ("You should stop.", "should"), ("It isn't there.", "isn't"),
+                           ("The page is loading.", "is loading"), ("It has been removed.", "has been"),
+                           (" ".join(["word"] * 26), "26 words"), ("Done \U0001f389", "emoji")):
+            with self.subTest(text):
+                self.assertIn(part, " ".join(english.faults(text)))
+        for text in ('Change the label "Lưu lại, sẽ không mất" in `should.py`.', "The file is missing.", "In May, stop.",
+                     " ".join(["word"] * 25) + ". Then stop."):
+            with self.subTest(text):
+                self.assertEqual(english.faults(text), [])
+
+    def test_faulty_text_of_a_step_is_written_again(self):
+        better = {"It should not add one.": "It must not add one.", "It could fail on port 80.": "It can fail.",
+                  "Users shouldn't see it.": "Users see it."}
+        ask = FakeClaude()
+        ask.write_english = lambda text: better[text]
+        value = {"rules": list(better), "source": "Đồng hồ", "files": ["src/may.py"]}
+        result, count, _ = english.enforce(value, ask)
+        # The second text lost a number, and the third one lost a "not". The old text is better than a wrong one.
+        self.assertEqual(result["rules"], ["It must not add one.", "It could fail on port 80.", "Users shouldn't see it."])
+        self.assertEqual(count, {"texts": 3, "rewritten": 1, "open": 2})
+        self.assertEqual((result["source"], result["files"]), (value["source"], value["files"]))
+        with mock.patch.object(english, "_write", side_effect=claude_cli.ClaudeError("limit")):
+            self.assertEqual(english.enforce(value, ask)[0], value)
+
+    def test_answer_of_the_owner_is_translated(self):
+        self.make(research(), self.english_plan())
+        self.TRANSLATED = {**self.TRANSLATED, "Dùng giờ mới": "Use the new time."}
+        self.ask.results = [self.english_plan()]
+        self.assertEqual(rpi.revise_plan(self.store, self.config, 1, "Dùng giờ mới", self.ask), 2)
+        self.assertEqual([item["text"] for item in self.ask.wrote[-1]], ["Dùng giờ mới"], "the task is in English already")
+        self.assertTrue(self.ask.calls[-2]["text"].endswith("Use the new time."))
+        row = self.store.plan(2)
+        self.assertEqual((row["task"]["notes"], row["words_before_translation"]["notes"]), (["Use the new time."], ["Dùng giờ mới"]))
+
+    def test_plan_of_an_older_version_is_translated_at_the_next_answer(self):
+        self.make(research(), self.english_plan())
+        body = json.loads(self.store.db.execute("SELECT body FROM plan").fetchone()[0])
+        body["task"] = body.pop("words_before_translation")
+        body.pop("translation_warnings")
+        with self.store.db:
+            self.store.db.execute("UPDATE plan SET body=?", (json.dumps(body),))
+        self.ask.results = [self.english_plan()]
+        rpi.revise_plan(self.store, self.config, 1, "ok", self.ask)
+        self.assertEqual(self.store.plan(2)["task"]["title"], "The clock is late")
+
+    def test_report_is_in_english_and_the_phone_gets_the_words_of_the_owner(self):
+        self.make(research(), self.english_plan())
+        work = edit()
+        self.ask.results = [lambda folder: dict(work(folder), summary="It should work.")]
+        self.TRANSLATED = {"It should work.": "It works."}
+        result = rpi.build(self.store, self.config, 1, self.ask)
+        self.assertEqual((result["summary"]["result"], result["report"]["summary"]), ("It is done.", "It works."))
+        self.assertNotIn("Múi giờ", self.ask.calls[-1]["text"] + self.ask.verified[-1]["text"] + self.ask.reported)
+        self.assertIn("Xong.", cards.result_card(self.store.plan(1)))
 
 
 class RepeatTests(Base):
@@ -832,6 +961,13 @@ class TelegramServer(BaseHTTPRequestHandler):
         pass
 
 
+class NoTalk:
+    """The agents of the thread for questions. This test has no question."""
+
+    def __call__(self, *_, **__):
+        raise claude_cli.ClaudeError("no agent")
+
+
 class BotBase(Base):
     def setUp(self):
         super().setUp()
@@ -841,7 +977,7 @@ class BotBase(Base):
         self.addCleanup(self.server.server_close)
         self.addCleanup(self.server.shutdown)
         self.now, self.log = 1000.0, []
-        self.ask = FakeClaude(extraction())
+        self.ask, self.talk = FakeClaude(extraction()), NoTalk()
         self.api = telegram.Api("SECRET", f"http://127.0.0.1:{self.server.server_port}")
         self.configs = [pipeline.Config()]
         self.bot = self.make_bot()
@@ -855,7 +991,7 @@ class BotBase(Base):
 
     def make_bot(self):
         return telegram.Bot(self.api, self.store, self.configs, OWNER, clock=lambda: self.now, say=self.log.append,
-                            ask=self.ask)
+                            ask=self.ask, talker_agents=lambda store, steps: self.talk)
 
     def push(self, sender=OWNER, **content):
         self.state["updates"].append({"update_id": len(self.state["updates"]) + 1, "message": {
@@ -1406,7 +1542,7 @@ class QuotaTests(BotBase):
         self.now += telegram.QUIET_SECONDS
         self.do()
         self.fake.limits = {"codex": self.now + 9000}
-        self.ask.watch = lambda: self.fake.limits.update(opus=self.now + 3600)
+        self.ask.watch = lambda: self.ask.wrote and self.fake.limits.update(opus=self.now + 3600)
         self.do("plan:1", research())
         self.assertIn("tạm dừng ở bước viết plan", self.texts()[-1])
         [held] = json.loads(self.store.get("held"))
@@ -1648,7 +1784,7 @@ class BotPlanTests(BotBase):
 
     def make_plan_bot(self):
         return telegram.Bot(self.api, self.store, [self.config], OWNER, clock=lambda: self.now, say=self.log.append,
-                            ask=self.ask)
+                            talker_agents=lambda store, steps: self.talk, ask=self.ask)
 
     def send_form(self):
         self.push(text=BUG_FORM)
@@ -1703,7 +1839,7 @@ class BotPlanTests(BotBase):
         self.ask.watch = lambda: seen.append(json.loads(self.store.get("work")))
         self.press_and_step("plan:1", research(), plan())
         self.assertEqual([(work["id"], work["step"]) for work in seen],
-                         [("T-0001", "research"), ("T-0001", "plan"), ("T-0001", "review")])
+                         [("T-0001", "english"), ("T-0001", "research"), ("T-0001", "plan"), ("T-0001", "review")])
         self.assertEqual(self.store.get("work"), "")
         self.press_and_step("build:1", claude_cli.ClaudeError("limit"))
         self.assertEqual(seen[-1]["step"], "build")
@@ -1863,11 +1999,11 @@ class CommandLineTests(Base):
         self.assertEqual(events.qsize(), 1, "the next bot does the other order")
 
     def test_orders_come_from_the_input_and_child_programs_do_not_get_them(self):
-        code = ("import subprocess, sys; sys.path.insert(0, sys.argv[1]); import intake\n"
-                "events = intake.app_orders()\n"
+        code = ("import pathlib, subprocess, sys; sys.path.insert(0, sys.argv[1]); import intake\n"
+                "events = intake.app_orders(pathlib.Path(sys.argv[2]))\n"
                 "child = subprocess.run([sys.executable, '-c', 'import sys; print(len(sys.stdin.read()))'], stdout=-1)\n"
                 "print(events.get(timeout=20)[1].strip(), child.stdout.decode().strip())")
-        done = subprocess.run([sys.executable, "-I", "-X", "utf8", "-c", code, str(INTAKE)], input='{"note": "giờ"}\n'.encode(),
+        done = subprocess.run([sys.executable, "-I", "-X", "utf8", "-c", code, str(INTAKE), str(self.store.folder)], input='{"note": "giờ"}\n'.encode(),
                               capture_output=True, timeout=60)
         self.assertEqual(done.stdout.decode().strip(), '{"note": "giờ"} 0', done.stderr.decode())
 

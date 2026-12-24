@@ -31,6 +31,9 @@ const LOG_LIMIT: u64 = 1024 * 1024;
 /// The owner must be able to read all commands in the dialog.
 const LONGEST_COMMANDS: usize = 600;
 const LONGEST_NOTE: usize = 20_000;
+const LONGEST_ANSWER: usize = 4_000;
+/// Questions of one task.
+const MOST_ANSWERS: usize = 30;
 
 /// What the icon and the window show.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -84,6 +87,20 @@ pub fn web_link(text: &str) -> Option<&str> {
     (link.starts_with("https://") && link.len() <= 2000 && link.bytes().all(plain)).then_some(link)
 }
 
+/// True for the answers of the owner to the questions of a task: the number of each question, and a text.
+fn good_answers(answers: &Value) -> bool {
+    answers.is_null()
+        || answers.as_object().is_some_and(|all| {
+            all.len() <= MOST_ANSWERS
+                && all.iter().all(|(index, text)| {
+                    index.parse::<u8>().is_ok()
+                        && text
+                            .as_str()
+                            .is_some_and(|text| text.chars().count() <= LONGEST_ANSWER)
+                })
+        })
+}
+
 /// Read a message of the page. Return `None` if it is not an order that the app knows.
 pub fn page_order(text: &str) -> Option<PageOrder> {
     let order: Value = serde_json::from_str(text).ok()?;
@@ -124,6 +141,8 @@ pub fn page_order(text: &str) -> Option<PageOrder> {
         // The bot refuses "go" for a build, a push and a change in Notion. They need the questions above.
         "go" => None,
         "add" | "read" | "clear" | "move" | "hide" | "show" => None,
+        // A question to Claude. The answer changes nothing.
+        "ask" if !note.trim().is_empty() => None,
         // The bot refuses these commands when they are not the ones that it found.
         "trust" => Some(format!(
             "Do you want to let the bot run these commands in a copy of {repo}?\n\n{note}\n\nThe scripts in the repository decide what the commands do."
@@ -134,10 +153,12 @@ pub fn page_order(text: &str) -> Option<PageOrder> {
         || id.len() > 40
         || !id.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-')
         || note.chars().count() > LONGEST_NOTE
-        || (!(about_repo || matches!(action, "add" | "read" | "clear" | "go")) && !known_task)
+        || (!(about_repo || matches!(action, "add" | "read" | "clear" | "go" | "ask"))
+            && !known_task)
         || !matches!(kind, "" | "research" | "notion")
         || (about_repo && repo.is_empty())
         || (action == "trust" && (note.is_empty() || note.len() > LONGEST_COMMANDS))
+        || !good_answers(&order["answers"])
         || repo.len() > 30
         || !repo
             .bytes()
@@ -145,7 +166,7 @@ pub fn page_order(text: &str) -> Option<PageOrder> {
     {
         return None;
     }
-    let line = json!({"id": id, "do": action, "number": number, "task": task, "note": note, "repo": repo, "kind": kind});
+    let line = json!({"id": id, "do": action, "number": number, "task": task, "note": note, "repo": repo, "kind": kind, "answers": order["answers"]});
     Some(PageOrder {
         id: id.to_owned(),
         line: line.to_string(),
@@ -693,6 +714,33 @@ mod tests {
         assert_eq!(trust(&"x".repeat(LONGEST_COMMANDS + 1)), None);
         let long = json!({"id": "a", "do": "add", "note": "x".repeat(LONGEST_NOTE + 1)});
         assert_eq!(page_order(&long.to_string()), None);
+    }
+
+    #[test]
+    fn a_question_to_claude_and_answers_need_no_dialog() {
+        let ask =
+            |note: &str| page_order(&json!({"id": "a", "do": "ask", "note": note}).to_string());
+        let order = ask("What stops T-0002?").unwrap();
+        assert_eq!(order.question, None);
+        assert!(order.line.contains("What stops T-0002?"));
+        assert_eq!(ask("  "), None);
+        let answer = |answers: Value| {
+            page_order(
+                &json!({"id": "a", "do": "correct", "number": 2, "task": "T-0002", "answers": answers})
+                    .to_string(),
+            )
+        };
+        let line = answer(json!({"0": "Yes", "2": ""})).unwrap().line;
+        let seen: Value = serde_json::from_str(&line).unwrap();
+        assert_eq!(seen["answers"], json!({"0": "Yes", "2": ""}));
+        for wrong in [
+            json!(["a"]),
+            json!({"x": "a"}),
+            json!({"0": 1}),
+            json!({"0": "x".repeat(LONGEST_ANSWER + 1)}),
+        ] {
+            assert_eq!(answer(wrong), None);
+        }
     }
 
     #[test]

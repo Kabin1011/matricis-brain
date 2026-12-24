@@ -53,6 +53,7 @@ import forms  # noqa: E402
 import model  # noqa: E402
 import pipeline  # noqa: E402
 import rpi  # noqa: E402
+import talk  # noqa: E402
 import telegram  # noqa: E402
 from claude_cli import ClaudeError  # noqa: E402
 from repo import RepoError  # noqa: E402
@@ -211,9 +212,10 @@ def _beat(folder: Path) -> None:
             pass  # The store is busy. The next beat is soon.
 
 
-def app_orders() -> queue.Queue:
+def app_orders(folder: Path) -> queue.Queue:
     """Read the orders of the app from the standard input, in a thread.
 
+    A question to Claude goes directly to its own thread, so that the answer also comes during long work.
     This pipe comes from the app process only. A different program on this computer cannot write to it.
     """
     events = queue.Queue()
@@ -224,8 +226,12 @@ def app_orders() -> queue.Queue:
     os.close(nothing)
 
     def read() -> None:
+        store = Store(folder)
         for line in iter(lines.readline, b""):
-            events.put(("order", line.decode("utf-8", errors="replace")))
+            text = line.decode("utf-8", errors="replace")
+            if not talk.from_app(store, text):
+                events.put(("order", text))
+        store.close()
 
     threading.Thread(target=read, daemon=True).start()
     return events
@@ -290,7 +296,7 @@ def main(argv: list[str] | None = None) -> int:
                 store.add_item("", path.read_bytes())
             show_batch(store, *pipeline.run(store, config, ask))
         elif args.command == "service":
-            return service(store, args.data, app_orders())
+            return service(store, args.data, app_orders(args.data))
         elif args.command == "connect":
             try:
                 connect(args.data)
