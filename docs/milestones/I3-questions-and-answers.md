@@ -75,7 +75,13 @@ of the chat. Haiku stays first, because the limit of the plan is the cost that c
 
 A third live run after these repairs used 9 messages. The questions about code used the newest commit, and each answer named
 the correct button. All branches and refs of the owner's repositories stayed the same. It found one more fault: the answer said that a
-task has no button "Reject". The model now gets the real button names of each card. This last repair has a test, but no live run.
+task has no button "Reject". The model now gets the real button names of each card. A fourth live run confirmed this repair.
+
+A fifth live run used the list and 5 invented replies, with 7 real questions of 4 tasks. Nothing was changed. The request in own words
+gave the list in 2 of 2 cases, and a similar text that was work went to the inbox. No answer went to a wrong question, and "OK, do
+it" answered nothing. Sonnet took 4 to 8 s and 0.014 to 0.021 USD for each reply. Haiku found the same questions for 0.001 USD, but it
+added words to two answers, so Sonnet stays first. Limit: "the rest is up to you" answered only the questions of the same task. The
+card shows the numbers of the questions that have no answer.
 
 ## Limits
 
