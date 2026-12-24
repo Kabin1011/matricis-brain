@@ -47,6 +47,43 @@ function Wait-For($text, [scriptblock] $condition) {
     throw "FAILED: $text"
 }
 
+Add-Type -AssemblyName System.Windows.Forms, System.Drawing
+Add-Type @'
+using System;
+using System.Runtime.InteropServices;
+using System.Text;
+public static class Desktop {
+    public struct Rect { public int Left, Top, Right, Bottom; }
+    delegate bool Each(IntPtr window, IntPtr value);
+    [DllImport("user32.dll")] static extern bool EnumWindows(Each each, IntPtr value);
+    [DllImport("user32.dll")] static extern uint GetWindowThreadProcessId(IntPtr window, out uint process);
+    [DllImport("user32.dll", CharSet = CharSet.Unicode)] static extern int GetClassName(IntPtr window, StringBuilder name, int size);
+    [DllImport("user32.dll", CharSet = CharSet.Unicode)] static extern IntPtr FindWindow(string name, string title);
+    [DllImport("user32.dll")] static extern bool GetWindowRect(IntPtr window, out Rect area);
+    [DllImport("user32.dll")] public static extern bool PostMessage(IntPtr window, uint message, IntPtr w, IntPtr l);
+    [DllImport("user32.dll")] public static extern bool SetCursorPos(int x, int y);
+    public static Rect Area(IntPtr window) { Rect area; GetWindowRect(window, out area); return area; }
+    public static IntPtr FindMenu() { return FindWindow("#32768", null); }
+    public static IntPtr FindIcon(int app) {
+        IntPtr found = IntPtr.Zero;
+        EnumWindows((window, value) => {
+            uint process; GetWindowThreadProcessId(window, out process);
+            var name = new StringBuilder(64); GetClassName(window, name, 64);
+            if (process == app && name.ToString().StartsWith("MatricisTray")) found = window;
+            return found == IntPtr.Zero;
+        }, IntPtr.Zero);
+        return found;
+    }
+}
+'@
+function Get-Screen {
+    $screen = [Windows.Forms.Screen]::PrimaryScreen.Bounds
+    $bitmap = [Drawing.Bitmap]::new($screen.Width, $screen.Height)
+    [Drawing.Graphics]::FromImage($bitmap).CopyFromScreen($screen.Location, [Drawing.Point]::Empty, $screen.Size)
+    $bitmap
+}
+function Test-Light($point) { (Get-Screen).GetPixel($point[0], $point[1]).GetBrightness() -gt 0.5 }
+
 try {
     Write-Host '== first install'
     Assert ((Invoke-Program $Setup '--quiet') -eq 0) 'the setup program succeeds'
@@ -65,14 +102,34 @@ try {
     Assert ($link.TargetPath -eq (Join-Path $bin 'matricis-tray.exe') -and $link.Arguments -eq '--background') 'the app starts at logon'
     Assert (Test-Path (Join-Path $root 'Start Menu\Programs\Matricis.lnk')) 'the Start Menu has the app'
     Wait-For 'the window is open' { (Get-App).MainWindowTitle -eq 'Matricis' }
-    if ($Picture) {
-        Start-Sleep 5
-        Add-Type -AssemblyName System.Windows.Forms, System.Drawing
-        $screen = [Windows.Forms.Screen]::PrimaryScreen.Bounds
-        $bitmap = [Drawing.Bitmap]::new($screen.Width, $screen.Height)
-        [Drawing.Graphics]::FromImage($bitmap).CopyFromScreen($screen.Location, [Drawing.Point]::Empty, $screen.Size)
-        $bitmap.Save($Picture, [Drawing.Imaging.ImageFormat]::Png)
+
+    # The first choice comes at once, while WebView2 still starts.
+    Write-Host '== light and dark mode'
+    foreach ($mode in @{ name = 'dark'; id = 22; light = $false }, @{ name = 'light'; id = 21; light = $true }) {
+        $window = (Get-App).MainWindowHandle
+        $icon = [Desktop]::FindIcon((Get-App).Id)
+        [void][Desktop]::PostMessage($icon, 0x0111, $mode.id, 0) # WM_COMMAND
+        Wait-For "the choice '$($mode.name)' is stored" { (Get-Content (Join-Path $data 'theme.txt') -ErrorAction SilentlyContinue) -eq $mode.name }
+        $area = [Desktop]::Area($window)
+        $places = @{
+            'title bar' = (($area.Left + $area.Right) / 2), ($area.Top + 14)
+            'page' = ($area.Right - 30), ($area.Bottom - 30)
+        }
+        foreach ($place in $places.GetEnumerator()) {
+            Wait-For "the $($place.Key) is $($mode.name)" { (Test-Light $place.Value) -eq $mode.light }
+        }
+        [void][Desktop]::SetCursorPos(($area.Left + $area.Right) / 2, ($area.Top + $area.Bottom) / 2)
+        [void][Desktop]::PostMessage($icon, 0x8001, 0, 0x0205) # A right click on the icon
+        Wait-For 'the menu is open' { [Desktop]::FindMenu() -ne [IntPtr]::Zero }
+        Start-Sleep 1
+        $menu = [Desktop]::Area([Desktop]::FindMenu())
+        Assert ((Test-Light ($menu.Right - 12), ($menu.Top + 12)) -eq $mode.light) "the menu is $($mode.name)"
+        if ($Picture) { (Get-Screen).Save(($Picture -replace '\.png$', "-$($mode.name).png"), [Drawing.Imaging.ImageFormat]::Png) }
+        [void][Desktop]::PostMessage($icon, 0x001f, 0, 0) # WM_CANCELMODE closes the menu
+        Wait-For 'the menu is closed' { [Desktop]::FindMenu() -eq [IntPtr]::Zero }
     }
+
+    if ($Picture) { (Get-Screen).Save($Picture, [Drawing.Imaging.ImageFormat]::Png) }
 
     Write-Host '== the app starts the daemon again'
     Get-Process matricisd | Where-Object Path -eq (Join-Path $bin 'matricisd.exe') | Stop-Process -Force

@@ -70,7 +70,7 @@ jobs:
       - uses: actions/upload-artifact@v7
         with:
           name: window
-          path: window.png
+          path: window*.png
           retention-days: 7
 
   release:

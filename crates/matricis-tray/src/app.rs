@@ -4,6 +4,7 @@
 //! window at each opening and removes it at each closing, so a closed window uses no memory.
 
 use crate::supervisor::{self, Order, State};
+use crate::theme::Theme;
 use crate::updates::{News, Updates};
 use crate::win32::*;
 use matricis_cli::{daemon, open_dashboard};
@@ -20,7 +21,7 @@ use std::ptr::{null, null_mut};
 use std::sync::mpsc::{channel, Sender};
 use std::sync::{Arc, Mutex};
 use std::thread::JoinHandle;
-use wry::{WebContext, WebView, WebViewBuilder};
+use wry::{WebContext, WebView, WebViewBuilder, WebViewBuilderExtWindows, WebViewExtWindows};
 
 const ID_OPEN: usize = 10;
 const ID_PAUSE: usize = 11;
@@ -30,6 +31,10 @@ const ID_LOG: usize = 14;
 const ID_QUIT: usize = 15;
 const ID_UPDATE: usize = 16;
 const ID_VERSION: usize = 17;
+const ID_APPEARANCE: usize = 18;
+/// The first of the three modes. The next modes have the next numbers.
+const ID_THEME: usize = 20;
+const ID_LAST_THEME: usize = ID_THEME + Theme::ALL.len() - 1;
 const TIMER: usize = 1;
 /// The build script puts the icon in the program with this number.
 const APP_ICON: usize = 1;
@@ -37,10 +42,6 @@ const WM_TRAY: u32 = WM_APP + 1;
 const WM_SHOW: u32 = WM_APP + 2;
 const WM_ORDER: u32 = WM_APP + 3;
 const WM_NEWS: u32 = WM_APP + 4;
-/// The colors `--bg` and `--text` of `theme.css` for the dark and the light mode, in the order blue,
-/// green, red of Windows.
-static DARK: [u32; 2] = [0x001e_1e1e, 0x00ff_ffff];
-static LIGHT: [u32; 2] = [0x00ff_ffff, 0x001d_1d1d];
 const STARTING: &str = "<!doctype html><meta charset=utf-8><meta name=color-scheme content='dark light'><body style='margin:0;height:100vh;display:grid;place-items:center;background:light-dark(#fff,#1e1e1e);color:light-dark(#1d1d1d,#fff);font:14px Segoe UI,system-ui'>Matricis starts.";
 const BOT_SETTINGS: &str = include_str!("../../../proto/intake/bot.example.json");
 
@@ -60,6 +61,8 @@ struct App {
     /// Messages of the page that wait for `WM_ORDER`.
     page_messages: RefCell<VecDeque<String>>,
     updates: Updates,
+    theme: Cell<Theme>,
+    theme_file: Option<PathBuf>,
     /// Message that Explorer sends after a restart. The icon is then gone.
     taskbar_created: u32,
 }
@@ -164,7 +167,7 @@ impl App {
                 self.open_browser();
                 return;
             }
-            color_title(window);
+            self.theme.get().color_title(window);
             self.window.set(window);
             // Windows ignores the value of the first call when the parent process selected a value.
             ShowWindow(window, SW_SHOW);
@@ -188,10 +191,8 @@ impl App {
         let page = origin.clone();
         let mut context = self.context.try_borrow_mut().map_err(|e| e.to_string())?;
         let builder = WebViewBuilder::new_with_web_context(&mut context)
-            .with_background_color({
-                let gray = colors()[0] as u8;
-                (gray, gray, gray, 0xff)
-            })
+            .with_theme(self.theme.get().into())
+            .with_background_color(self.background())
             // Only the page of the daemon can give an order. A dialog in this call would stop the
             // view, so do the work later.
             .with_ipc_handler(move |request| {
@@ -221,7 +222,38 @@ impl App {
         let _ = view.focus();
         *self.shown.borrow_mut() = url.unwrap_or_default();
         *self.view.borrow_mut() = Some(view);
+        // The owner can also select a different mode during this time.
+        self.recolor();
         Ok(())
+    }
+
+    /// The canvas is gray, so its three color values are equal.
+    fn background(&self) -> wry::RGBA {
+        let gray = self.theme.get().canvas() as u8;
+        (gray, gray, gray, 0xff)
+    }
+
+    fn select_theme(&self, theme: Theme) {
+        self.theme.set(theme);
+        self.recolor();
+        if let Some(Err(error)) = self.theme_file.as_ref().map(|file| theme.save(file)) {
+            self.tell(&format!(
+                "The app cannot store this selection, so it is lost after a restart: {error}"
+            ));
+        }
+    }
+
+    /// Give the open window the colors of the mode.
+    fn recolor(&self) {
+        let window = self.window.get();
+        if window.is_null() {
+            return;
+        }
+        self.theme.get().color_title(window);
+        if let Some(view) = self.view.borrow().as_ref() {
+            let _ = view.set_theme(self.theme.get().into());
+            let _ = view.set_background_color(self.background());
+        }
     }
 
     /// Give an order of the page to the bot. A build and a push need an answer in a Windows dialog,
@@ -303,6 +335,17 @@ impl App {
         };
         // SAFETY: the menu exists during the calls, and the texts live until the end of each call.
         unsafe {
+            let themes = CreatePopupMenu();
+            for (place, (_, _, text)) in Theme::ALL.into_iter().enumerate() {
+                AppendMenuW(themes, MF_STRING, ID_THEME + place, wide(text).as_ptr());
+            }
+            CheckMenuRadioItem(
+                themes,
+                ID_THEME as u32,
+                ID_LAST_THEME as u32,
+                (ID_THEME + self.theme.get().place()) as u32,
+                0,
+            );
             let menu = CreatePopupMenu();
             for (id, text) in [
                 (ID_OPEN, "Open Matricis"),
@@ -312,19 +355,24 @@ impl App {
                 (ID_SETTINGS, "Bot settings"),
                 (ID_LOG, "Bot log"),
                 (0, ""),
+                (ID_APPEARANCE, "Appearance"),
+                (0, ""),
                 (ID_VERSION, &version),
                 (ID_UPDATE, &update),
                 (0, ""),
                 (ID_QUIT, "Quit Matricis"),
             ] {
-                let kind = match id {
-                    0 => MF_SEPARATOR,
-                    ID_VERSION => MF_STRING | MF_GRAYED,
-                    _ => MF_STRING,
+                let (kind, id) = match id {
+                    0 => (MF_SEPARATOR, 0),
+                    ID_VERSION => (MF_STRING | MF_GRAYED, id),
+                    // This entry opens the menu of the modes. Windows deletes both menus together.
+                    ID_APPEARANCE => (MF_POPUP, themes as usize),
+                    _ => (MF_STRING, id),
                 };
                 AppendMenuW(menu, kind, id, wide(text).as_ptr());
             }
             SetMenuDefaultItem(menu, ID_OPEN as u32, 0);
+            self.theme.get().color_menus();
             let mut point = Point { x: 0, y: 0 };
             GetCursorPos(&mut point);
             // Without this call, the menu does not close when the user selects a different window.
@@ -383,6 +431,7 @@ impl App {
             }),
             ID_LOG => self.with_bot(|_, data| notepad(&data.join("bot.log"))),
             ID_UPDATE => self.update(),
+            ID_THEME..=ID_LAST_THEME => self.select_theme(Theme::ALL[id - ID_THEME].0),
             ID_QUIT if self.may_stop_the_bot() => {
                 // SAFETY: the window belongs to this thread.
                 unsafe { DestroyWindow(self.tray) };
@@ -544,10 +593,6 @@ fn ask(text: &str) -> bool {
     message(text, MB_YESNO) == IDYES
 }
 
-fn wide(text: &str) -> Vec<u16> {
-    text.encode_utf16().chain([0]).collect()
-}
-
 /// Make a round icon with one colour (0xAARRGGBB).
 fn dot(colour: u32) -> HIcon {
     let mut pixels = [0u32; 256];
@@ -606,43 +651,6 @@ unsafe extern "system" fn tray_proc(hwnd: HWnd, message: u32, w: usize, l: isize
     0
 }
 
-/// Return the canvas and text colors for the mode of Windows. Without a setting, the mode is light.
-fn colors() -> &'static [u32; 2] {
-    let key = wide("Software\\Microsoft\\Windows\\CurrentVersion\\Themes\\Personalize");
-    let name = wide("AppsUseLightTheme");
-    let (mut light, mut size) = (1u32, 4u32);
-    // SAFETY: the texts and the two numbers live during the call. `size` is the size of `light`.
-    unsafe {
-        RegGetValueW(
-            HKEY_CURRENT_USER,
-            key.as_ptr(),
-            name.as_ptr(),
-            RRF_RT_REG_DWORD,
-            null_mut(),
-            (&raw mut light).cast(),
-            &mut size,
-        );
-    }
-    if light == 0 {
-        &DARK
-    } else {
-        &LIGHT
-    }
-}
-
-/// Give the title bar the color of the page.
-fn color_title(window: HWnd) {
-    let colors = colors();
-    let dark = i32::from(std::ptr::eq(colors, &DARK));
-    // SAFETY: the values live during the calls, and each value has 4 bytes.
-    unsafe {
-        DwmSetWindowAttribute(window, DARK_TITLE, (&raw const dark).cast(), 4);
-        // Windows 10 does not know these two values and ignores them.
-        DwmSetWindowAttribute(window, TITLE_COLOR, (&raw const colors[0]).cast(), 4);
-        DwmSetWindowAttribute(window, TITLE_TEXT_COLOR, (&raw const colors[1]).cast(), 4);
-    }
-}
-
 unsafe extern "system" fn window_proc(hwnd: HWnd, message: u32, w: usize, l: isize) -> isize {
     if message == WM_DESTROY {
         with_app(|app| {
@@ -653,14 +661,14 @@ unsafe extern "system" fn window_proc(hwnd: HWnd, message: u32, w: usize, l: isi
         });
         return 0;
     }
-    // The page follows a change of the light or dark mode without help. The title bar does not.
+    // The page follows a change of the mode of Windows without help. The title bar does not.
     if message == WM_SETTINGCHANGE {
-        color_title(hwnd);
+        with_app(App::recolor);
     }
     DefWindowProcW(hwnd, message, w, l)
 }
 
-fn register(name: &[u16], proc: WndProc, icon: HIcon) {
+fn register(name: &[u16], proc: WndProc, icon: HIcon, canvas: u32) {
     // SAFETY: the name lives during the call. Windows copies it.
     unsafe {
         let class = WndClass {
@@ -671,7 +679,7 @@ fn register(name: &[u16], proc: WndProc, icon: HIcon) {
             instance: GetModuleHandleW(null()),
             icon,
             cursor: LoadCursorW(null_mut(), IDC_ARROW as *const u16),
-            brush: CreateSolidBrush(colors()[0]),
+            brush: CreateSolidBrush(canvas),
             menu: null(),
             name: name.as_ptr(),
         };
@@ -701,8 +709,11 @@ pub fn run(background: bool) {
         SetProcessDpiAwarenessContext(PER_MONITOR_V2);
         let instance = GetModuleHandleW(null());
         let icon = LoadIconW(instance, APP_ICON as *const u16);
-        register(&tray_class, tray_proc, null_mut());
-        register(&window_class, window_proc, icon);
+        let folder = daemon::Target::from_env().ok().map(|target| target.dir);
+        let theme_file = folder.as_ref().map(|folder| folder.join("theme.txt"));
+        let theme = theme_file.as_deref().map_or(Theme::Windows, Theme::load);
+        register(&tray_class, tray_proc, null_mut(), theme.canvas());
+        register(&window_class, window_proc, icon, theme.canvas());
         let tray = CreateWindowExW(
             0,
             tray_class.as_ptr(),
@@ -731,9 +742,7 @@ pub fn run(background: bool) {
         let (orders, receiver) = channel();
         let state = Arc::clone(&shared);
         let worker = std::thread::spawn(move || supervisor::run_always(&receiver, &state));
-        let cache = daemon::Target::from_env()
-            .ok()
-            .map(|target| target.dir.join("webview"));
+        let cache = folder.map(|folder| folder.join("webview"));
         let app: &'static App = Box::leak(Box::new(App {
             tray,
             shared,
@@ -754,6 +763,8 @@ pub fn run(background: bool) {
                     PostMessageW(tray as HWnd, WM_NEWS, 0, 0);
                 }
             }),
+            theme: Cell::new(theme),
+            theme_file,
             taskbar_created: RegisterWindowMessageW(wide("TaskbarCreated").as_ptr()),
         }));
         APP.with(|slot| *slot.borrow_mut() = Some(app));
