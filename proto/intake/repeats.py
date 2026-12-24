@@ -129,7 +129,6 @@ class Found:
     """The result of a compare of all open tasks."""
     joined: list[int] = field(default_factory=list)
     possible: list[int] = field(default_factory=list)  # The owner decides with a button.
-    known: list[int] = field(default_factory=list)  # Possible repeats that a card showed before.
     started: list[dict] = field(default_factory=list)  # Two tasks that both have a plan. The bot changes neither.
 
 
@@ -157,8 +156,8 @@ def _compare_repo(store: Store, repo: str, ask, result: Found) -> None:
         store.set_same(row["number"], same(first["number"], item))
         if item["certain"] and store.join(row["number"]):
             result.joined.append(row["number"])
-        else:
-            (result.known if known else result.possible).append(row["number"])
+        elif not known:  # The owner saw the card of a known one before.
+            result.possible.append(row["number"])
 
 
 def same(number: int, item: dict) -> dict:

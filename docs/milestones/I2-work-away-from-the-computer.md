@@ -108,7 +108,8 @@ A third run tested the place of a new page: 23 requests with Haiku and the real 
 In the second round, 13 of 13 requests gave the correct place or the correct question, in 4 to 12 s and for less than
 0.01 USD each. In 2 of 13 the title lost its first word, so the program now repairs this.
 
-Since D-035, the commands have English names: `/viec` is `/tasks` and `/tim` is `/research`.
+Since D-038, the bot has only the commands `/tasks` and `/help`. The buttons "Web research" and "Update Notion" below a new
+message do the work of `/tim` and `/notion`. For the note, send `nhớ: ...` and select "Update Notion".
 
 ## Limits
 

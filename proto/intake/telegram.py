@@ -31,7 +31,7 @@ import rpi
 import talk
 from agents import Agents, NoQuota
 from claude_cli import ClaudeError
-from desk import Desk, command, content
+from desk import Desk, content
 from repo import RepoError
 from store import Store
 from telegram_api import POLL_SECONDS, Api, TelegramError, pair  # noqa: F401
@@ -43,7 +43,7 @@ FIRST_DELAY = 5  # Seconds to the next try after an error of the connection.
 LOOK_SECONDS = 30  # Time between two looks for new repositories.
 KEPT_REPLIES = 20
 TALKER_SECONDS = 10  # Time to wait for the end of the thread that answers questions.
-NEWS = "2-way"  # The name of the last message about new functions.
+NEWS = "2-commands"  # The name of the last message about new functions.
 QUIET = {"disable_notification": True}  # Only a message that needs the owner makes a sound.
 SLOW = ("plan", "build", "push", "pr", "errand", "write")
 DRAFT_ORDERS = ("plan", "approve", "reject", "join", "split", "correct", "move")
@@ -203,7 +203,8 @@ class Bot:
         self._show_repos()
         if new:
             rows = {row["name"]: row["path"] for row in self._finder.rows()}
-            self._send(cards.NEW_REPOS.format(list="\n".join(f"{name}: {rows[name]}" for name in new)))
+            self._send(cards.NEW_REPOS.format(list="\n".join(f"{name}: {rows[name]}" for name in new)),
+                       reply_markup=cards.repo_list_buttons([row for row in self._finder.rows() if row["name"] in new]))
 
     def _show_repos(self) -> None:
         """Give the repositories to the app."""
@@ -325,7 +326,7 @@ class Bot:
         gather.listed(self.store)  # The app shows this list.
         self._tell_quota()
         if not self._last_item and self._clock() >= self._next_compare and self.store.not_compared():
-            self._find_repeats(asked=False)
+            self._find_repeats()
 
     def _show_inbox(self) -> None:
         """Tell the app how many messages have no repository. Ask on the phone when there is no question yet."""
@@ -347,32 +348,8 @@ class Bot:
 
     def _message(self, message: dict, update_id: int) -> None:
         text = message.get("text") or message.get("caption") or ""
-        name, rest = command(text)
         card = message.get("reply_to_message", {}).get("message_id")
-        if name in ("/start", "/help"):
-            self._send(cards.HELP, reply_markup=cards.KEYBOARD)
-        elif name == "/read":
-            self._last_item = None
-            if self.desk.many():
-                self.desk.offer()
-            else:
-                self._read(next(iter(self.configs)))
-        elif name == "/forms":
-            self._send(cards.FORM_LINK.format(url=self._form_url) if self._form_url else cards.FORM_TEXT)
-            for kind in forms.FIELDS:
-                self._send(forms.blank(kind))
-        elif name == "/repos":
-            self._list_repos()
-        elif name == "/compare":
-            self._find_repeats(asked=True)
-        elif name in cards.ERRAND_COMMANDS:
-            if rest:
-                self.store.add_item(rest, self._picture(message), update_id)
-                self.store.drop_news(update_id)  # The work is long. Do not start it a second time after a crash.
-                self._errand_from([self.store.newest_item()], cards.ERRAND_COMMANDS[name])
-            else:
-                self._send(cards.ERRAND_HELP[cards.ERRAND_COMMANDS[name]])
-        elif card and (row := self.store.by_card(card)):
+        if card and (row := self.store.by_card(card)):
             self._note("correct", row["number"], text)
         elif card and (row := self.store.plan_by_card(card)):
             self._note("answer", row["number"], text)
@@ -440,27 +417,20 @@ class Bot:
             self._send("\n".join([cards.CHECK, *[f"• {line}" for line in warnings]]))
         return "" if numbers else "nothing"
 
-    def _find_repeats(self, asked: bool) -> None:
-        """Compare all open tasks. When the owner did not ask, send a message only for a result."""
-        if asked:
-            self._send(cards.COMPARING)
+    def _find_repeats(self) -> None:
+        """Compare all open tasks. Send a message only for a result."""
         try:
             with self._working("", "compare"):
                 found = repeats.compare_open(self.store, self._ask)
         except ClaudeError as error:
             self._next_compare = max(self._clock() + COMPARE_AGAIN_SECONDS, getattr(error, "until", 0))
-            if asked:
-                self._send(f"/compare: {error}")
-            else:
-                self._say(f"The compare of the open tasks failed. {error}")
+            self._say(f"The compare of the open tasks failed. {error}")
             return
         self._show_joined(found.joined)
-        for number in found.possible + (found.known if asked else []):
+        for number in found.possible:
             self._send_card(number)
         for item in found.started:
             self._send(cards.BOTH_STARTED.format(**item))
-        if asked and not (found.joined or found.possible or found.known or found.started):
-            self._send(cards.NO_REPEATS)
 
     # Actions of the owner. Each one returns "" or the reason why it did nothing, a key of `cards.REFUSED`.
     def _act(self, action: str, number: int, *note) -> str:
@@ -558,7 +528,7 @@ class Bot:
             if action != "trust" and not refused:
                 self._list_repos()
             return
-        if action in SLOW + ("inbox", "move", "choose", "go", "web", "notion", "clear", "todraft", "toplan", "qsend", "qplan", "qsendall", "qsendplan", "talkweb",
+        if action in SLOW + ("inbox", "move", "choose", "go", "web", "notion", "clear", "forms", "todraft", "toplan", "qsend", "qplan", "qsendall", "qsendplan", "talkweb",
                               "talkfix") + NEXT_WORK:
             self._reply(query)  # Answer first. Telegram shows an error on the phone when the answer comes late.
         if action == "inbox":
@@ -577,6 +547,10 @@ class Bot:
             self._errand_of_inbox(cards.ERRANDS_OF_INBOX[action])
         elif action == "clear":
             self._clear()
+        elif action == "forms":
+            self._send(cards.FORM_LINK.format(url=self._form_url) if self._form_url else cards.FORM_TEXT)
+            for kind in forms.FIELDS:
+                self._send(forms.blank(kind))
         elif action in ("todraft", "toplan"):
             self._answer_of_inbox(action, int(value))
         elif action in ("qsend", "qplan"):
@@ -1022,7 +996,7 @@ class Bot:
         self.talker.join(TALKER_SECONDS)  # The next bot has a thread of its own, and one question needs one answer.
 
     def _tell_news(self) -> None:
-        """Tell the owner one time about the new functions. The message also puts the two buttons below the text box."""
+        """Tell the owner one time about the new functions. The message also puts the button below the text box."""
         if self.store.get("news") != NEWS:
             self._send(cards.NEWS, reply_markup=cards.KEYBOARD, **QUIET)
             self.store.set("news", NEWS)

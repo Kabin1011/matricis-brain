@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import queue
+import re
 import time
 import unittest
 from unittest import mock
@@ -84,18 +85,18 @@ def git_head(path):
 
 
 class CommandTests(unittest.TestCase):
-    def test_old_names_and_the_name_of_the_bot(self):
-        self.assertEqual(command("/viec"), ("/tasks", ""))
-        self.assertEqual(command("/TIM@my_bot  giá của A?"), ("/research", "giá của A?"))
-        self.assertEqual(command("/ask\nlàm gì tiếp?"), ("/ask", "làm gì tiếp?"))
-        self.assertEqual(command("không phải lệnh"), ("", "không phải lệnh"))
+    def test_name_of_the_bot_and_a_path(self):
+        self.assertEqual(command("/TASKS@my_bot  now"), "/tasks")
+        self.assertEqual(command("/help\nplease"), "/help")
+        for text in ("không phải lệnh", "/api/users trả về lỗi 500", "/ lỗi", "/trang-chủ bị trắng"):
+            self.assertEqual(command(text), "", text)
 
-    def test_names_and_buttons_are_plain_english(self):
-        names = [name for name, _ in cards.COMMANDS]
-        self.assertEqual(names[:2], ["tasks", "ask"])
-        self.assertTrue(set(cards.OLD_COMMANDS.values()) <= {"/" + name for name in names})
+    def test_only_two_commands_and_each_text_names_no_other_command(self):
+        """The owner wants the smallest list of commands (D-038)."""
+        self.assertEqual([name for name, _ in cards.COMMANDS], ["tasks", "help"])
         self.assertTrue("".join(name + text for name, text in cards.COMMANDS).isascii())
-        self.assertTrue(all("/" + name in cards.HELP for name in names if name not in ("help", "read")))
+        texts = [value for value in vars(cards).values() if isinstance(value, str)]
+        self.assertEqual(set(re.findall(r"(?<![\w/<.])/[a-z]+(?![\w/])", "\n".join(texts))), {"/tasks", "/help"})
 
     def test_what_looks_like_a_question(self):
         for text in ("task nào đang chờ tôi?", "có task nào xong chưa", "vì sao T-0002 bị dừng", "what is next", "liệt kê các pr đang mở"):
@@ -113,7 +114,7 @@ class CommandTests(unittest.TestCase):
 class ListTests(TalkBase):
     def test_list_has_one_button_with_the_next_action_for_each_task(self):
         self.task(draft("Old page", questions=TWO), draft("Slow clock", questions=[]))
-        for text in ("/tasks", "/viec", "Tasks", "xem các active task"):
+        for text in ("/tasks", "Tasks", "xem các active task"):
             self.send(text)
             self.assertIn("Cần bạn:\n• T-0001, 2 câu hỏi chờ bạn: Old page\n• T-0002, chờ bạn duyệt task: Slow clock", self.texts()[-1])
         rows = self.last()["reply_markup"]["inline_keyboard"]
@@ -407,7 +408,7 @@ class AnswerTests(TalkBase):
         self.assertIsNone(self.talk.calls[0]["folder"])
 
     def test_next_question_continues_the_talk(self):
-        self.send("/ask có gì mới")
+        self.send("có gì mới?")
         self.answer(reply("Không có gì."))
         card = len(self.state["sent"])
         self.send("thế hôm qua", reply_to_message={"message_id": card})
@@ -449,7 +450,7 @@ class AnswerTests(TalkBase):
         self.assertIn("việc này lớn không?", self.ask.calls[0]["text"])
 
     def test_code_question_reads_one_commit_and_checks_the_places(self):
-        self.send("/ask giờ của web tính ở đâu?")
+        self.send("giờ của web tính ở đâu?")
         places = [{"path": "src/clock.py", "line": 2}, {"path": "src/ghost.py", "line": 1}, {"path": "../secret", "line": 1}]
         with mock.patch.object(repo, "github", side_effect=repo.RepoError("no gh")):
             self.answer(reply(look="code", repo="web", question="Where is the time?"), {"answer": "Ở file đồng hồ.", "places": places})
@@ -476,7 +477,7 @@ class AnswerTests(TalkBase):
         self.bot = self.make_bot()
         before = repo.git(copy, "for-each-ref")
         for _ in range(2):
-            self.send("/ask có gì mới trong code?")
+            self.send("có gì mới trong code?")
             with mock.patch.object(repo, "github", return_value="[]"):
                 self.answer(reply(look="code", repo="web"), {"answer": "Có file mới.", "places": [{"path": "src/new.py", "line": 1}]})
         self.assertIn("src/new.py:1", self.texts()[-1])
@@ -485,7 +486,7 @@ class AnswerTests(TalkBase):
         self.assertEqual(repo.git(copy, "for-each-ref"), before)
 
         git(copy, "remote", "set-url", "origin", str(self.root / "gone"))
-        self.send("/ask có gì mới trong code?")
+        self.send("có gì mới trong code?")
         with mock.patch.object(repo, "github", return_value="[]"):
             self.answer(reply(look="code", repo="web"), {"answer": "Không rõ.", "places": []})
         self.assertIn("nên bản này có thể cũ", self.texts()[-1])
@@ -507,22 +508,22 @@ class AnswerTests(TalkBase):
         self.assertEqual((self.store.waiting_count(), self.store.draft(1)["state"], self.keys()[0]), (0, "draft", "card:d1"))
 
     def test_owner_selects_the_repository(self):
-        self.send("/ask nút Lưu gọi gì?")
+        self.send("nút Lưu gọi gì?")
         self.answer(reply(look="code", repo="other"))
-        self.assertEqual((self.texts()[-1], self.keys()), (cards.WHICH_REPO, ["talkrepo:1:web", "talkrepo:1:server"]))
+        self.assertEqual((self.texts()[-1], self.keys()), (cards.WHICH_REPO, ["talkrepo:1:web", "talkrepo:1:server", "talktask:1"]))
         self.tap("talkrepo:1:server", 9)
         self.answer(reply(look="code", repo=""), {"answer": "Gọi API.", "places": []})
         self.assertIn("Gọi API.\n\nTheo code của server", self.texts()[-1])
 
     def test_web_question_starts_only_with_the_button(self):
-        self.send("/ask phí của A là bao nhiêu?")
+        self.send("phí của A là bao nhiêu?")
         self.answer(reply(look="web"))
-        self.assertEqual((self.texts()[-1], self.keys(), self.store.errands("done")), (cards.NEEDS_WEB, ["talkweb:1"], []))
+        self.assertEqual((self.texts()[-1], self.keys(), self.store.errands("done")), (cards.NEEDS_WEB, ["talkweb:1", "talktask:1"], []))
         self.step("talkweb:1", errand_base.RESEARCH)
         self.assertEqual(self.store.errands("done")[0]["kind"], "research")
 
     def test_no_quota_and_the_next_try(self):
-        self.send("/ask có gì mới?")
+        self.send("có gì mới?")
         self.answer(agents.NoQuota("talk", time.time() + 60))
         self.assertIn("hết hạn mức. Dự kiến có lại lúc", self.texts()[-1])
         self.tap("talkagain:1", 4)
@@ -530,17 +531,24 @@ class AnswerTests(TalkBase):
         self.assertEqual(self.texts()[-1], "Không có gì.")
         self.assertEqual((self.store.talk(1)["state"], self.store.get("held", "[]")), ("done", "[]"))
 
-    def test_button_ask_uses_the_next_text(self):
-        self.send("Ask Claude")
-        self.assertIn("Bạn muốn hỏi gì?", self.texts()[-1])
-        self.send("nói về đồng hồ")
-        self.assertEqual((self.store.talk(1)["question"], self.store.talk(1)["sure"]), ("nói về đồng hồ", True))
-        self.send("đồng hồ bị trễ")
-        self.assertEqual((len(self.store.talks()), self.store.waiting_count()), (1, 1))
-        self.send("/ask")
-        self.now += 601
-        self.send("nút bị lệch")
-        self.assertEqual((len(self.store.talks()), self.store.waiting_count()), (1, 2))
+    def test_other_command_gets_a_short_answer_and_is_not_work(self):
+        for text in ("/ask có gì mới?", "/viec", "/research phí của A?"):
+            self.send(text)
+            self.assertEqual(self.texts()[-1], cards.NO_COMMAND)
+        self.assertEqual((self.store.talks(), self.store.waiting_count(), self.store.errands("waiting")), ([], 0, []))
+        self.send("/api/users trả về lỗi 500")
+        self.send("/login bị lỗi", forward_origin={})
+        self.assertEqual(self.store.waiting_count(), 2, "a path and a forwarded message are work")
+
+    def test_message_without_text_is_not_counted(self):
+        self.push(voice={"file_id": "v"})
+        self.push(text="đồng hồ bị trễ")
+        self.bot.desk.take(self.bot._updates(0, 0))
+        self.assertIn("1 tin này", self.texts()[-1])
+
+    def test_start_puts_the_button_below_the_text_box(self):
+        self.send("/start")
+        self.assertEqual((self.texts()[-1], self.last()["reply_markup"]), (cards.HELP, cards.KEYBOARD))
 
     def test_question_from_new_messages_that_the_busy_bot_did_not_take(self):
         self.push(text="đồng hồ thế nào rồi nhỉ")
@@ -574,7 +582,7 @@ class AnswerTests(TalkBase):
     def test_answer_comes_during_long_work(self):
         """The thread that answers has its own store and its own agents."""
         self.task(draft(questions=[]))
-        self.push(text="/ask đang làm gì?")
+        self.push(text="đang làm gì?")
         self.press("plan:1")
         seen = queue.Queue()
 
@@ -590,9 +598,9 @@ class AnswerTests(TalkBase):
         self.run_until(lambda: self.store.plan(1) is not None)
         self.assertTrue(seen.get(timeout=1))
 
-    def test_news_and_the_two_buttons_come_one_time(self):
+    def test_news_and_the_button_come_one_time(self):
         self.run_until(lambda: True)
-        self.assertEqual([row["text"] for row in self.last()["reply_markup"]["keyboard"][0]], ["Tasks", "Ask Claude"])
+        self.assertEqual([row["text"] for row in self.last()["reply_markup"]["keyboard"][0]], ["Tasks"])
         self.run_until(lambda: True)
         self.assertEqual(self.texts().count(cards.NEWS), 1)
 

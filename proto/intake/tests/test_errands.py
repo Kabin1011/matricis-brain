@@ -105,6 +105,11 @@ class ErrandBase(base.BotBase):
         self.push(text=text, **more)
         self.bot.step()
 
+    def ask_errand(self, button, text, *results):
+        """Send a message that is not a question to Claude, and select what it is for."""
+        self.send(text, forward_origin={})
+        self.step(f"{button}:0", *results)
+
     def keys(self, index=-1):
         """Return the data of the buttons of a message that has buttons."""
         found = [body["reply_markup"]["inline_keyboard"] for _, body in self.state["sent"] if body.get("reply_markup", {}).get("inline_keyboard")]
@@ -142,7 +147,7 @@ class DeskTests(ErrandBase):
             self.ask.watch = lambda: None
             desk = telegram.Desk(self.api, telegram.Store(self.store.folder), OWNER, lambda: self.now + 200)
             before = len(self.state["updates"])
-            self.push(text="/viec")
+            self.push(text="/tasks")
             self.push(text="Thêm một việc nữa nè")
             self.press("reject:1")
             desk.take(self.state["updates"][before:])
@@ -150,10 +155,9 @@ class DeskTests(ErrandBase):
             self.state["fail"] = {"answerCallbackQuery": 400}  # It is too late to answer now.
             desk.store.close()
 
+        self.send("giá của A?", forward_origin={})
         self.ask.watch = work
-        self.push(text="/tim giá của A?")
-        self.ask.results = [RESEARCH]
-        self.bot.step()
+        self.step("web:0", RESEARCH)
         self.assertIn("Đang làm: R-0001 tìm trên web, đã 3 phút.", seen["texts"][-2])
         self.assertIn("• T-0001, chờ bạn duyệt task: Đồng hồ bị trễ", seen["texts"][-2])
         self.assertIn("1 tin này là việc gì?", seen["texts"][-1])
@@ -166,7 +170,7 @@ class DeskTests(ErrandBase):
         self.send(BUG_FORM)
         self.step("inbox:web")
         first = self.store.draft(1)["card"]
-        self.send("/cho")
+        self.send("/tasks")
         self.assertIn("Tôi đang rảnh.", self.texts()[-1])
         self.assertEqual(self.keys(), ["card:d1"])
         self.step("card:d1")
@@ -176,7 +180,7 @@ class DeskTests(ErrandBase):
             self.step(data)
 
     def test_state_without_work(self):
-        self.send("/viec")
+        self.send("/tasks")
         self.assertIn("Tôi đang rảnh.\n" + cards.NO_WAITING, self.texts()[-1])
 
     def test_message_that_the_bot_cannot_read_gets_an_answer(self):
@@ -292,9 +296,7 @@ class AnswerTests(ErrandBase):
 
 class ResearchTests(ErrandBase):
     def do(self, result=RESEARCH):
-        self.push(text="/tim Phí của A?")
-        self.ask.results = [result]
-        self.bot.step()
+        self.ask_errand("web", "Phí của A?", result)
         return self.store.errand(1)
 
     def test_result_has_checked_sources(self):
@@ -345,11 +347,6 @@ class ResearchTests(ErrandBase):
         self.step("errand:1")
         self.assertEqual(self.texts()[-1], cards.CLOSED)
 
-    def test_command_without_a_question(self):
-        self.send("/tim")
-        self.assertIn("/research nên dùng", self.texts()[-1])
-        self.assertEqual(self.store.errands("running"), [])
-
     def test_messages_of_the_inbox(self):
         self.push(photo=[{"file_id": "large"}], caption="So sánh giúp anh")
         self.bot.step()
@@ -382,9 +379,7 @@ class ResearchTests(ErrandBase):
 
 class NotionTests(ErrandBase):
     def do(self, *given, **more):
-        self.push(text="/notion chuyển Fix login sang Done")
-        self.ask.results = [proposal(*given, **more)]
-        self.bot.step()
+        self.ask_errand("notion", "chuyển Fix login sang Done", proposal(*given, **more))
         return self.store.errand(1)
 
     def approve(self, run):
@@ -474,8 +469,7 @@ class NotionTests(ErrandBase):
             errands.proposal(said(), [call(notion.PREFIX + "update-page", change(), "ok")], "")
 
     def ask_for(self, text, result):
-        self.ask.results = [result]
-        self.send(f"/notion {text}")
+        self.ask_errand("notion", text, result)
         return max(self.store.errands("waiting"), key=lambda row: row["number"])
 
     def test_new_page_without_a_place_gives_a_question(self):
@@ -545,13 +539,11 @@ class NotionTests(ErrandBase):
         self.assertEqual(notion.title(row["calls"][0]), "thử Matricis")
 
     def test_note_about_the_workspace_can_name_the_place(self):
-        self.send("/notion nhớ: trang mới để ở Shop Team")
+        self.ask_errand("notion", "nhớ: trang mới để ở Shop Team")
         self.assertEqual(len(self.ask_for("tạo trang thử", new_page("Shop Team", {"page_id": HOME}))["calls"]), 1)
 
     def test_report_of_the_bot_names_no_place(self):
-        self.push(text="/tim phí?")
-        self.ask.results = [(answer(answer="Xem Sprint Work"), [])]
-        self.bot.step()
+        self.ask_errand("web", "phí?", (answer(answer="Xem Sprint Work"), []))
         self.step("tonotion:1", new_page("Sprint Work", {"data_source_id": SOURCE}))
         self.assertEqual((self.store.errand(2)["calls"], self.store.errand(2)["ask_place"]), ([], True))
 
@@ -590,7 +582,7 @@ class NotionTests(ErrandBase):
         self.assertIn("Trang nào: A hay B?", self.ask.calls[-1]["text"])
 
     def test_note_of_the_owner_goes_to_each_later_request(self):
-        self.send("/notion Nhớ: task của tôi ở database Sprint Work")
+        self.ask_errand("notion", "Nhớ: task của tôi ở database Sprint Work")
         self.assertIn("Sprint Work", self.texts()[-1])
         self.assertIsNone(self.store.errand(1))
         self.do(change())

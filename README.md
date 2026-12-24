@@ -29,16 +29,17 @@ gives no such warning.
   - `browser` holds `start`, `url` and `when`. `start` must use test data, never a production database.
   - `agents`, beside `repos`, changes the agents of a step, for example `{"build": ["sonnet"]}`. The steps are in
     `proto/intake/agents.py`. An agent is `opus`, `sonnet`, `haiku` or `codex`.
-- The bot also offers each repository that a session of Claude Code or Codex uses. "Repositories" in the window and
-  `/repos` in Telegram show the list. Hide a repository there, and allow its commands before the first build.
+- The bot also offers each repository that a session of Claude Code or Codex uses. "Repositories" in the window
+  shows the list. Hide a repository there, and allow its commands before the first build.
 - The agents read and write ASD-STE100 English. A task in a different language is translated one time, and the first
   words stay with the plan. Questions and reports on the phone stay in Vietnamese (D-036).
-- Ask Claude to collect all open questions, or use the button in `/tasks`. Send one reply for them, check it, and send it to the tasks.
-- `/tasks` lists the open tasks. Select one to approve it, to answer its questions or to reject it. `/ask` answers a question
-  about the tasks or about a repository, also while the bot works; a typed question needs no command. "Ask Claude" in the
+- Ask Claude to collect all open questions, or use the button in the list of tasks. Send one reply for them, check it, and send it to the tasks.
+- The bot has two commands, `/tasks` and `/help`. Type all other requests as usual text (D-038).
+- `/tasks`, or the button "Tasks", lists the open tasks. Select one to approve it, to answer its questions or to reject it.
+- Type a question about the tasks or about a repository. The bot answers, also while it works. "Ask Claude" in the
   window does the same. See `docs/milestones/I3-questions-and-answers.md`.
-- `/research` does research on the web. `/notion` prepares changes in
-  Notion, and writes them after your approval. It uses the Notion connector of the Claude account.
+- For each other message, the bot asks what it is for. "Web research" does research on the web. "Update Notion" prepares
+  changes in Notion, and writes them after your approval. It uses the Notion connector of the Claude account.
   See `docs/milestones/I2-work-away-from-the-computer.md`.
 
 ## Development
