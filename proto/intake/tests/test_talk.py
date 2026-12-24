@@ -350,9 +350,19 @@ class AnswerTests(TalkBase):
             self.answer(reply(look="code", repo="web"), {"answer": "Không rõ.", "places": []})
         self.assertIn("nên bản này có thể cũ", self.texts()[-1])
 
+    def test_order_that_names_a_task_gets_an_answer_with_the_buttons(self):
+        self.task()
+        self.send("T-0001 thêm nút quay lại")
+        self.assertEqual((self.store.waiting_count(), self.ask.calls), (0, []))
+        self.answer(reply("Bấm nút dưới để đổi task.", tasks=["T-0001"]))
+        self.assertEqual(self.keys(), ["card:d1", "talkfix:1"])
+        self.send("T-0009 làm sao rồi nhé")
+        self.assertEqual(self.store.waiting_count(), 1, "this task does not exist")
+
     def test_message_that_names_a_task_is_not_new_work(self):
         self.task()
-        self.send("approve T-0001 giúp tôi được không?")
+        self.task()
+        self.send("so T-0001 với T-0002 giúp tôi được không?")
         self.answer(reply("Bấm \"Research and plan\".", kind="request", tasks=["T-0001"]))
         self.assertEqual((self.store.waiting_count(), self.store.draft(1)["state"], self.keys()[0]), (0, "draft", "card:d1"))
 

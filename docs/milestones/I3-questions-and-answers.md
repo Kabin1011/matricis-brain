@@ -38,7 +38,8 @@ The window of the app has the same functions: "Ask Claude" in the sidebar, and a
 - `desk.py` decides what a typed text is, with fixed rules and without a model:
   1. A forwarded message, a picture and a long text are always work.
   2. A reply to a question is its answer. A reply to an answer continues the talk.
-  3. A short text that looks like a question goes to step 1. Step 1 can say that it is work. Then the usual question comes.
+  3. A short text that names one open task goes to step 1. The answer has a button that changes the task with this text.
+  4. A short text that looks like a question goes to step 1. Step 1 can say that it is work. Then the usual question comes.
   Each answer to a typed text has the button "Not a question. Make a task", and the inbox question has "Ask Claude".
 - The app gives a question to the bot as the order `ask`. The bot takes it directly from its input, and not after its present job.
 
@@ -50,7 +51,7 @@ The window of the app has the same functions: "Ask Claude" in the sidebar, and a
 
 ## Tests
 
-- 34 new tests with fake models and a local copy of the Bot API over real HTTP. A browser test used the real daemon and bot.
+- 35 new tests with fake models and a local copy of the Bot API over real HTTP. A browser test used the real daemon and bot.
 - Two live runs on the owner's laptop used the real Claude Code, a copy of the store, and the three real repositories. Nothing
   was changed. Each run rewrote the 7 old questions of 4 tasks, and answered 15 invented messages.
 
