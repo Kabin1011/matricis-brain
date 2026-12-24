@@ -99,6 +99,13 @@ extern "system" {
     pub fn SetTimer(hwnd: HWnd, id: usize, ms: u32, proc: Option<WndProc>) -> usize;
     pub fn CreatePopupMenu() -> *mut c_void;
     pub fn AppendMenuW(menu: *mut c_void, flags: u32, id: usize, text: *const u16) -> i32;
+    pub fn CheckMenuRadioItem(
+        menu: *mut c_void,
+        first: u32,
+        last: u32,
+        selected: u32,
+        flags: u32,
+    ) -> i32;
     pub fn SetMenuDefaultItem(menu: *mut c_void, item: u32, by_position: u32) -> i32;
     pub fn TrackPopupMenu(
         menu: *mut c_void,
@@ -136,6 +143,8 @@ extern "system" {
     pub fn CreateMutexW(attributes: *mut c_void, owner: i32, name: *const u16) -> *mut c_void;
     pub fn GetLastError() -> u32;
     pub fn GetModuleHandleW(name: *const u16) -> *mut c_void;
+    pub fn LoadLibraryExW(name: *const u16, file: *mut c_void, flags: u32) -> *mut c_void;
+    pub fn GetProcAddress(library: *mut c_void, name: *const u8) -> *mut c_void;
 }
 #[link(name = "gdi32")]
 extern "system" {
@@ -177,6 +186,7 @@ pub const NIF_INFO: u32 = 0x10;
 pub const NIN_BALLOONUSERCLICK: u32 = 0x0405;
 pub const MF_STRING: u32 = 0;
 pub const MF_GRAYED: u32 = 1;
+pub const MF_POPUP: u32 = 0x10;
 pub const MF_SEPARATOR: u32 = 0x800;
 pub const TPM_RIGHTBUTTON: u32 = 2;
 pub const MB_YESNO: u32 = 4;
@@ -191,9 +201,15 @@ pub const IDC_ARROW: usize = 32512;
 pub const ASFW_ANY: u32 = u32::MAX;
 pub const ERROR_ALREADY_EXISTS: u32 = 183;
 pub const PER_MONITOR_V2: isize = -4;
+pub const LOAD_LIBRARY_SEARCH_SYSTEM32: u32 = 0x800;
 pub const HKEY_CURRENT_USER: *mut c_void = 0x8000_0001u32 as i32 as isize as *mut c_void;
 pub const RRF_RT_REG_DWORD: u32 = 0x10;
 /// DWMWA_USE_IMMERSIVE_DARK_MODE
 pub const DARK_TITLE: u32 = 20;
 pub const TITLE_COLOR: u32 = 35;
 pub const TITLE_TEXT_COLOR: u32 = 36;
+
+/// Make a text for a call of Windows.
+pub fn wide(text: &str) -> Vec<u16> {
+    text.encode_utf16().chain([0]).collect()
+}

@@ -14,6 +14,9 @@ mod app;
 mod updates;
 
 #[cfg(windows)]
+mod theme;
+
+#[cfg(windows)]
 mod win32;
 
 #[cfg(windows)]

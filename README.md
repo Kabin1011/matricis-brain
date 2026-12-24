@@ -20,7 +20,8 @@ gives no such warning.
 
 - Start: "Matricis" in the Start Menu, or the icon beside the clock. The app starts at logon without a window.
 - The app starts the daemon and the Telegram bot without windows, and starts them again after an error.
-- The menu of the icon has: open, pause the bot, connect Telegram, bot settings, bot log, version, update, quit.
+- The menu of the icon has: open, pause the bot, connect Telegram, bot settings, bot log, appearance, version, update, quit.
+- The app follows the light or dark mode of Windows. "Appearance" in the menu selects one mode for the app.
 - The bot needs Python 3 and the Claude Code CLI. The window needs WebView2, which is a part of Windows 11.
 - Settings of the bot: `%USERPROFILE%\.matricis\intake\bot.json` (template: `proto/intake/bot.example.json`).
   `repos` holds one entry for each repository. The bot asks which repository a new message is for.
