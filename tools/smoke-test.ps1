@@ -82,6 +82,7 @@ function Get-Screen {
     [Drawing.Graphics]::FromImage($bitmap).CopyFromScreen($screen.Location, [Drawing.Point]::Empty, $screen.Size)
     $bitmap
 }
+function Test-Light($point) { (Get-Screen).GetPixel($point[0], $point[1]).GetBrightness() -gt 0.5 }
 
 try {
     Write-Host '== first install'
@@ -97,34 +98,34 @@ try {
     Assert ($link.TargetPath -eq (Join-Path $bin 'matricis-tray.exe') -and $link.Arguments -eq '--background') 'the app starts at logon'
     Assert (Test-Path (Join-Path $root 'Start Menu\Programs\Matricis.lnk')) 'the Start Menu has the app'
     Wait-For 'the window is open' { (Get-App).MainWindowTitle -eq 'Matricis' }
-    Start-Sleep 5
-    if ($Picture) { (Get-Screen).Save($Picture, [Drawing.Imaging.ImageFormat]::Png) }
 
+    # The first choice comes at once, while WebView2 still starts.
     Write-Host '== light and dark mode'
     foreach ($mode in @{ name = 'dark'; id = 22; light = $false }, @{ name = 'light'; id = 21; light = $true }) {
         $window = (Get-App).MainWindowHandle
         $icon = [Desktop]::FindIcon((Get-App).Id)
         [void][Desktop]::PostMessage($icon, 0x0111, $mode.id, 0) # WM_COMMAND
         Wait-For "the choice '$($mode.name)' is stored" { (Get-Content (Join-Path $data 'theme.txt') -ErrorAction SilentlyContinue) -eq $mode.name }
-        Start-Sleep 2
         $area = [Desktop]::Area($window)
+        $places = @{
+            'title bar' = (($area.Left + $area.Right) / 2), ($area.Top + 14)
+            'page' = ($area.Right - 30), ($area.Bottom - 30)
+        }
+        foreach ($place in $places.GetEnumerator()) {
+            Wait-For "the $($place.Key) is $($mode.name)" { (Test-Light $place.Value) -eq $mode.light }
+        }
         [void][Desktop]::SetCursorPos(($area.Left + $area.Right) / 2, ($area.Top + $area.Bottom) / 2)
         [void][Desktop]::PostMessage($icon, 0x8001, 0, 0x0205) # A right click on the icon
         Wait-For 'the menu is open' { [Desktop]::FindMenu() -ne [IntPtr]::Zero }
         Start-Sleep 1
         $menu = [Desktop]::Area([Desktop]::FindMenu())
-        $screen = Get-Screen
-        if ($Picture) { $screen.Save(($Picture -replace '\.png$', "-$($mode.name).png"), [Drawing.Imaging.ImageFormat]::Png) }
-        foreach ($place in @(
-                @('title bar', (($area.Left + $area.Right) / 2), ($area.Top + 14)),
-                @('page', ($area.Right - 30), ($area.Bottom - 30)),
-                @('menu', ($menu.Right - 12), ($menu.Top + 12)))) {
-            $light = $screen.GetPixel($place[1], $place[2]).GetBrightness()
-            Assert (($light -gt 0.5) -eq $mode.light) "the $($place[0]) is $($mode.name) (brightness $($light.ToString('0.00')))"
-        }
+        Assert ((Test-Light ($menu.Right - 12), ($menu.Top + 12)) -eq $mode.light) "the menu is $($mode.name)"
+        if ($Picture) { (Get-Screen).Save(($Picture -replace '\.png$', "-$($mode.name).png"), [Drawing.Imaging.ImageFormat]::Png) }
         [void][Desktop]::PostMessage($icon, 0x001f, 0, 0) # WM_CANCELMODE closes the menu
         Wait-For 'the menu is closed' { [Desktop]::FindMenu() -eq [IntPtr]::Zero }
     }
+
+    if ($Picture) { (Get-Screen).Save($Picture, [Drawing.Imaging.ImageFormat]::Png) }
 
     Write-Host '== the app starts the daemon again'
     Get-Process matricisd | Where-Object Path -eq (Join-Path $bin 'matricisd.exe') | Stop-Process -Force
