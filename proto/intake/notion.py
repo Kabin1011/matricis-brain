@@ -7,15 +7,17 @@ The connection is the Notion connector of the owner's claude.ai account. The bot
 """
 from __future__ import annotations
 
+import json
 import re
 import sys
+import unicodedata
 from pathlib import Path
 
 from claude_cli import Reach
 
 SERVER = "claude.ai Notion"
 PREFIX = "mcp__claude_ai_Notion__notion-"
-READ = ("search", "fetch", "query-data-sources", "get-comments", "get-users")
+READ = ("search", "fetch", "list-pages", "get-teams", "query-data-sources", "get-comments", "get-users")
 WRITE = ("update-page", "create-pages", "create-comment")
 # These tools stay out of the call. Their definitions alone are about 68,000 tokens. A tool that Notion adds later is
 # not in this list, but the call cannot use it: it is not a permitted tool.
@@ -25,7 +27,7 @@ convert-page-to-skill convert-to-meetings-database create-attachment create-data
 create-meeting-note create-suggested-edit create-view delete-comment delete-databases delete-pages download-attachment
 download-skill duplicate-page get-async-task get-context get-data-source-property get-enabled-skills get-file-content
 get-file-download-urls get-groups get-self get-session-status get-setup-guide get-sidebar-tabs get-suggested-edit
-get-teams get-tool-access get-version-changes link-meeting-note-to-calendar-event list-page-backlinks list-pages
+get-tool-access get-version-changes link-meeting-note-to-calendar-event list-page-backlinks
 list-session-events memory-search move-pages query-meeting-notes query-sessions read-session-event
 resolve-suggested-edit restore-pages restore-version search-agents search-sessions send-message-to-session
 set-comment-reaction set-discussion-resolved spawn-session stop-session update-comment update-data-source
@@ -36,6 +38,14 @@ SETTINGS = {"allowedMcpServers": [{"serverUrl": "https://mcp.notion.com/*"}]}
 SAFE_COMMANDS = ("update_properties", "update_content", "insert_content")
 SHOWN, MOST_LINES = 500, 20  # Characters of one text on the card, and texts of one change.
 _ID = re.compile(r"[0-9a-f]{32}")
+# In the text of a page: the pages and databases in it, each with its name on the next line.
+_INSIDE = re.compile(r"<(?:page|database|mention)\b([^>]*[^/>])>\s*([^<\n]+)")
+_SOURCE = re.compile(r'<data-source url="collection://([0-9a-fA-F-]+)"[^>]*>\s*The title of this Data Source is: ([^\n]+)')
+PRIVATE = "private"  # The place of a new page without a parent.
+# These words alone name no place: "a new page in my Notion".
+_NO_PLACE = set("""a an the to on in into of my me for new page pages note entry create make add write save put call called named
+notion workspace tạo ra thêm viết ghi lưu một 1 trang mới tên là vào lên ở trên trong của tôi mình cho""".split())
+_PRIVATE = re.compile(r"\b(private|personal|draft|riêng|nháp|cá nhân)\b")
 _LINK = re.compile(r"https://(?:www\.|app\.)?notion\.(?:so|com)/[^\s\"'<>)\\\]]+")
 
 
@@ -60,6 +70,63 @@ def ids(value) -> set[str]:
     return set(_ID.findall(str(value).replace("-", "").lower()))
 
 
+def flat(text: str) -> str:
+    """Return the words of a text in a form that can be compared."""
+    return " ".join(re.sub(r"[\W_]+", " ", unicodedata.normalize("NFKC", text).casefold()).split())
+
+
+def names_place(quote: str, words: str) -> bool:
+    """True when the quote is in the words of the owner, and says more than "a new page in my Notion"."""
+    quote = flat(quote)
+    return bool(set(quote.split()) - _NO_PLACE) and f" {quote} " in f" {flat(words)} "
+
+
+def asks_private(quote: str) -> bool:
+    return bool(_PRIVATE.search(flat(quote)))
+
+
+def known(trace: list[dict]) -> dict[str, tuple[str, str]]:
+    """Return the name and the address of each page, database and teamspace that the step read, by its id."""
+    found: dict[str, tuple[str, str]] = {}
+
+    def add(where, name, url="") -> None:
+        for item in ids(where):
+            old = found.get(item, ("", ""))
+            # A search gives also the path. The longer name says more.
+            found[item] = (max(old[0], str(name or "").strip(), key=len), link(str(url or "")) or old[1])
+
+    for call in trace:
+        if call["failed"] or not call["tool"].startswith(PREFIX):
+            continue
+        try:
+            data = json.loads(call["text"])
+        except ValueError:
+            continue
+        if not isinstance(data, dict):
+            continue
+        for item in [entry for key in ("results", "joinedTeams", "otherTeams") for entry in data.get(key) or [] if isinstance(entry, dict)]:
+            name = item.get("title") or item.get("name") or ""
+            add([item.get("id", ""), item.get("url", "")], f"{item['path']} / {name}" if item.get("path") else name, item.get("url"))
+        if data.get("title"):
+            text, url = str(data.get("text", "")), data.get("url", "")
+            add([call["input"].get("id", ""), url], data["title"], url)
+            for where, name in _SOURCE.findall(text):
+                add(where, name, url)
+            for where, name in _INSIDE.findall(text):
+                add(where, name, where)
+    return found
+
+
+def place(call: dict) -> str:
+    """Return the place of a new page in words, or "" for all other changes."""
+    found = call.get("place", "")
+    return "mục Private của bạn trong Notion, chưa ai khác thấy" if found == PRIVATE else found
+
+
+def new_pages(call: dict) -> bool:
+    return call["tool"] == PREFIX + "create-pages"
+
+
 def _targets(call: dict) -> set[str]:
     data = call["input"]
     return ids([data.get("page_id", ""), data.get("parent", ""), data.get("discussion_id", "")])
@@ -74,7 +141,7 @@ def problem(call: dict, read: set[str]) -> str:
         return "The bot does not permit a change that can delete content or make a Skill."
     if unknown := _targets(call) - read:
         return f"The step did not read this page or database: {', '.join(sorted(unknown))}"
-    if call["tool"] != PREFIX + "create-pages" and not _targets(call):
+    if not new_pages(call) and not _targets(call):
         return "The call names no page."
     return ""
 
@@ -83,6 +150,17 @@ def _value(value) -> str:
     if value is None or value == "":
         return "(trống)"
     return ", ".join(map(str, value)) if isinstance(value, list) else str(value)
+
+
+def title(call: dict) -> str:
+    """Return the title of the first new page of a call, or ""."""
+    pages = call["input"].get("pages") or [{}] if new_pages(call) else [{}]
+    return str((pages[0].get("properties") or {}).get("title") or "")
+
+
+def target(call: dict, names: dict[str, tuple[str, str]]) -> tuple[str, str]:
+    """Return the name and the address of the page that a call changes, or of the place of a new page."""
+    return next((names[item] for item in _targets(call) if names.get(item, ("", ""))[0]), ("", ""))
 
 
 def _properties(data: dict) -> list[str]:
@@ -97,8 +175,9 @@ def show(call: dict) -> tuple[str, list[str]]:
     if name == "create-pages":
         lines = []
         for page in data.get("pages", []):
-            lines += _properties(page) + ([f"Nội dung: {page['content']}"] if page.get("content") else [])
-        return f"Tạo {len(data.get('pages', []))} trang mới", lines + ([] if data.get("parent") else ["Nơi lưu: trang riêng của bạn"])
+            lines += [line.replace("title: ", "Tên trang: ", 1) if line.startswith("title: ") else line for line in _properties(page)]
+            lines += ([f"Nội dung: {page['content']}"] if page.get("content") else [])
+        return f"Tạo {len(data.get('pages', []))} trang mới", lines
     if data.get("command") == "update_content":
         return "Sửa chữ trong trang", [f"{item.get('old_str', '')} -> {item.get('new_str', '') or '(xoá)'}"
                                        + (" (mọi chỗ giống vậy)" if item.get("replace_all_matches") else "")
@@ -114,7 +193,8 @@ def full(calls: list[dict]) -> str:
     parts = []
     for call in calls:
         what, details = show(call)
-        parts += [f"{call['number'] + 1}. {what}: {call['page']} {call['url']}".rstrip(), *details, ""]
+        parts += [f"{call['number'] + 1}. {what}: {'' if call.get('place') else call['page']} {call['url']}".rstrip(),
+                  *([f"Nơi lưu: {place(call)}"] if place(call) else []), *details, ""]
     return "\n".join(parts)
 
 

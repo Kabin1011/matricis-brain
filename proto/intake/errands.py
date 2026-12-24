@@ -25,6 +25,8 @@ from store import Store
 
 _T, _TS = model._TEXT, model._TEXTS
 KINDS = ("research", "notion")
+WHERE = "Bạn muốn lưu trang mới ở đâu?"
+MOST_CHOICES = 5
 MOST_CHANGES = 10  # More changes do not fit on one card, so the owner cannot approve them with open eyes.
 
 
@@ -42,7 +44,8 @@ RESEARCH_SCHEMA = model._object({
     "against": _TS, "unknown": _TS, "next": _TS, "reply": _T,
 })
 NOTION_SCHEMA = model._object({
-    "title": _T, "changes": _list(page=_T, url=_T, now=_T), "question": _T,
+    "title": _T, "place": _T, "changes": _list(page=_T, url=_T, now=_T),
+    "question": _T, "asks_place": {"type": "boolean"}, "choices": _list(name=_T, url=_T),
 })
 WRITE_SCHEMA = model._object({"done": {"type": "boolean"}})
 
@@ -81,9 +84,21 @@ refused call to the owner. This is the correct result. The owner approves the ex
 - Make the smallest change that does what the request says. To change a status, a date or a person, use the command
   "update_properties". Never replace the content of a full page. Do not add things that the request does not ask for.
 - Before you make a new entry, search for an entry about the same thing. Prefer the change of the present entry.
+- The place of a new page is the choice of the owner. When the request, a later note of the owner, or
+  "note_of_the_owner_about_the_workspace" names the place, find it: a database, a page or a teamspace. Give its exact id as
+  "parent". Read it first with notion-fetch, or for a teamspace with notion-get-teams. A person can use a name that is not exact.
+  When one place clearly fits, use it. When no place or more than one place fits, make no call, and ask.
+  "place" is an exact copy of the words that name the place. When these words ask for a private page, use no parent.
+- When nothing names the place, "place" is an empty string. Make no call. Set "asks_place" to true, ask in "question"
+  where to put the page, and give the places that fit best in "choices". Find them with a search for the subject, and with
+  notion-list-pages with the source "recent". Do not choose a place for the owner.
+- The title of a new page is the full name that the owner gives. Do not leave out a word of it.
 - "note_of_the_owner_about_the_workspace" names the usual database and the usual values. Use it when the request does not.
 - When no page fits, when more than one page fits, or when a value is not known, make no call for it. Write one question in
-  Vietnamese in "question", with the names of the pages that can fit, 5 or fewer. Else "question" is an empty string.
+  Vietnamese in "question", with the names of the pages that can fit. Else "question" is an empty string.
+- "choices": for a question about a page or a place, the pages or databases that can be the answer, 5 or fewer, the best
+  one first. "name" and "url" come from a result that you read. Else an empty list. "asks_place" is true only when the
+  question asks where to put a new page.
 - "changes": one entry for each call, in the same order. "page" is the title of the page, or of the database for a new
   entry. "url" is its address. "now" is only the present value of the property that changes, for
   example "Status: In progress". Do not add other facts there. Use an empty string for a new entry and for a comment.
@@ -134,7 +149,8 @@ def follow(store: Store, row: dict, note: str) -> int:
     before = row.get("before", []) + [{"result": old, "note_of_the_owner": note}]
     if row["state"] in ("waiting", "failed"):
         store.move_errand(row["number"], row["state"], "replaced")
-    return store.add_errand(row["kind"], {"request": row["request"], "title": row["title"], "pictures": row["pictures"], "before": before})
+    return store.add_errand(row["kind"], {"request": row["request"], "title": row["title"], "pictures": row["pictures"],
+                                         "auto": row.get("auto", False), "before": before})
 
 
 def as_request(row: dict) -> str:
@@ -150,20 +166,16 @@ def for_notion(store: Store, number: int, plan: bool = False) -> int:
         state = f"Pull request: {row['pull_request']}" if row.get("pull_request") else f"Branch: {row['branch']}"
         text = (f"The work on this task is finished and waits for a review. {state}\nTask: {row['plan']['title']}\n"
                 f"{row['task']['title']}\nFind the entry of this task in my Notion and give it the state for a review, with the link. "
-                "If there is no entry, propose a new one in my database of tasks.")
+                "If there is no entry, propose a new one.")
         title = f"{row['id']}: cập nhật tiến độ"
     else:
         row = store.errand(number)
         text = f"Save this research report as a new page in my Notion.\n\n{report(row)}"
         title = f"{row['id']}: lưu báo cáo"
-    return store.add_errand("notion", {"request": text, "title": title, "pictures": []})
+    return store.add_errand("notion", {"request": text, "title": title, "pictures": [], "auto": True})
 
 
 # Research
-def _flat(text: str) -> str:
-    return " ".join(re.sub(r"[\W_]+", " ", unicodedata.normalize("NFKC", text).casefold()).split())
-
-
 def _address(url: str) -> str:
     """Return the address in a form that can be compared, or "" when it is not an address of the web."""
     try:
@@ -185,11 +197,11 @@ def check_sources(findings: list[dict], trace: list[dict]) -> None:
     for call in trace:
         if call["tool"] == "WebFetch" and not call["failed"]:
             key = _address(str(call["input"].get("url", "")))
-            pages[key] = pages.get(key, "") + " " + _flat(call["text"])
+            pages[key] = pages.get(key, "") + " " + notion.flat(call["text"])
     listed = {_address(url) for call in trace if call["tool"] == "WebSearch"
               for url in re.findall(r"https?://[^\s\"'<>)\]\\]+", call["text"])}
     for item in findings:
-        key, quote = _address(item["url"]), _flat(item["quote"])
+        key, quote = _address(item["url"]), notion.flat(item["quote"])
         if not key:
             item["url"], item["source"] = "", "unknown"
         elif key in pages:
@@ -224,10 +236,11 @@ def prepare(store: Store, row: dict, ask) -> None:
     stats = dict(stats)
     # The marks of an older proposal must not close a call of this one.
     shutil.rmtree(_guard_folder(store, row), ignore_errors=True)
-    calls, warnings = proposal(result["changes"], stats.pop("trace", []))
-    question = result["question"] or ("" if calls else "Tôi không tìm thấy gì để đổi. Bạn nói rõ hơn trang nào và đổi gì nhé?")
-    store.move_errand(row["number"], "running", "waiting", title=result["title"] or row["title"], calls=calls, question=question,
-                      warnings=warnings, stats=[dict(stats, step="notion")])
+    found = proposal(result, stats.pop("trace", []), _owner_words(store, row))
+    calls = found["calls"]
+    question = (WHERE if found["ask_place"] and not result["asks_place"] else result["question"]) or ("" if calls else "Tôi không tìm thấy gì để đổi. Bạn nói rõ hơn trang nào và đổi gì nhé?")
+    store.move_errand(row["number"], "running", "waiting", title=result["title"] or row["title"], question=question, **found,
+                      stats=[dict(stats, step="notion")])
 
 
 def _keep(store: Store, number: int) -> None:
@@ -254,9 +267,20 @@ def report(row: dict) -> str:
 
 
 # Notion
-def proposal(changes: list[dict], trace: list[dict]) -> tuple[list[dict], list[str]]:
-    """Take the calls for the owner from the refused calls of the write tools. Return also the warnings."""
-    read, calls, warnings = set(), [], []
+def _owner_words(store: Store, row: dict) -> str:
+    """Return the words that can name a place: the request, the later notes, and the note about the workspace.
+
+    The request of the bot itself has the text of a report. The owner did not write it, so it cannot name a place."""
+    words = [] if row.get("auto") else [row["request"]]
+    return "\n".join(words + [item["note_of_the_owner"] for item in row.get("before", [])] + [store.get("notion_note")])
+
+
+def proposal(result: dict, trace: list[dict], words: str) -> dict:
+    """Take the calls for the owner from the refused calls of the write tools.
+
+    Return also the warnings, the pages that can answer the question, and if the bot must ask for the place of a new page.
+    The program decides this last point: a new page needs a place that is in the words of the owner."""
+    read, made, warnings = set(), [], []
     writes = [notion.PREFIX + name for name in notion.WRITE]
     for call in trace:
         if call["tool"] not in writes:
@@ -265,20 +289,44 @@ def proposal(changes: list[dict], trace: list[dict]) -> tuple[list[dict], list[s
             continue
         if not call["failed"]:
             raise ClaudeError("Notion took a change before the approval. Look at the history of the page in Notion.")
-        if any(call["tool"] == old["tool"] and call["input"] == old["input"] for old in calls):
-            continue
+        # In the background, Notion gives no result. The bot must know the result and the address of the page.
+        call = {"tool": call["tool"], "input": {key: value for key, value in call["input"].items() if key != "allow_async"}}
+        if call not in made:
+            made.append(call)
+    names, named = notion.known(trace), notion.names_place(result["place"], words)
+    # The words of the model belong to its calls only when the numbers agree.
+    said = result["changes"] if len(result["changes"]) == len(made) else [{}] * len(made)
+    calls, choices, ask_place = [], [], result["asks_place"]
+    for call, text in zip(made, said):
         if problem := notion.problem(call, read):
             warnings.append(problem)
             continue
-        calls.append({"tool": call["tool"], "input": call["input"]})
+        name, url = notion.target(call, names)
+        if notion.new_pages(call):
+            has_parent = bool(call["input"].get("parent"))
+            if not named or not (has_parent or notion.asks_private(result["place"])):
+                ask_place = True
+                choices += [{"name": name, "url": url}] if url else []
+                continue
+            call.update(place=(name or text.get("page") or "Mở link để xem") if has_parent else notion.PRIVATE)
+            url = url or (notion.link(text.get("url", "")) if has_parent else "")
+        calls.append({**call, "number": len(calls), "state": "open", "page": name or text.get("page", ""),
+                      "url": url or ("" if notion.new_pages(call) else notion.link(text.get("url", ""))), "now": text.get("now", "")})
     if len(calls) > MOST_CHANGES:
         warnings.append(f"The bot shows the first {MOST_CHANGES} of {len(calls)} changes. Ask for the others later.")
-    # The words of the model belong to its calls only when the numbers agree.
-    words = changes if len(changes) == len(calls) else []
-    for number, call in enumerate(calls):
-        said = words[number] if words else {}
-        call.update(number=number, state="open", page=said.get("page", ""), url=notion.link(said.get("url", "")), now=said.get("now", ""))
-    return calls[:MOST_CHANGES], warnings
+    for item in result["choices"]:
+        name, url = next((names[key] for key in notion.ids(item["url"]) if key in names), ("", ""))
+        choices += [{"name": name, "url": url}] if name and url else []
+    choices = list({item["url"]: item for item in choices}.values())[:MOST_CHOICES]
+    return {"calls": calls[:MOST_CHANGES], "warnings": warnings, "choices": choices, "ask_place": ask_place}
+
+
+def choice_note(row: dict, index: int) -> str:
+    """Return the answer that a button of the card stands for. The index after the last choice is the private page."""
+    choices = row.get("choices", [])
+    if index < len(choices):
+        return f"{'Nơi lưu' if row['ask_place'] else 'Trang cần đổi'}: {choices[index]['name']} {choices[index]['url']}"
+    return "Nơi lưu: trang riêng (private)" if row.get("ask_place") else ""
 
 
 def _cut(value, size: int = 80):
@@ -318,7 +366,12 @@ def write(store: Store, row: dict, ask) -> None:
         result = results.get(mark.read_text(encoding="utf-8"))
         call["state"] = "sent" if result is None else "failed" if result["failed"] else "done"
         call["result"] = "" if result is None else result["text"][:300] if result["failed"] else ""
-        call["url"] = (notion.link(result["text"]) if result and not result["failed"] else "") or call["url"]
+        address = notion.link(result["text"]) if result and not result["failed"] else ""
+        # A new page has an address of its own. The other address stays: it is the place.
+        if notion.new_pages(call):
+            call["made"] = address
+        else:
+            call["url"] = address or call["url"]
     state = "done" if all(call["state"] == "done" for call in calls) else "failed"
     if any(call["state"] == "open" for call in calls):
         state = "waiting"
