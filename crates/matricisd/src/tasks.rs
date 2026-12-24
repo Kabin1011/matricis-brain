@@ -196,9 +196,9 @@ fn errands(conn: &Connection, bot: &Value) -> Result<Vec<Value>, String> {
 }
 
 /// Fields of an answer that the page uses. The question is the text of the owner, and not of the chat.
-const TALK_FIELDS: [&str; 12] = [
+const TALK_FIELDS: [&str; 15] = [
     "question", "answer", "look", "repo", "commit", "old", "places", "tasks", "error", "until",
-    "ask_repo", "order",
+    "ask_repo", "order", "answers", "matched", "not_used",
 ];
 
 /// Return the questions of the owner to Claude with their answers, oldest first.
@@ -217,12 +217,32 @@ fn talks(conn: &Connection) -> Result<Vec<Value>, String> {
             TALK_FIELDS
                 .iter()
                 .for_each(|name| talk[*name] = body[*name].clone());
+            if body["answers"] == json!(true) {
+                talk["question"] = Value::Null; // A reply can have the words of the chat.
+            }
             Ok(talk)
         })
         .map_err(text_error)?;
     let mut found = rows.collect::<Result<Vec<_>, _>>().map_err(text_error)?;
     found.reverse();
     Ok(found)
+}
+
+/// Return the open questions of all tasks with their numbers. `given` is the answer that waits for the owner, or null.
+/// The bot writes the list (`proto/intake/gather.py`).
+fn questions(conn: &Connection) -> Result<Value, String> {
+    let (mut found, answers) = (
+        parse(setting(conn, "listed")?),
+        parse(setting(conn, "answers")?),
+    );
+    for item in found.as_array_mut().into_iter().flatten() {
+        let (key, index) = (
+            item["key"].as_str().unwrap_or(""),
+            item["index"].to_string(),
+        );
+        item["given"] = answers[key]["given"][&index].clone();
+    }
+    Ok(if found.is_array() { found } else { json!([]) })
 }
 
 /// Return the column of the board and one line that says what the errand waits for.
@@ -425,7 +445,7 @@ fn summary(draft: &Draft, plans: &[Plan], bot: &Value) -> Value {
 pub fn list(folder: &Path) -> Result<Value, String> {
     let Some(conn) = open(folder)? else {
         return Ok(
-            json!({"available": false, "tasks": [], "errands": [], "talks": [], "bot": bot(folder, None)?}),
+            json!({"available": false, "tasks": [], "errands": [], "talks": [], "questions": [], "bot": bot(folder, None)?}),
         );
     };
     let bot = bot(folder, Some(&conn))?;
@@ -449,7 +469,9 @@ pub fn list(folder: &Path) -> Result<Value, String> {
     } else {
         Vec::new()
     };
-    Ok(json!({"available": true, "tasks": tasks, "errands": errands, "talks": talks, "bot": bot}))
+    Ok(
+        json!({"available": true, "tasks": tasks, "errands": errands, "talks": talks, "questions": questions(&conn)?, "bot": bot}),
+    )
 }
 
 /// Return one task with its newest plan. Return `None` if the task does not exist or has a new version.

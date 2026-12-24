@@ -23,7 +23,8 @@ HELP = ("Gửi hoặc chia sẻ tin của sếp vào đây: chữ, ảnh chụp,
         "và làm khi bạn chọn.\n\n"
         "/tasks: các task đang mở. Bấm một task để duyệt, trả lời câu hỏi của nó, hoặc bỏ.\n"
         "/ask câu hỏi: hỏi tôi về tiến độ, về một repo, hoặc cách làm một việc. Bạn cũng có thể gõ thẳng câu hỏi. "
-        "Tôi trả lời cả khi đang bận, và không sửa gì.\n"
+        "Tôi trả lời cả khi đang bận, và không sửa gì. Bảo tôi \"gom hết câu hỏi\" thì tôi gửi mọi câu hỏi đang mở, "
+        "rồi bạn trả lời lại trong một tin.\n"
         "/research câu hỏi: tìm hiểu trên web, có nguồn.\n"
         "/notion việc cần đổi: tôi soạn thay đổi, bạn duyệt rồi tôi mới ghi.\n"
         "/forms: hai mẫu để sếp điền (báo lỗi, đề xuất thay đổi).\n"
@@ -241,7 +242,7 @@ def repo_buttons(action: str, names: list[str]) -> dict:
 
 def picker(repos: list[str], answers: list[tuple[str, str]]) -> dict:
     """Return the buttons that say what new messages are for. `answers` are the tasks that wait for an answer."""
-    keys = [[_button(ASK, "talk", 0)], *repo_buttons("inbox", repos)["inline_keyboard"]]
+    keys = [[_button(ASK, "talk", 0)] + ([_button("Answers to open questions", "talk", "answers")] if answers else []), *repo_buttons("inbox", repos)["inline_keyboard"]]
     keys.append([_button("Web research", "web", 0), _button("Update Notion", "notion", 0)])
     keys += [[{"text": _cut(f"Answer for {text}", 60), "callback_data": data}] for data, text in answers]
     return {"inline_keyboard": [*keys, [_button("Remove these messages", "clear", 0)]]}
@@ -291,6 +292,9 @@ def status(work: dict, now: float, tasks: list[dict], held: list[dict], inbox: i
         lines.append(f"• {item['id']}, {TODO[item['next']].format(n=item['questions'])}: {_cut(item['title'], 90)}")
     keys = [[_button(_cut(f"{DO[item['next']]}: {item['id']} {item['title']}", 48), "card", item["key"])]
             for item in tasks[page * PAGE:(page + 1) * PAGE]]
+    count = sum(item["questions"] for item in tasks if item["key"][0] in "dp" and item["next"] != "done")
+    if count > 1:
+        keys.insert(0, [_button(f"All {count} questions in one list", "qlist", 0)])
     turn = [_button("Previous", "list", page - 1)] if page else []
     turn += [_button(f"Next ({len(tasks) - (page + 1) * PAGE})", "list", page + 1)] if len(tasks) > (page + 1) * PAGE else []
     return "\n".join(lines), {"inline_keyboard": [*keys, turn] if turn else keys}
@@ -349,15 +353,88 @@ def answers_card(row: dict, key: str, answers: dict[int, dict]) -> tuple[str, di
             keys += [[_button("Send answers, then research and plan", "qplan", key)], [_button("Send answers only", "qsend", key)]]
     if open_questions.REQUESTER in kinds:
         keys.append([_button("Questions for requester", "qcopy", key)])
-    keys.append([_button("Back", "q", f"{key}:{len(items) - 1}")])
+    keys.append([_button("Back", "q", f"{key}:{len(items) - 1}"), _button("Answers of all tasks", "qreview", 0)])
     return "\n".join(lines), {"inline_keyboard": keys}
 
 
 ANSWERS_SENT = "{id}: đã nhận câu trả lời, đang cập nhật."
 STILL_OPEN = "{id}: đã cập nhật, nhưng còn câu hỏi chặn việc nên tôi chưa lập plan."
 
+# The questions of all tasks together
+ONE_REPLY = "Answer in one message"
+LIST_END = ("Khi có câu trả lời, bấm nút dưới rồi gõ, dán hoặc forward cả tin vào đây. Không cần theo thứ tự. Gõ tắt cũng được, ví dụ: 1a 2b.\n"
+            "Tôi ghép vào từng câu và cho bạn xem lại. Bạn bấm gửi thì các task mới đổi.")
+TYPE_ALL = "Gõ, dán hoặc forward tin trả lời vào đây. Một tin trả lời được nhiều câu."
+NO_OPEN = "Không task nào có câu hỏi đang mở."
+MATCHING = "Đang ghép câu trả lời vào từng câu hỏi."
+CHANGED = "Các câu trả lời đã đổi sau tin đó. Bạn xem lại bản này rồi gửi."
+
+
+def question_list(items: list[dict]) -> list[str]:
+    """Return all open questions as plain text that the owner can copy. A long list has more than one message."""
+    tasks = list(dict.fromkeys(item["key"] for item in items))
+    blocks = [f"{len(items)} câu hỏi đang mở ở {len(tasks)} task"]
+    for key in tasks:
+        mine = [item for item in items if item["key"] == key]
+        for item in mine:
+            text = f"Sếp chưa điền cột: {item['question']['text'].rstrip(':')}" if item["form"] else item["question"]["text"]
+            lines = [f"\n{item['id']}: {item['title']}"] if item is mine[0] else []
+            lines.append(f"{item['n']}. {text}")
+            lines += [f"    {chr(97 + place)}) {option}" for place, option in enumerate(item["question"].get("options") or [])]
+            blocks.append(_cut("\n".join(lines), LIMIT - 100))
+    pages = [""]
+    for block in blocks:
+        if pages[-1] and len(pages[-1]) + 1 + len(block) > LIMIT:
+            pages.append("")
+        pages[-1] = (pages[-1] + "\n" + block).strip("\n")
+    return pages
+
+
+def list_buttons(answered: bool) -> dict:
+    keys = [[_button(ONE_REPLY, "qall", 0)]] + ([[_button("See my answers", "qreview", 0)]] if answered else [])
+    return {"inline_keyboard": keys}
+
+
+def mark_of(ready: dict) -> str:
+    """Return a mark of the answers on a card. The bot sends only the answers that the owner saw."""
+    return mark(repr(sorted((key, sorted((index, item["kind"], item["text"]) for index, item in answers.items()))
+                            for key, answers in ready.items())))
+
+
+def review(items: list[dict], ready: dict, row: dict | None = None) -> tuple[str, dict]:
+    """Return the HTML and the buttons of all answers that wait for the owner. `row` is the message that gave the last ones."""
+    answered = [item for item in items if item["index"] in ready.get(item["key"], {})]
+    unused = (row or {}).get("not_used", "")
+
+    def text(scale: float) -> str:
+        lines = [f"<b>Xem lại {len(answered)} câu trả lời</b>" if answered else "<b>Chưa có câu trả lời nào</b>"]
+        if row and not row["matched"]:
+            lines.append("Tôi không thấy câu trả lời rõ ràng nào trong tin vừa rồi.")
+        for item in answered:
+            lines += ["", f"<b>{item['n']}.</b> {item['id']}: {escape(_cut(item['question']['text'], int(200 * scale) + 20))}",
+                      f"→ <b>{escape(_cut(_given(item['given']), int(500 * scale) + 20))}</b>"]
+        if left := [str(item["n"]) for item in items if item not in answered]:
+            lines += ["", f"Chưa trả lời: câu {', '.join(left)}."]
+        if unused:
+            lines += ["", f"Phần chưa dùng đến: {escape(_cut(unused, int(700 * scale) + 20))}"]
+        return "\n".join([*lines, "", "Chưa có gì gửi vào task."] if answered else lines)
+    keys = []
+    if answered:
+        where, mine = f"{len(ready)} task{'s' if len(ready) > 1 else ''}", mark_of(ready)
+        if any(key[0] == "d" for key in ready):
+            keys.append([_button(f"Send to {where}, then research and plan", "qsendplan", mine)])
+        keys.append([_button(f"Send to {where} only", "qsendall", mine)])
+        change = [_button(f"Change {item['n']}", "q", f"{item['key']}:{item['index']}") for item in answered[:20]]
+        keys += [change[start:start + 4] for start in range(0, len(change), 4)]
+    if len(answered) < len(items):
+        keys.append([_button(ONE_REPLY, "qall", 0)])
+    if unused:
+        keys.append([_button("Make a task from the unused part", "talkrest", row["number"])])
+    return _fit(text), {"inline_keyboard": keys}
+
+
 # Questions of the owner to Claude
-ASK_HELP = ("Bạn muốn hỏi gì? Gõ câu hỏi vào đây, ví dụ:\n• Task nào nên làm trước?\n• T-0002 đang vướng gì?\n"
+ASK_HELP = ("Bạn muốn hỏi gì? Gõ câu hỏi vào đây, ví dụ:\n• Task nào nên làm trước?\n• T-0002 đang vướng gì?\n• Gom hết câu hỏi của các task để tôi đi hỏi sếp.\n"
             "• Trang Settings của Stride lưu dữ liệu ở đâu?\n• Tuần này repo có gì mới?")
 READS_CODE = "Đang đọc code của {repo}. Thường mất dưới một phút."
 WHICH_REPO = "Câu này cần đọc code. Bạn hỏi về repo nào?"

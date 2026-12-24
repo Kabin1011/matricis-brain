@@ -15,6 +15,7 @@ from test_intake import BUG_FORM, draft, extraction, git, grounding, plan, resea
 import agents
 import board
 import cards
+import gather
 import pipeline
 import questions
 import repo
@@ -53,7 +54,7 @@ class TalkBase(errand_base.ErrandBase):
     def setUp(self):
         super().setUp()
         self.talk = FakeTalk()
-        self.talker = talk.Talker(None, lambda: self.bot.configs, help_text=cards.HELP, say=self.log.append,
+        self.talker = talk.Talker(None, lambda: self.bot.configs, help_text=cards.HELP, say=self.log.append, pause=0,
                                   new_message=lambda: self.log.append("new message"))
 
     def answer(self, *results):
@@ -162,7 +163,7 @@ class QuestionTests(TalkBase):
         self.tap("qpick:d1:1:decide", card)
         end = self.last("editMessageText")
         self.assertIn("<b>Thay bằng trang mới</b>", end["text"])
-        self.assertEqual([key["callback_data"] for row in end["reply_markup"]["inline_keyboard"] for key in row], ["qplan:d1", "qsend:d1", "q:d1:1"])
+        self.assertEqual([key["callback_data"] for row in end["reply_markup"]["inline_keyboard"] for key in row], ["qplan:d1", "qsend:d1", "q:d1:1", "qreview:0"])
         self.assertEqual(self.ask.calls, [], "no model for the questions")
 
         self.step("qplan:d1", grounding(0), research(), plan())
@@ -250,6 +251,143 @@ class QuestionTests(TalkBase):
         self.answer({"questions": []})
         self.assertEqual(self.store.draft(1)["draft"]["questions"], [{"text": "Ý m là sao?", "blocking": True}])
         self.assertEqual(len(self.talk.calls), 1, "the thread does not try again and again")
+
+
+def said(number, quote, text="", option=0, you_decide=False):
+    return {"number": number, "option": option, "you_decide": you_decide, "text": text, "quote": quote}
+
+
+class ListTests(TalkBase):
+    """All open questions in one list, and one reply for them."""
+
+    def setUp(self):
+        super().setUp()
+        self.task(draft(questions=TWO), draft(questions=[question("Lỗi có ở máy nào?", "Production", "Máy local")]))
+
+    def match(self, *answers, not_used=""):
+        self.answer({"answers": list(answers), "not_used": not_used})
+
+    def given(self):
+        return {item["n"]: item["given"] and item["given"]["text"] for item in gather.with_answers(self.store)}
+
+    def button(self, name):
+        return next(key["callback_data"] for line in self.last()["reply_markup"]["inline_keyboard"] for key in line if key["text"].startswith(name))
+
+    def test_list_has_all_questions_of_all_tasks_and_uses_no_model(self):
+        self.tap("qlist:0")
+        text, end = self.texts()[-2:]
+        for part in ("3 câu hỏi đang mở ở 2 task", "1. Bỏ trang cũ hay thay?\n    a) Bỏ hẳn\n    b) Thay", "2. Ai được xem?", "T-0002", "3. Lỗi có ở máy nào?"):
+            self.assertIn(part, text)
+        self.assertNotIn("Hai cách cần sửa khác nhau", text)
+        self.assertEqual((end, self.keys(), self.talk.calls), (cards.LIST_END, ["qall:0"], []))
+        self.send("/tasks")
+        self.assertEqual(self.keys()[0], "qlist:0")
+
+    def test_long_list_is_complete_in_more_than_one_message(self):
+        self.task(*[draft(questions=[question(f"Câu {number}: " + "x" * 300, "y" * 80, "z" * 80)]) for number in range(20)])
+        pages = cards.question_list(gather.with_answers(self.store))
+        self.assertGreater(len(pages), 1)
+        self.assertTrue(all(len(page) <= cards.LIMIT for page in pages))
+        self.assertEqual(sum(page.count("x" * 300) for page in pages), 20)
+
+    def test_owner_asks_for_the_list_in_own_words(self):
+        for text in ("gom hết câu hỏi của các task lại cho tôi", "Ask Claude, gather all the questions that I need to ask the manager"):
+            self.assertTrue(talk.is_question(text), text)
+        self.send("gom hết câu hỏi của các task lại cho tôi")
+        self.answer(reply(look="questions"))
+        self.assertIn("3 câu hỏi đang mở ở 2 task", self.texts()[-2])
+
+    def test_one_reply_answers_the_questions_of_two_tasks_after_a_check(self):
+        self.tap("qlist:0")
+        self.tap("qall:0")
+        self.send("Trang cũ thì bỏ hẳn nhé, lỗi thì chỉ bản production, mà nhớ báo khách trước")
+        self.match(said(1, "trang cũ thì bỏ hẳn nhé", option=1), said(3, "lỗi thì chỉ bản production", "Chỉ bản production"),
+                   said(2, "ai cũng xem được", "Tất cả"), said(9, "bỏ hẳn", "x"), not_used="nhớ báo khách trước")
+        text = self.texts()[-1]
+        self.assertEqual(self.given(), {1: "Bỏ hẳn", 2: None, 3: "Chỉ bản production"}, "words that are not in the message are no answer")
+        for part in ("Xem lại 2 câu trả lời", "Chưa trả lời: câu 2.", "Phần chưa dùng đến: nhớ báo khách trước\nai cũng xem được"):
+            self.assertIn(part, text)
+        self.assertEqual((self.store.draft(1)["state"], self.ask.calls), ("draft", []), "nothing changes before the owner sends")
+
+        send = self.button("Send to 2 tasks only")
+        self.ask.results += [{"drafts": [grounding(0)["drafts"][0]]}, {"drafts": [grounding(0)["drafts"][0]]}]
+        self.tap(send)
+        self.assertEqual([self.store.draft(number)["state"] for number in (1, 2)], ["replaced", "replaced"])
+        self.assertIn("Answer: Bỏ hẳn", self.ask.calls[0]["text"])
+        self.assertIn("Answer: Chỉ bản production", self.ask.calls[1]["text"])
+        self.tap(send)
+        self.assertIn(cards.CHANGED, self.texts()[-2:])
+        self.assertEqual(len(self.ask.calls), 2, "a second press sends nothing")
+
+    def test_short_reply_needs_no_model(self):
+        self.tap("qlist:0")
+        self.send("1b, 3 a")
+        self.assertEqual((self.given(), self.talk.calls), ({1: "Thay bằng trang mới", 2: None, 3: "Production"}, []))
+        for text in ("1a 9b", "1z", "1a bỏ", "1 bỏ hẳn", ""):
+            self.assertEqual(gather.quick(text, gather.with_answers(self.store)), [], text)
+
+    def test_changed_answers_need_a_new_check(self):
+        self.tap("qlist:0")
+        self.send("1a")
+        old = self.button("Send to 1 task, then")
+        self.send("1b")
+        self.tap(old)
+        self.assertEqual(self.texts()[-2], cards.CHANGED)
+        self.assertEqual(self.store.draft(1)["state"], "draft")
+
+    def test_forwarded_reply_with_more_than_one_message(self):
+        self.tap("qall:0")
+        for text in ("bỏ đi em", "cái lỗi kia ở production"):
+            self.send(text, forward_origin={"type": "user"})
+        self.match(said(1, "bỏ đi em", option=1), said(3, "cái lỗi kia ở production", option=1))
+        self.assertEqual(self.talk.calls[0]["input"]["message"], "bỏ đi em\ncái lỗi kia ở production")
+        self.assertEqual((len(self.talk.calls), self.given()), (1, {1: "Bỏ hẳn", 2: None, 3: "Production"}))
+        self.send("Đồng hồ bị trễ")
+        self.assertEqual(self.store.waiting_count(), 1, "a different text after the reply is work")
+
+    def test_reply_from_the_inbox_and_the_unused_part(self):
+        self.store.set("repos", '["web", "server"]')
+        self.store.add_item("bỏ hẳn trang cũ. À thêm nút in nữa", None)
+        self.bot.desk.offer()
+        self.assertIn("talk:answers", self.keys())
+        self.tap("talk:answers")
+        self.match(said(1, "bỏ hẳn trang cũ", option=1), not_used="thêm nút in nữa")
+        self.tap(self.button("Make a task from the unused part"))
+        self.assertEqual([item["text"] for item in self.store.waiting()], ["thêm nút in nữa"])
+
+    def test_a_question_keeps_its_number(self):
+        """The owner can copy the list, and the reply can come after a task changed."""
+        self.assertEqual(sorted(self.given()), [1, 2, 3])
+        self.store.decide(1, "rejected")
+        self.assertEqual(sorted(self.given()), [3])
+        self.task(draft(questions=[question("Mới?"), TWO[0]]))
+        self.assertEqual({item["n"]: item["question"]["text"] for item in gather.listed(self.store)},
+                         {3: "Lỗi có ở máy nào?", 4: "Mới?", 5: "Bỏ trang cũ hay thay?"})
+
+    def test_task_that_changed_during_the_call_keeps_its_questions(self):
+        self.tap("qlist:0")
+        self.tap("qall:0")
+        self.send("trang cũ bỏ hẳn, còn lại chưa biết")
+
+        def change(*_, **__):
+            self.store.decide(1, "rejected")
+            return {"answers": [said(1, "trang cũ bỏ hẳn", option=1)], "not_used": ""}, {}
+        self.talker.work(Desk(self.bot.api, self.store, base.OWNER, lambda: self.now), change)
+        self.assertEqual(questions.given(self.store, "d1"), {})
+        self.assertIn("không thấy câu trả lời rõ ràng", self.texts()[-1])
+
+    def test_app_sends_the_answers_by_number(self):
+        self.assertTrue(talk.from_app(self.store, json.dumps({"id": "m", "do": "match", "note": "production"})))
+        self.match(said(3, "production", option=1))
+        self.bot._idle()
+        self.assertEqual([item["n"] for item in json.loads(self.store.get("listed"))], [1, 2, 3])
+        self.ask.results += [{"drafts": [grounding(0)["drafts"][0]]}, {"drafts": [grounding(0)["drafts"][0]]}]
+        self.bot.order(json.dumps({"id": "s", "do": "answer_all", "note": "", "answers": {"1": "Bỏ hẳn", "2": "", "3": "Production"}}))
+        self.assertIn("Answer: You decide", self.ask.calls[0]["text"])
+        self.assertEqual(json.loads(self.store.get("replies"))[-1]["result"], "done")
+        self.assertEqual(self.store.get("answers"), "{}")
+        self.bot.order(json.dumps({"id": "t", "do": "answer_all", "answers": {"7": "x"}}))
+        self.assertEqual(json.loads(self.store.get("replies"))[-1]["result"], "closed")
 
 
 class AnswerTests(TalkBase):

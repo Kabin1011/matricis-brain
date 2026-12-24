@@ -33,7 +33,7 @@ const LONGEST_COMMANDS: usize = 600;
 const LONGEST_NOTE: usize = 20_000;
 const LONGEST_ANSWER: usize = 4_000;
 /// Questions of one task.
-const MOST_ANSWERS: usize = 30;
+const MOST_ANSWERS: usize = 100;
 
 /// What the icon and the window show.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -143,6 +143,9 @@ pub fn page_order(text: &str) -> Option<PageOrder> {
         "add" | "read" | "clear" | "move" | "hide" | "show" => None,
         // A question to Claude. The answer changes nothing.
         "ask" if !note.trim().is_empty() => None,
+        // One reply that the bot puts below the open questions. The tasks change only after "answer_all".
+        "match" if !note.trim().is_empty() => None,
+        "answer_all" if order["answers"].as_object().is_some_and(|all| !all.is_empty()) => None,
         // The bot refuses these commands when they are not the ones that it found.
         "trust" => Some(format!(
             "Do you want to let the bot run these commands in a copy of {repo}?\n\n{note}\n\nThe scripts in the repository decide what the commands do."
@@ -153,7 +156,11 @@ pub fn page_order(text: &str) -> Option<PageOrder> {
         || id.len() > 40
         || !id.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-')
         || note.chars().count() > LONGEST_NOTE
-        || (!(about_repo || matches!(action, "add" | "read" | "clear" | "go" | "ask"))
+        || (!(about_repo
+            || matches!(
+                action,
+                "add" | "read" | "clear" | "go" | "ask" | "match" | "answer_all"
+            ))
             && !known_task)
         || !matches!(kind, "" | "research" | "notion")
         || (about_repo && repo.is_empty())
@@ -733,6 +740,14 @@ mod tests {
         let line = answer(json!({"0": "Yes", "2": ""})).unwrap().line;
         let seen: Value = serde_json::from_str(&line).unwrap();
         assert_eq!(seen["answers"], json!({"0": "Yes", "2": ""}));
+        let page = |action: &str, note: &str, answers: Value| {
+            let order = json!({"id": "a", "do": action, "note": note, "answers": answers});
+            page_order(&order.to_string()).map(|order| order.question)
+        };
+        assert_eq!(page("answer_all", "plan", json!({"3": "Yes"})), Some(None));
+        assert_eq!(page("answer_all", "", json!({})), None);
+        assert_eq!(page("match", "1a, 2b", Value::Null), Some(None));
+        assert_eq!(page("match", " ", Value::Null), None);
         for wrong in [
             json!(["a"]),
             json!({"x": "a"}),

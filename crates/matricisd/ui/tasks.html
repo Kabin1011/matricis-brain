@@ -133,6 +133,7 @@
 .ask .choices .button { height: auto; min-height: 32px; text-align: left; white-space: normal; }
 .ask .choices .button[aria-pressed="true"] { box-shadow: inset 0 0 0 2px var(--accent); }
 .ask input { width: 100%; }
+.sheet > .row, .note + p { margin-top: 12px; }
 .ask > .row { justify-content: flex-end; margin-top: 16px; }
 /* Questions to Claude, newest first. */
 .talk { max-width: 76ch; padding: 20px 0; border-bottom: 1px solid var(--line); }
@@ -256,7 +257,7 @@ summary { cursor: pointer; }
 <div class="sidebar glass">
 <header class="app-header">
 <!--TABS-->
-<div class="side"><button id="ask" class="button" type="button" aria-pressed="false" hidden>Ask Claude</button><button id="add" class="button" type="button" hidden>New request</button></div>
+<div class="side"><button id="questions" class="button" type="button" aria-pressed="false" hidden></button><button id="ask" class="button" type="button" aria-pressed="false" hidden>Ask Claude</button><button id="add" class="button" type="button" hidden>New request</button></div>
 </header>
 <div id="add-result"></div>
 <div id="message" class="bad" role="alert" hidden></div>
@@ -317,7 +318,7 @@ const asked = new URLSearchParams(location.search).get("task") || "";
 const keyOf = item => item.kind ? item.id : item.number;
 const idOf = key => typeof key === "string" ? key : "T-" + String(key).padStart(4, "0");
 const allItems = data => [...data.tasks, ...many(data.errands)];
-let selected = /^([RN]-\d+|ask)$/.test(asked) ? asked : Number(asked) || null, showAll = false, lastList = "", lastDetail = "";
+let selected = /^([RN]-\d+|ask|questions)$/.test(asked) ? asked : Number(asked) || null, showAll = false, lastList = "", lastDetail = "";
 
 // All text goes to the page as a text node. The task text comes from other people.
 function el(name, attributes, ...children) {
@@ -872,6 +873,21 @@ function needs(task) {
   return cards("Needs an answer", [...questions].sort((a, b) => Boolean(b.blocking) - Boolean(a.blocking)).map(row).concat(missing.map(label => card("box", "", label, "Empty field"))));
 }
 // The owner selects or writes an answer for each question, then sends all of them one time.
+// One question with its ready answers and a field for other words. `change` gets the answer, "" for "You decide", or null.
+function answerRow(item, title, field, change) {
+  const own = el("input", { type: "text", maxlength: "4000", "aria-label": "Your answer", placeholder: field ? "Text of this field" : "Or write a different answer" });
+  const ready = [...many(item.options).map(text => [text, text]), ...field ? [] : [["You decide", ""]]];
+  const press = chosen => buttons.forEach(other => other.setAttribute("aria-pressed", String(other === chosen)));
+  const buttons = ready.map(([name, text]) => el("button", { class: "button", type: "button", "aria-pressed": "false", onclick: event => {
+    const button = event.currentTarget, off = button.getAttribute("aria-pressed") === "true";
+    own.value = ""; press(off ? null : button); change(off ? null : text);
+  } }, name));
+  own.addEventListener("input", () => { press(null); change(own.value.trim() || null); });
+  const set = text => { const at = text === null ? -1 : ready.findIndex(([, value]) => value === text); press(buttons[at]); own.value = at < 0 && text ? text : ""; };
+  return { set, box: el("fieldset", null, el("legend", null, title),
+    el("p", { class: "muted" }, [item.why, item.blocking && !field ? "The work cannot start without this answer." : ""].filter(Boolean).join(" ")),
+    buttons.length ? el("div", { class: "choices" }, buttons) : null, own) };
+}
 function answerForm(task, missing) {
   const body = task.plan, version = many(task.versions).at(-1), number = version ? version.number : task.number;
   const questions = body ? many(body.plan && body.plan.questions) : many(task.draft.questions), key = JSON.stringify([task.id, number, questions]);
@@ -880,25 +896,7 @@ function answerForm(task, missing) {
     const count = () => { const some = Object.keys(picked).length; send.textContent = some ? "Send " + plural(some, "answer") : "Send answers"; answering.count = some; ready(); };
     const row = (item, index) => {
       const field = !body && index < missing.length;
-      const own = el("input", { type: "text", maxlength: "4000", "aria-label": "Your answer", placeholder: field ? "Text of this field" : "Or write a different answer" });
-      const buttons = [...many(item.options).map(text => [text, text]), ...field ? [] : [["You decide", ""]]].map(([name, text]) => {
-        const button = el("button", { class: "button", type: "button", "aria-pressed": "false", onclick: () => {
-          const off = button.getAttribute("aria-pressed") === "true";
-          buttons.forEach(other => other.setAttribute("aria-pressed", "false"));
-          own.value = "";
-          if (off) delete picked[index]; else { picked[index] = text; button.setAttribute("aria-pressed", "true"); }
-          count();
-        } }, name);
-        return button;
-      });
-      own.addEventListener("input", () => {
-        buttons.forEach(other => other.setAttribute("aria-pressed", "false"));
-        if (own.value.trim()) picked[index] = own.value.trim(); else delete picked[index];
-        count();
-      });
-      return el("fieldset", null, el("legend", null, field ? "Empty field: " + missing[index] : item.text),
-        el("p", { class: "muted" }, [item.why, item.blocking && !field ? "The work cannot start without this answer." : ""].filter(Boolean).join(" ")),
-        buttons.length ? el("div", { class: "choices" }, buttons) : null, own);
+      return answerRow(item, field ? "Empty field: " + missing[index] : item.text, field, text => { if (text === null) delete picked[index]; else picked[index] = text; count(); }).box;
     };
     answering = { key, count: 0, send };
     answering.box = el("section", { class: "ask", "aria-label": "Questions" }, questions.map(row), el("div", { class: "row" }, send));
@@ -918,6 +916,7 @@ function drawTalk(view) {
     if (talk.state === "waiting") return el("p", { class: "muted", role: "status" }, "Claude reads the state of the work.");
     if (talk.state === "failed") return [el("p", { class: "warn" }, talk.error === "quota" ? "No agent has quota now." + (talk.until ? " Expected again: " + when(talk.until) + "." : "") : "No answer: " + talk.error), el("div", { class: "row" }, button("Try again", () => askClaude(talk.question)))];
     if (talk.ask_repo) return [el("p", null, "This question needs the code. Select the repository."), el("div", { class: "row" }, repos.map(name => button(name, () => askClaude(talk.question, name))))];
+    if (talk.look === "questions") return [el("p", null, "The list has the open questions of all tasks."), el("div", { class: "row" }, el("button", { class: "button", type: "button", onclick: () => choose("questions") }, "Open the list"))];
     if (talk.look === "web") return [el("p", null, "This question needs the web."), el("div", { class: "row" }, button("Web research", () => give(null, "add", 0, { note: talk.question, kind: "research" })))];
     return [el("p", { class: "text" }, talk.answer), files(many(talk.places).map(place => place.path + (place.line ? ":" + place.line : ""))),
       talk.commit ? el("small", null, "From " + talk.repo + " at " + talk.commit + "." + (talk.old ? " The bot could not get the newest version from GitHub, so this one can be old." : "")) : null,
@@ -930,7 +929,55 @@ function drawTalk(view) {
     [...view.talks].reverse().filter((talk, index, all) => !(talk.ask_repo || talk.state === "failed") || !all.slice(0, index).some(later => later.question === talk.question)).map(talk => el("section", { class: "talk" }, el("h4", null, talk.question), answer(talk))),
   ]);
 }
+// The open questions of all tasks, and one reply for them. The bot puts the parts of the reply in the fields.
+const replyBox = el("textarea", { id: "reply-text", rows: "4", maxlength: "20000", placeholder: "Paste the reply of your boss, or write: 1a, 2b, 3 you decide" });
+const waitsFor = item => !item.given || item.given.kind === "requester" ? null : item.given.kind === "decide" ? "" : item.given.text;
+let together = null;        // The fields stay the same elements, so a redraw does not remove the text.
+function questionFields(list) {
+  const key = JSON.stringify(list.map(({ given, ...item }) => item)), old = together;
+  if (!old || old.key !== key) {
+    together = { key, picked: {}, seen: {}, rows: {} };
+    const tasks = [...new Set(list.map(item => item.key))].map(name => list.filter(item => item.key === name));
+    together.box = el("section", { class: "ask", "aria-label": "Questions" }, tasks.map(items => [
+      el("h4", null, items[0].id + ": " + items[0].title), items.map(item => {
+        const row = answerRow(item, item.n + ". " + (item.form ? "Empty field: " : "") + item.text, item.form, text => { if (text === null) delete together.picked[item.n]; else together.picked[item.n] = text; redraw(); });
+        together.rows[item.n] = row;
+        if (old && item.n in old.picked) { together.picked[item.n] = old.picked[item.n]; together.seen[item.n] = old.seen[item.n]; row.set(old.picked[item.n]); }
+        return row.box;
+      })]));
+  }
+  // A new answer of the bot or of the phone replaces the one in the field.
+  for (const item of list) {
+    const text = waitsFor(item), mark = JSON.stringify(item.given);
+    if (mark === (together.seen[item.n] || "null")) continue;
+    together.seen[item.n] = mark; together.rows[item.n].set(text);
+    if (text === null) delete together.picked[item.n]; else together.picked[item.n] = text;
+  }
+  return together;
+}
+function drawQuestions(view) {
+  const list = view.questions, form = questionFields(list), some = Object.keys(form.picked).length, order = orders.get("all"), asked = orders.get("match");
+  const last = many(view.talks).at(-1), busy = !botRuns || Boolean(order && order.waits), matching = Boolean(asked && asked.waits) || Boolean(last && last.state === "waiting");
+  const button = (text, off, action, style = "") => { const item = el("button", { class: "button " + style, type: "button", onclick: action }, text); item.disabled = off; return item; };
+  const send = note => give({ id: "all" }, "answer_all", 0, { note, name: "", answers: { ...form.picked } });
+  const text = () => list.map((item, at) => (at && list[at - 1].key === item.key ? "" : (at ? "\n" : "") + item.id + ": " + item.title + "\n") + item.n + ". " + item.text + many(item.options).map((option, place) => "\n    " + "abcdefgh"[place] + ") " + option).join("")).join("\n");
+  const copy = button("Copy all questions", false, async () => { try { await navigator.clipboard.writeText(text()); copy.textContent = "Copied"; } catch { copy.textContent = "Cannot copy"; } });
+  const result = !last || matching ? null : last.state === "failed" ? el("p", { class: "warn", role: "status" }, last.error === "quota" ? "No agent has quota now." : "No result: " + last.error)
+    : [el("p", { role: "status" }, many(last.matched).length ? "The last reply answered " + (last.matched.length > 1 ? "questions " : "question ") + last.matched.join(", ") + ". Examine the fields below." : "The last reply has no clear answer to a question."),
+      last.not_used ? lines("Not used from the last reply", last.not_used) : null];
+  drawPanel(view, () => list.length ? [
+    el("h3", null, "All open questions"), el("p", null, "Ask other people outside of this app, then put their reply here. No task changes before you send the answers."),
+    el("div", { class: "row" }, copy),
+    app ? el("div", { class: "note" }, el("label", { for: "reply-text" }, "One reply for all questions"), replyBox,
+      button("Match", !botRuns || matching, () => { const words = replyBox.value.trim(); if (!words) { replyBox.focus(); return; } give({ id: "match" }, "match", 0, { note: words, name: "" }); orders.get("match").note = replyBox; }, "next")) : null,
+    matching ? el("p", { class: "muted", role: "status" }, "The bot puts the reply below the questions.") : null, orderText(asked), result,
+    form.box,
+    app ? el("div", { class: "row" }, button("Send " + plural(some, "answer") + " only", busy || !some, () => send("")), button("Send, then research and plan", busy || !some, () => send("plan"), "next")) : null,
+    orderText(order),
+  ] : [el("h3", null, "All open questions"), el("p", null, "No task has an open question."), orderText(order)]);
+}
 function drawDetail(task) {
+  if (task.questions) { drawQuestions(task); return; }
   if (task.talks) { drawTalk(task); return; }
   if (task.kind) { drawErrand(task); return; }
   const draft = task.draft || {}, body = task.plan, plan = (body && body.plan) || {};
@@ -1021,10 +1068,10 @@ function drawErrand(errand) {
 // Draw the toolbar and the text of a task or of an errand. Keep the focus, the open parts and the position.
 function drawPanel(task, content) {
   const open = new Set([...panel.querySelectorAll("details[open] > summary")].map(item => item.textContent));
-  const active = document.activeElement, typing = active === talkBox || Boolean(composer && active === composer.box) || Boolean(answering && answering.box.contains(active));
+  const active = document.activeElement, typing = active === talkBox || active === replyBox || Boolean(together && together.box.contains(active)) || Boolean(composer && active === composer.box) || Boolean(answering && answering.box.contains(active));
   const focused = panel.contains(active) ? [...panel.querySelectorAll("button, summary")].indexOf(active) : -1;
-  const { status, buttons, note } = task.talks ? {} : actions(task);
-  panel.replaceChildren(el("div", { class: "toolbar glass" }, el("p", { class: "where" }, el("strong", null, task.talks ? "Ask Claude" : task.id), task.repo ? el("span", { class: "muted" }, task.repo) : null),
+  const { status, buttons, note } = task.talks || task.questions ? {} : actions(task);
+  panel.replaceChildren(el("div", { class: "toolbar glass" }, el("p", { class: "where" }, el("strong", null, task.questions ? "Questions" : task.talks ? "Ask Claude" : task.id), task.repo ? el("span", { class: "muted" }, task.repo) : null),
     el("div", { class: "status" }, status), el("div", { class: "row" }, buttons)), el("div", { class: "sheet" }, content(note)));
   panel.querySelectorAll("details").forEach(item => { item.open = open.has(item.firstChild.textContent); });
   if (typing && panel.contains(active)) active.focus({ preventScroll: true });
@@ -1040,6 +1087,8 @@ function drawPanel(task, content) {
 const askButton = document.getElementById("ask");
 askButton.hidden = false;
 askButton.addEventListener("click", () => { choose("ask"); talkBox.focus(); });
+const questionsButton = document.getElementById("questions");
+questionsButton.addEventListener("click", () => choose("questions"));
 let soon = 0, turn = 0, shownTask = null, fresh = "";
 const empty = document.getElementById("empty");
 empty.lastChild.textContent = app ? "Select New request, then paste a chat text or a filled form." : "Send a request in the Matricis app or in Telegram.";
@@ -1054,8 +1103,8 @@ async function poll() {
     botBusy = Boolean(data.bot.work);
     if (JSON.stringify(many(data.bot.repos)) !== JSON.stringify(repos)) { repos = many(data.bot.repos); drawRepos(); lastDetail = ""; }
     if (readReplies(data) || ran !== botRuns || [...orders.values()].some(order => order.waits)) lastDetail = "";
-    const items = allItems(data), talks = selected === "ask" ? { id: "ask", talks: many(data.talks) } : null, found = talks ? null : items.find(item => keyOf(item) === selected) || COLUMNS.map(([key]) => items.find(item => item.column === key)).find(Boolean);
-    selected = talks ? "ask" : found ? keyOf(found) : null;
+    const items = allItems(data), talks = selected === "ask" ? { id: "ask", talks: many(data.talks).filter(talk => !talk.answers) } : selected === "questions" ? { id: "questions", questions: many(data.questions), talks: many(data.talks).filter(talk => talk.answers) } : null, found = talks ? null : items.find(item => keyOf(item) === selected) || COLUMNS.map(([key]) => items.find(item => item.column === key)).find(Boolean);
+    selected = talks ? talks.id : found ? keyOf(found) : null;
     const task = found && !found.kind ? await get("/v0/ui/tasks/" + selected) : talks || found || null;
     if (mine !== turn) return;
     drawStates(data.bot, state);
@@ -1069,9 +1118,12 @@ async function poll() {
     drawInbox(data.bot.inbox, many(data.bot.held).find(held => held.id === "read:0"));
     message.hidden = true;
     empty.hidden = items.length > 0 || Boolean(talks);
-    askButton.setAttribute("aria-pressed", String(Boolean(talks)));
+    askButton.setAttribute("aria-pressed", String(selected === "ask"));
+    questionsButton.hidden = !many(data.questions).length && selected !== "questions";
+    questionsButton.textContent = "All questions (" + many(data.questions).length + ")";
+    questionsButton.setAttribute("aria-pressed", String(selected === "questions"));
     clearTimeout(soon);
-    if (talks && (orders.has("ask") || talks.talks.some(talk => talk.state === "waiting"))) soon = setTimeout(poll, 1000);
+    if (talks && (["ask", "match", "all"].some(name => orders.has(name)) || talks.talks.some(talk => talk.state === "waiting"))) soon = setTimeout(poll, 1000);
     fresh = new Date().toLocaleTimeString();
   } catch (error) {
     if (mine !== turn) return;
