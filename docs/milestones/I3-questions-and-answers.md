@@ -66,7 +66,10 @@ The window of the app has the same functions: "Ask Claude" in the sidebar, and a
 The runs found four faults, which are repaired: the local copy of a repository was three weeks old, so an answer was not
 useful; "approve T-0003" went to the inbox as new work; an answer did not name the button; one question used the words
 of the chat. Haiku stays first, because the limit of the plan is the cost that counts.
-A new live run after these repairs is not done yet.
+
+A third live run after these repairs used 9 messages. The questions about code used the newest commit, and each answer named
+the correct button. All branches and refs of the owner's repositories stayed the same. It found one more fault: the answer said that a
+task has no button "Reject". The model now gets the real button names of each card. This last repair has a test, but no live run.
 
 ## Limits
 

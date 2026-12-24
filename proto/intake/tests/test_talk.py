@@ -263,6 +263,8 @@ class AnswerTests(TalkBase):
         self.assertEqual(self.keys(), ["card:d1", "talktask:1"], "a task that does not exist has no button")
         state = self.talk.calls[0]["input"]["state"]
         self.assertEqual(state["open"][0]["state"], talk.NEXT["answer"])
+        self.assertEqual(state["open"][0]["buttons"], [
+            "Answer 2 questions", "Research and plan", "Save task only", "Reject", "Questions for requester", "Change repository"])
         self.assertEqual(state["open"][0]["details"]["open_questions"], [item["text"] for item in TWO])
         self.assertIsNone(self.talk.calls[0]["folder"])
 

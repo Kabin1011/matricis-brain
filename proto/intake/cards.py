@@ -227,6 +227,12 @@ def buttons(row: dict) -> dict:
     return {"inline_keyboard": [line for line in keys if line]}
 
 
+def button_names(key: str, row: dict) -> list[str]:
+    """Return the names of the buttons on the card of a task, a plan or an errand. For `key`, see board.py."""
+    keys = {"d": buttons, "p": plan_buttons, "n": errand_buttons}[key[0]](row)
+    return [button["text"] for line in keys["inline_keyboard"] for button in line]
+
+
 def repo_buttons(action: str, names: list[str]) -> dict:
     """Return one button for each repository. `action` is "inbox", or "move" with the number of a draft."""
     keys = [_button(name, action, name) for name in names]
