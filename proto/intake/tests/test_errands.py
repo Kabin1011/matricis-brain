@@ -212,7 +212,7 @@ class DeskTests(ErrandBase):
         self.step("plan:1", research(), plan())
         steps = [(name, body) for name, body in self.state["sent"][start:] if name in ("sendMessage", "editMessageText", "deleteMessage")
                  and "đang" in body.get("text", "") or name == "deleteMessage"]
-        self.assertEqual([name for name, _ in steps], ["sendMessage", "editMessageText", "editMessageText", "deleteMessage"])
+        self.assertEqual([name for name, _ in steps], ["sendMessage", *["editMessageText"] * 3, "deleteMessage"])
         self.assertTrue(steps[0][1]["disable_notification"])
 
     def test_menu_and_two_threads(self):
