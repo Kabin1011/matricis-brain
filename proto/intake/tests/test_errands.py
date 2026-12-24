@@ -481,13 +481,13 @@ class NotionTests(ErrandBase):
     def test_new_page_without_a_place_gives_a_question(self):
         """Regression: the bot put the page at a place that the owner did not choose, and the owner could not find it."""
         text = "tạo ra 1 trang mới trên notion tên thử Matricis"
-        for given in (new_page(), new_page("trên notion"), new_page("Sprint Work", {"data_source_id": SOURCE})):
+        for given in (new_page(), new_page('""'), new_page("trên notion"), new_page("Sprint Work", {"data_source_id": SOURCE})):
             with self.subTest(place=given[0]["place"]):
                 row = self.ask_for(text, given)
                 self.assertEqual((row["calls"], row["question"], row["ask_place"]), ([], errands.WHERE, True))
                 self.assertNotIn(f"write:{row['number']}", self.keys())
         self.assertEqual(row["choices"], [{"name": "Sprint Work", "url": SPRINT_LINK}], "the guess of the model is a choice only")
-        self.assertEqual(self.keys(), ["choose:3:0", "choose:3:1", "refuse:3"])
+        self.assertEqual(self.keys(), ["choose:4:0", "choose:4:1", "refuse:4"])
 
     def test_button_answers_the_question_about_the_place(self):
         asked = said(question="Lưu ở đâu?", asks_place=True, choices=[
@@ -514,7 +514,9 @@ class NotionTests(ErrandBase):
             ("tạo trang thử trong sprint work", "Sprint Work", {"data_source_id": SOURCE}, "Sprint Work"),
             ("tạo trang thử ở Shop Team", "ở Shop Team", {"page_id": HOME}, "Shop Team"),
             ("tạo trang thử ở teamspace Shop HQ", "teamspace Shop HQ", {"teamspace_id": TEAM}, "Shop HQ"),
+            ("tạo trang thử trong Sprint Work", "", {"data_source_id": SOURCE}, "Sprint Work"),
             ("tạo 1 trang riêng tên thử", "trang riêng", None, notion.PRIVATE),
+            ("create a private page named test", "", None, notion.PRIVATE),
         ]:
             with self.subTest(place=place):
                 self.assertEqual([item["place"] for item in self.ask_for(text, new_page(place, parent))["calls"]], [name])
@@ -543,6 +545,8 @@ class NotionTests(ErrandBase):
         row = self.approve(run)
         self.assertEqual((row["state"], row["calls"][0]["made"], row["calls"][0]["url"]), ("done", PAGE_LINK, HOME_LINK))
         self.assertEqual(self.keys(), [PAGE_LINK])
+        two = {**row, "calls": [row["calls"][0], {**row["calls"][0], "made": HOME_LINK, "input": {"pages": [{"properties": {"Work Item": "x"}}]}}]}
+        self.assertEqual([line[0]["text"] for line in cards.open_buttons(two)], ["Mở: thử Matricis", "Mở: trang mới"])
         for text in ("Tên trang: thử Matricis", "Nơi lưu: <a", "Shop Team"):
             self.assertIn(text, self.texts()[-1])
 

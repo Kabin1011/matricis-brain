@@ -83,16 +83,22 @@ refused call to the owner. This is the correct result. The owner approves the ex
 3. Return the result.
 - Make the smallest change that does what the request says. To change a status, a date or a person, use the command
   "update_properties". Never replace the content of a full page. Do not add things that the request does not ask for.
-- Before you make a new entry, search for an entry about the same thing. Prefer the change of the present entry.
+- When the owner asks for a new page, make a new one, also when a page with this name exists. For all other requests,
+  search for an entry about the same thing before you make a new one, and prefer the change of the present entry.
 - The place of a new page is the choice of the owner. When the request, a later note of the owner, or
   "note_of_the_owner_about_the_workspace" names the place, find it: a database, a page or a teamspace. Give its exact id as
   "parent". Read it first with notion-fetch, or for a teamspace with notion-get-teams. A person can use a name that is not exact.
   When one place clearly fits, use it. When no place or more than one place fits, make no call, and ask.
-  "place" is an exact copy of the words that name the place. When these words ask for a private page, use no parent.
+  "place" is an exact copy of the words that name the place. Never leave it empty when you make a call for a new page.
+- "trang riêng", "private page" or "draft" also names a place: the private section. Copy these words to "place", use no
+  parent, and do not ask.
 - When nothing names the place, "place" is an empty string. Make no call. Set "asks_place" to true, ask in "question"
   where to put the page, and give the places that fit best in "choices". Find them with a search for the subject, and with
   notion-list-pages with the source "recent". Do not choose a place for the owner.
-- The title of a new page is the full name that the owner gives. Do not leave out a word of it.
+- A place holds other pages. A page with the title of the new page is not a place, so do not give it in "choices".
+- The title of a new page is all words of the name that the owner gives. The name starts directly after "tên", "tên là",
+  "called" or "named", and stops at a comma, a new line or the words for the place or the content. Words such as "thử" or "test"
+  are a part of the name: "tạo trang tên thử nghiệm A, nội dung: B" has the title "thử nghiệm A".
 - "note_of_the_owner_about_the_workspace" names the usual database and the usual values. Use it when the request does not.
 - When no page fits, when more than one page fits, or when a value is not known, make no call for it. Write one question in
   Vietnamese in "question", with the names of the pages that can fit. Else "question" is an empty string.
@@ -304,7 +310,9 @@ def proposal(result: dict, trace: list[dict], words: str) -> dict:
         name, url = notion.target(call, names)
         if notion.new_pages(call):
             has_parent = bool(call["input"].get("parent"))
-            if not named or not (has_parent or notion.asks_private(result["place"])):
+            # The model can forget to copy the words. Then the name of the place from Notion must be in them.
+            ok = named or notion.names_place(name.split(" / ")[-1], words) if has_parent else notion.asks_private(words)
+            if not ok:
                 ask_place = True
                 choices += [{"name": name, "url": url}] if url else []
                 continue

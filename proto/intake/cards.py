@@ -460,7 +460,7 @@ def open_buttons(row: dict) -> list[list[dict]]:
     links = {}
     for call in row["calls"]:
         if call["state"] == "done" and (link := call.get("made") or call["url"]):
-            links.setdefault(link, notion.title(call) or call["page"])
+            links.setdefault(link, notion.title(call) if notion.new_pages(call) else call["page"])
     if len(links) == 1:
         return [[{"text": "Mở trong Notion", "url": link}] for link in links]
     return [[{"text": _cut(f"Mở: {name or 'trang trong Notion'}", 48), "url": link}] for link, name in links.items()]

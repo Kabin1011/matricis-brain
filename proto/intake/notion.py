@@ -45,7 +45,7 @@ PRIVATE = "private"  # The place of a new page without a parent.
 # These words alone name no place: "a new page in my Notion".
 _NO_PLACE = set("""a an the to on in into of my me for new page pages note entry create make add write save put call called named
 notion workspace tạo ra thêm viết ghi lưu một 1 trang mới tên là vào lên ở trên trong của tôi mình cho""".split())
-_PRIVATE = re.compile(r"\b(private|personal|draft|riêng|nháp|cá nhân)\b")
+_PRIVATE = re.compile(r"\b(?:trang|bản|page|mục) (?:riêng|private|nháp|cá nhân)\b|\b(?:private|personal|draft) (?:page|section)\b")
 _LINK = re.compile(r"https://(?:www\.|app\.)?notion\.(?:so|com)/[^\s\"'<>)\\\]]+")
 
 
@@ -81,8 +81,9 @@ def names_place(quote: str, words: str) -> bool:
     return bool(set(quote.split()) - _NO_PLACE) and f" {quote} " in f" {flat(words)} "
 
 
-def asks_private(quote: str) -> bool:
-    return bool(_PRIVATE.search(flat(quote)))
+def asks_private(words: str) -> bool:
+    """True when the owner asks for a page that no other person sees."""
+    return bool(_PRIVATE.search(flat(words)))
 
 
 def known(trace: list[dict]) -> dict[str, tuple[str, str]]:
@@ -153,9 +154,9 @@ def _value(value) -> str:
 
 
 def title(call: dict) -> str:
-    """Return the title of the first new page of a call, or ""."""
-    pages = call["input"].get("pages") or [{}] if new_pages(call) else [{}]
-    return str((pages[0].get("properties") or {}).get("title") or "")
+    """Return the title of the first new page of a call. In a database, the property of the title can have any name."""
+    pages = call["input"].get("pages") or [{}]
+    return str((pages[0].get("properties") or {}).get("title") or "trang mới")
 
 
 def target(call: dict, names: dict[str, tuple[str, str]]) -> tuple[str, str]:
