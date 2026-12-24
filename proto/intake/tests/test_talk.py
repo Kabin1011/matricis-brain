@@ -325,6 +325,37 @@ class AnswerTests(TalkBase):
         self.assertIn("Đang đọc code của web", self.texts()[-2])
         self.assertEqual([name for name, _ in self.state["sent"]][-2:], ["deleteMessage", "sendMessage"])
 
+    def test_code_question_reads_the_newest_commit_and_does_not_change_the_copy_of_the_owner(self):
+        """Regression: a copy of the owner was three weeks old, so the answer did not know the new code."""
+        remote, copy = self.path, self.root / "copy"
+        git(self.root, "clone", "-q", str(remote), str(copy))
+        (remote / "src" / "new.py").write_text("x = 1\n")
+        git(remote, "add", ".")
+        git(remote, "commit", "-qm", "second")
+        self.configs = [pipeline.Config(copy, "origin/main", name="web")]
+        self.bot = self.make_bot()
+        before = repo.git(copy, "for-each-ref")
+        for _ in range(2):
+            self.send("/ask có gì mới trong code?")
+            with mock.patch.object(repo, "github", return_value="[]"):
+                self.answer(reply(look="code", repo="web"), {"answer": "Có file mới.", "places": [{"path": "src/new.py", "line": 1}]})
+        self.assertIn("src/new.py:1", self.texts()[-1])
+        self.assertIn("second", self.talk.calls[-1]["input"]["git"]["last_commits"])
+        self.assertNotIn("có thể cũ", self.texts()[-1])
+        self.assertEqual(repo.git(copy, "for-each-ref"), before)
+
+        git(copy, "remote", "set-url", "origin", str(self.root / "gone"))
+        self.send("/ask có gì mới trong code?")
+        with mock.patch.object(repo, "github", return_value="[]"):
+            self.answer(reply(look="code", repo="web"), {"answer": "Không rõ.", "places": []})
+        self.assertIn("nên bản này có thể cũ", self.texts()[-1])
+
+    def test_message_that_names_a_task_is_not_new_work(self):
+        self.task()
+        self.send("approve T-0001 giúp tôi được không?")
+        self.answer(reply("Bấm \"Research and plan\".", kind="request", tasks=["T-0001"]))
+        self.assertEqual((self.store.waiting_count(), self.store.draft(1)["state"], self.keys()[0]), (0, "draft", "card:d1"))
+
     def test_owner_selects_the_repository(self):
         self.send("/ask nút Lưu gọi gì?")
         self.answer(reply(look="code", repo="other"))

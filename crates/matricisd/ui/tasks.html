@@ -914,7 +914,7 @@ function drawTalk(view) {
     if (talk.ask_repo) return [el("p", null, "This question needs the code. Select the repository."), el("div", { class: "row" }, repos.map(name => button(name, () => askClaude(talk.question, name))))];
     if (talk.look === "web") return [el("p", null, "This question needs the web."), el("div", { class: "row" }, button("Web research", () => give(null, "add", 0, { note: talk.question, kind: "research" })))];
     return [el("p", { class: "text" }, talk.answer), files(many(talk.places).map(place => place.path + (place.line ? ":" + place.line : ""))),
-      talk.commit ? el("small", null, "From " + talk.repo + " at " + talk.commit + "." + (talk.old ? " GitHub has a newer version." : "")) : null,
+      talk.commit ? el("small", null, "From " + talk.repo + " at " + talk.commit + "." + (talk.old ? " The bot could not get the newest version from GitHub, so this one can be old." : "")) : null,
       many(talk.tasks).length ? el("div", { class: "row" }, talk.tasks.map(id => el("button", { class: "button", type: "button", onclick: () => choose(id.startsWith("T-") ? Number(id.slice(2)) : id) }, "Open " + id))) : null];
   };
   drawPanel(view, () => [

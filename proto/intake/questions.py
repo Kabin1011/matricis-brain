@@ -121,6 +121,6 @@ def clarify(store: Store, key: str, ask) -> bool:
     if len(after) != len(before) or not board.is_open(now) or board.questions(now) != before:
         return False
     # The words for the requester stay as they were. The program decides which question stops the work.
-    store.set_questions(key, [dict(new, blocking=item["blocking"], send=item.get("send") or item["text"])
+    store.set_questions(key, [{**item, **new, "blocking": item["blocking"], "send": item.get("send") or item["text"]}
                               for new, item in zip(after, before)])
     return True

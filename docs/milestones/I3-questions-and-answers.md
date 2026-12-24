@@ -48,10 +48,28 @@ The window of the app has the same functions: "Ask Claude" in the sidebar, and a
 - The questions and the answers stay in `intake.db` on the computer of the owner. They are not in the event log.
 - A question about the web goes out only after the owner selects the button.
 
-<!--LIVE-->
+## Tests
+
+- 34 new tests with fake models and a local copy of the Bot API over real HTTP. A browser test used the real daemon and bot.
+- Two live runs on the owner's laptop used the real Claude Code, a copy of the store, and the three real repositories. Nothing
+  was changed. Each run rewrote the 7 old questions of 4 tasks, and answered 15 invented messages.
+
+| Live run | Haiku first | Sonnet first |
+|---|---|---|
+| Questions of 4 tasks rewritten with ready answers | 7 of 7 | 7 of 7 |
+| Messages in the correct group (question, code, web, work) | 14 of 15 | 15 of 15 |
+| Time of an answer from the state of the work | 6.6 to 10.2 s | 4.5 to 6.7 s |
+| Time of an answer from code | 16.5 to 20.3 s | 15.2 to 19.4 s |
+| Cost of one answer from the state, at API prices | 0.002 USD | 0.03 USD |
+
+The runs found four faults, which are repaired: the local copy of a repository was three weeks old, so an answer was not
+useful; "approve T-0003" went to the inbox as new work; an answer did not name the button; one question used the words
+of the chat. Haiku stays first, because the limit of the plan is the cost that counts.
+A new live run after these repairs is not done yet.
 
 ## Limits
 
 - A message of the requester that the owner pastes as typed text can look like a question. Step 1 decides, and it can be wrong.
-- The bot does not run `git fetch`. The answer names the commit, and says when GitHub has a newer one.
+- The answer about code is about the newest commit of one branch. The bot gets it into a repository of its own
+  (`intake/mirror`), so the copy of the owner does not change. Without a connection, the answer says that the commit can be old.
 - The answers of the agents to the owner are in Vietnamese or in the language of the question.
