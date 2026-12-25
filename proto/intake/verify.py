@@ -80,6 +80,7 @@ text of the page in place of pictures where you can. If the diff changes no scre
    The author says that this command starts the product with test data: {start}
    Examine it before you use it. If it can reach production or its data, do not start it, and say this in "used"."""
 NO_BROWSER = """There is no browser tool here. Say "cannot tell" for a requirement that only the running product can show."""
+CONTINUE = "The usage limit stopped you. Continue the check from where you stopped, and give the result."
 SCHEMA = {
     "type": "object", "additionalProperties": False, "required": ["items", "checks_pass", "checks", "used", "faults"],
     "properties": {
@@ -123,8 +124,9 @@ def _shared(folder: Path) -> Path:
     return Path(git(folder, "rev-parse", "--path-format=absolute", "--git-common-dir")).resolve()
 
 
-def _state(folder: Path) -> tuple[str, str]:
-    return git(folder, "rev-parse", "HEAD"), git(folder, "status", "--porcelain")
+def _state(folder: Path) -> tuple[str, str, str]:
+    """Return the commit, the changes and the new files. A different end of line in a built file is no change."""
+    return git(folder, "rev-parse", "HEAD"), git(folder, "diff", "HEAD"), git(folder, "ls-files", "--others", "--exclude-standard")
 
 
 def browser_file(folder: Path) -> Path | None:
@@ -142,18 +144,18 @@ def browser_file(folder: Path) -> Path | None:
     return servers
 
 
-def prompt(row: dict, work: dict, task: str, browser: bool) -> str:
+def prompt(row: dict, work: dict, task: str) -> str:
     items = "\n".join(f"{number}. {text}" for number, text in enumerate(row["draft"]["done_when"], 1))
     more = [f"\n{title}:\n{work[key]}\n" for title, key in (
         ("Answers of the owner to the author", "answers"), ("Notes of the author about an earlier check", "notes")) if work[key]]
-    use = USE.format(start=work["start"] or "(none; find a safe one in the instructions of the repository)") if browser else NO_BROWSER
+    use = USE.format(start=work["start"] or "(none; find a safe one in the instructions of the repository)") if shutil.which("npx") else NO_BROWSER
     return PROMPT.format(base=work["base"], browser=use, items=items or "(none: check the task as a whole)",
                          answers="".join(more), task=task)
 
 
-def command(session: str, servers: Path | None, rule: str) -> list[str]:
+def command(session: str, servers: Path | None, rule: str, again: bool = False) -> list[str]:
     """Return the command. The session has the settings, the hooks and the instructions of the owner, but no connector."""
-    return [claude_cli.find_claude(), "-p", "--model", MODEL, "--session-id", session, "--permission-mode", MODE,
+    return [claude_cli.find_claude(), "-p", "--model", MODEL, "--resume" if again else "--session-id", session, "--permission-mode", MODE,
             "--max-budget-usd", str(LIMIT_USD), "--json-schema", json.dumps(SCHEMA),
             "--allowedTools", ",".join([rule, *(["mcp__browser"] if servers else [])]), "--disallowedTools", ",".join(DENIED),
             "--strict-mcp-config", *(["--mcp-config", str(servers)] if servers else []),
@@ -247,12 +249,15 @@ class Checker:
         row["draft"]["verify"] = verify
 
     def _begin(self, row: dict) -> None:
-        verify, session = row["draft"]["verify"], str(uuid.uuid4())
+        verify = row["draft"]["verify"]
+        # After the reset of the quota, the same session continues. A new one would run all checks again.
+        again = "again" in verify
+        session = verify["session"] if again else str(uuid.uuid4())
         folder = self.folder(row)
         try:
             repo = self._repo_of(row["number"])
             work = read_work(work_file(folder), repo)
-            head, _ = _state(work["folder"])
+            head = git(work["folder"], "rev-parse", "HEAD")
             text = (folder / "task.md").read_text(encoding="utf-8")
             task = text[text.find("\n# ") + 1:]  # The first part is an instruction to the author.
         except BadWork as error:
@@ -264,12 +269,12 @@ class Checker:
         self._save(row, {**{key: verify[key] for key in ("work", "returns")}, "state": "runs", "at": self._clock(), "commit": head,
                          "session": session, "items": [], "summary": "A separate session checks the work."})
         self._job, self._stopped = (row["number"], verify["work"]), False
-        threading.Thread(target=self._thread, args=(self._job, row, work, task, session), daemon=True).start()
+        threading.Thread(target=self._thread, args=(self._job, row, work, prompt(row, work, task) if not again else CONTINUE, session, again), daemon=True).start()
 
-    def _thread(self, job, row: dict, work: dict, task: str, session: str) -> None:
+    def _thread(self, job, row: dict, work: dict, text: str, session: str, again: bool) -> None:
         try:
             before = _state(work["folder"])
-            result, stats = self._run(row, work, task, session)
+            result, stats = self._run(row, work, text, session, again)
             verify = judge(row["draft"]["done_when"], result)
             if _state(work["folder"]) != before:
                 verify["summary"] += "\nThe files or the commit changed during the check, so the result can be for older code."
@@ -284,7 +289,7 @@ class Checker:
             verify = {"state": "error", "items": [], "summary": f"Not checked. {kind}{error}"[:600]}
         self._ended.put((job, verify))
 
-    def _session(self, row: dict, work: dict, task: str, session: str) -> tuple[dict, dict]:
+    def _session(self, row: dict, work: dict, text: str, session: str, again: bool) -> tuple[dict, dict]:
         """Run the session, and keep only its last lines. Its other output has the contents of files."""
         own = self.folder(row) / "check"
         own.mkdir(parents=True, exist_ok=True)
@@ -293,24 +298,24 @@ class Checker:
         env = dict(os.environ, MCP_CONNECTION_NONBLOCKING="0", MCP_TIMEOUT="120000")
         options = {"creationflags": subprocess.CREATE_NO_WINDOW} if os.name == "nt" else {"start_new_session": True}
         with open(own / "errors.txt", "w+b") as errors, subprocess.Popen(
-                command(session, servers, self._read_rule(self.folder(row))), cwd=work["folder"], env=env,
+                command(session, servers, self._read_rule(self.folder(row)), again), cwd=work["folder"], env=env,
                 stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=errors, **options) as process:
             self._process = process
-            late = threading.Timer(LIMIT_SECONDS, stop, (process,))
+            too_long = threading.Event()
+            late = threading.Timer(LIMIT_SECONDS, lambda: (too_long.set(), stop(process)))
             late.start()
             try:
                 if self._stopped:
                     stop(process)
                 with contextlib.suppress(OSError):  # A program that ended at once gives its reason in the file of errors.
-                    process.stdin.write(prompt(row, work, task, bool(servers)).encode("utf-8"))
+                    process.stdin.write(text.encode("utf-8"))
                     process.stdin.close()
                 kept = [line for line in process.stdout if _wanted(line)]
                 process.wait()
             finally:
-                in_time = late.is_alive()
                 late.cancel()
                 stop(process)
-            if not in_time:
+            if too_long.is_set():
                 raise ClaudeError(f"The check did not end in {LIMIT_SECONDS // 60} minutes.")
             try:
                 return claude_cli.parse(b"".join(kept).decode("utf-8", "replace"))

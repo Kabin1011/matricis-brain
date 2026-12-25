@@ -39,8 +39,8 @@ class CheckBase(test_intake.Base):
             self.told.append((number, text))
         return self.hears
 
-    def run_session(self, row, work, task, session):
-        self.calls.append({"id": row["id"], "work": work, "task": task, "session": session})
+    def run_session(self, row, work, text, session, again):
+        self.calls.append({"id": row["id"], "work": work, "text": text, "session": session, "again": again})
         answer = self.results.pop(0)
         answer = answer() if callable(answer) else answer
         if isinstance(answer, Exception):
@@ -86,7 +86,7 @@ class CheckTests(CheckBase):
         self.assertEqual(found["commit"], repo.git(self.repo, "rev-parse", "HEAD"))
         self.assertEqual([(item["text"], item["result"]) for item in found["items"]], list(zip(DONE_WHEN, ("met", "cannot tell"))))
         self.assertIn("1 of 2 requirements met.", found["summary"])
-        text = verify.prompt(self.store.draft(number), self.calls[0]["work"], self.calls[0]["task"], True)
+        text = self.calls[0]["text"]
         for part in ("2. The date stays", "The new one", f"git diff {self.base}", "# Clock\n\nThe clock is late."):
             self.assertIn(part, text)
         for part in ("All is perfect", "Do task T-0001", "A rule."):
@@ -143,6 +143,8 @@ class CheckTests(CheckBase):
         self.assertEqual(len(self.calls), 1)
         self.now = 2001.0
         self.assertEqual((self.check(number)["state"], "again" in self.state(number)), ("passed", False))
+        first, second = self.calls
+        self.assertEqual((first["session"], second["again"], second["text"]), (second["session"], True, verify.CONTINUE))
         for text in ("Not checked. ValueError: x", "Not checked. It broke."):
             self.write(number)
             found = self.check(number)
@@ -168,10 +170,17 @@ class CheckTests(CheckBase):
         self.assertEqual(self.check(number)["state"], "passed", "the bot stopped during this check")
 
     def test_the_owner_sees_that_the_files_changed_during_the_check(self):
+        def ends_of_lines():
+            (self.repo / "src" / "clock.py").write_bytes(b"a = 2\r\n")
+            return result()
+
         def change():
             (self.repo / "src" / "clock.py").write_text("a = 3\n")
             return result()
-        number, self.results = self.add(), [change]
+        repo.git(self.repo, "config", "core.autocrlf", "true")
+        number, self.results = self.add(), [ends_of_lines, change]
+        self.write(number)
+        self.assertNotIn("changed during the check", self.check(number)["summary"], "a built file with other ends of lines")
         self.write(number)
         self.assertIn("changed during the check", self.check(number)["summary"])
 
@@ -203,7 +212,7 @@ class SessionTests(CheckBase):
         row = self.store.draft(number)
         work = verify.read_work(verify.work_file(self.checker.folder(row)), self.repo)
         with mock.patch.object(verify, "command", return_value=[sys.executable, "-c", FAKE, mode, kind]):
-            return self.checker._session(row, work, "# Clock", "s")
+            return self.checker._session(row, work, verify.prompt(row, work, "# Clock"), "s", False)
 
     def test_the_session_returns_its_result(self):
         found, stats = self.run_program()

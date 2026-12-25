@@ -74,11 +74,11 @@ fixed version from npm. The first use needs the internet. Without Node.js there 
 
 | Fault | What occurs |
 |---|---|
-| No quota | The state is "error" with the time. The check starts again after the reset |
+| No quota | The state is "error" with the time. The same session continues after the reset, so it does not run all checks again |
 | No auto mode, an error of the program, or the time limit | The state is "error" with the reason. A new file starts a new check |
 | The bot stops during a check | The check starts again with the bot |
 | The author changes its work during a check | The check stops, and a new one starts |
-| The files or the commit change during a check | The result says so |
+| The files or the commit change during a check | The result says so. A different end of line in a built file does not count |
 
 One check runs at a time, because two copies of a product can need the same port.
 
