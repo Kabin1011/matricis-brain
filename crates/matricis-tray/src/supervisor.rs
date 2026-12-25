@@ -160,11 +160,7 @@ pub fn page_order(text: &str) -> Option<PageOrder> {
                 "add" | "read" | "clear" | "go" | "ask" | "match" | "answer_all"
             ))
             && !known_task)
-        || !match action {
-            // The size of the task selects the model and the reviews.
-            "open" => matches!(kind, "" | "small" | "medium" | "large"),
-            _ => matches!(kind, "" | "research" | "notion"),
-        }
+        || !matches!(kind, "" | "research" | "notion")
         || (about_repo && repo.is_empty())
         || !good_answers(&order["answers"])
         // The text of each question that the owner answered. The bot compares it with the present question.
@@ -714,19 +710,6 @@ mod tests {
         assert!(kind("notion").unwrap().line.contains("\"kind\":\"notion\""));
         assert_eq!(kind("all"), None);
         assert_eq!(kind("large"), None);
-        let size = |size: &str| {
-            page_order(
-                &json!({"id": "a", "do": "open", "number": 2, "task": "T-0002", "kind": size})
-                    .to_string(),
-            )
-        };
-        for name in ["small", "medium", "large"] {
-            assert!(size(name)
-                .unwrap()
-                .line
-                .contains(&format!("\"kind\":\"{name}\"")));
-        }
-        assert_eq!(size("notion"), None);
         let long = json!({"id": "a", "do": "add", "note": "x".repeat(LONGEST_NOTE + 1)});
         assert_eq!(page_order(&long.to_string()), None);
     }

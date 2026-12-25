@@ -1,6 +1,6 @@
 # I5: A normal session writes the code
 
-Date: 25 December 2026. Decisions: D-043, D-044, D-045, D-047, D-048. Code: `proto/intake/handoff.py`.
+Date: 25 December 2026. Decisions: D-043, D-044, D-045, D-047, D-048, D-049. Code: `proto/intake/handoff.py`.
 
 ## Reason
 
@@ -35,8 +35,13 @@ session of Claude Code does the code.
 
 The session starts in the plan mode of Claude Code. This mode refuses a change of a file, except the file of the plan. The
 rules of the stages are in the system prompt, so they stay when Claude Code makes a long session shorter. A task is large
-when it has 10 results to check or more. The owner can select a different size beside the button. The size "medium" is
-a small task with Opus. Only the owner selects it.
+when it has 10 results to check or more. The size "medium" is a small task that is important: it gets Opus, without
+the reviews.
+
+Matricis selects the model, and there is no menu for it (D-049). A task is important when a fault can lose data, show private
+data, or break the payment, the sign-in, the permissions or the database, or when people cannot work now. For a chat, the
+model that reads it answers this in the same call. For a form, the answers "Không dùng được" and "Cần ngay" count. The page
+shows the model and the reason. The owner can still change the model in the session with `/model`.
 
 The rules are few (D-047). The session decides how it works, also if it starts more subagents. The rules only say that a new
 subagent reads the code again. An instruction of the owner in the session is above these rules.
@@ -129,8 +134,9 @@ gets the hook after "Open again". The filter for permissions knows three words o
 - The settings and the permissions of the owner, and no limit of cost. Matricis sets the model, the plan mode for the start,
   and the rules of the stages (D-045).
 - The folder `tasks/T-xxxx` in the data folder of the bot, for the pictures and `task.md`.
-- The rules of the system prompt: ask about unclear points, show a plan and wait for the approval, do not push and do not
-  change production before the owner agrees, run the checks, and report each requirement.
+- The rules of the system prompt: ask where to work if the folder has old code or other changes, ask about unclear points,
+  show a plan and wait for the approval, do not push and do not change production before the owner agrees, run the checks,
+  and report each requirement.
 - In the first message: the words of the requester are data, and the language of code and commits is ASD-STE100.
 - If a different task of the same repository is in a session, the first message names it.
 

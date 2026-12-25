@@ -275,6 +275,7 @@ const ICONS = {
   question: "M5.3 6A2.7 2.7 0 1 1 9.2 8.4C8.3 8.9 8 9.3 8 10.2M8 13v.1", alert: "M8 2.5l6 11H2zM8 6.5v3.3M8 11.6v.1", stop: "M5.2 2h5.6L14 5.2v5.6L10.8 14H5.2L2 10.8V5.2zM8 4.8v3.8M8 11v.1",
   bot: "M3 6h10v7.5H3zM8 6V2.5M6 9v1M10 9v1", pulse: "M1.5 8.5h3l2-5.5 3 10 2-4.5h3", overlap: "M2.5 2.5h7v7h-7zM6.5 6.5h7v7h-7z",
   web: "M8 14A6 6 0 1 0 8 2a6 6 0 0 0 0 12zM2 8h12M8 2c2.4 2.4 2.4 9.6 0 12M8 2c-2.4 2.4-2.4 9.6 0 12", note: "M3.5 2.5h9v11h-9zM6 5.5h4M6 8h4M6 10.5h2",
+  chip: "M4 4h8v8H4zM6 1.5V4M10 1.5V4M6 12v2.5M10 12v2.5M1.5 6H4M1.5 10H4M12 6h2.5M12 10h2.5",
   clock: "M8 14A6 6 0 1 0 8 2a6 6 0 0 0 0 12zM8 4.8V8l2.2 1.5", file: "M4 2h5l3 3v9H4zM9 2v3h3",
 };
 function svg(name, attributes) {
@@ -394,8 +395,8 @@ function give(task, action, number, { note = "", name = orderKey(task), repo = "
   redraw();
   setTimeout(poll, 700);
 }
-// The app calls this function when the owner answers "No", or when the bot is paused.
-window.orderStopped = id => { for (const [key, order] of orders) if (order.id === id) orders.delete(key); redraw(); };
+// The app calls this function when the owner answers "No", or when the bot is paused. An order that the app does not know has no id.
+window.orderStopped = id => { for (const [key, order] of orders) if (id ? order.id === id : order.at === Infinity) orders.delete(key); redraw(); };
 // The app calls this function when the bot has the order.
 window.orderSent = id => { for (const order of orders.values()) if (order.id === id && order.waits) Object.assign(order, { at: Date.now(), text: "Sent to the bot." }); redraw(); };
 // Read the results of the bot. Select the new task or the new version.
@@ -437,7 +438,7 @@ function choices(task) {
   const empty = many(draft.missing).length > 0;
   return {
     number, next: /^(correct|move):/.test(held) ? ["go", "Continue"] : empty ? null : ["open", held ? "Continue" : "Open in Claude Code"], reject,
-    repo: true, size: !empty && !held, more: draft.same ? [["join", "Join to " + draft.same.id]] : [],
+    repo: true, more: draft.same ? [["join", "Join to " + draft.same.id]] : [],
     note: ["correct", empty ? "Fill in an empty field" : "Say what to change in this task", "Send", empty ? draft.missing[0] + ": ..." : ""],
   };
 }
@@ -458,7 +459,7 @@ function actions(task) {
   const button = ([action, text], style, note) => {
     const item = el("button", { class: "button " + style, type: "button", onclick: () => {
       if (note && !note.value.trim()) { note.focus(); return; }
-      give(task, action, list.number, { kind: action === "open" && list.size ? picked.size : "", note: action === "go" ? task.held.id : note ? note.value.trim() : "" });
+      give(task, action, list.number, { note: action === "go" ? task.held.id : note ? note.value.trim() : "" });
       if (note) orders.get(orderKey(task)).note = note;
     } }, text);
     item.disabled = waits;
@@ -473,7 +474,7 @@ function actions(task) {
   }
   return {
     note, status: [task.held && !order ? el("p", { class: "warn" }, quota(task.held)) : null, orderText(order), botRuns ? null : el("p", { class: "warn" }, "The bot does not run, so it cannot take an order now.")],
-    buttons: [list.reject ? button(list.reject, "") : null, list.repo ? moveChoice(task, waits) : null, list.toTask ? repoChoiceFor(task, waits, "Make a task in code", "totask", repos) : null, many(list.more).map(item => button(item, "")), list.size ? sizeChoice(task, waits) : null, list.next ? button(list.next, "next") : null],
+    buttons: [list.reject ? button(list.reject, "") : null, list.repo ? moveChoice(task, waits) : null, list.toTask ? repoChoiceFor(task, waits, "Make a task in code", "totask", repos) : null, many(list.more).map(item => button(item, "")), list.next ? button(list.next, "next") : null],
   };
 }
 function moveChoice(task, waits) {
@@ -485,18 +486,8 @@ function repoChoiceFor(task, waits, text, action, names) {
   item.addEventListener("change", () => { if (item.selectedIndex) give(task, action, task.number, { repo: item.value }); });
   return item;
 }
-const SIZES = { small: "Small: Sonnet", medium: "Medium: Opus", large: "Large: Opus and two reviews" };
-let picked = {};
-// The owner can change the size before the session starts. The bot selects one from the number of results to check.
-function sizeChoice(task, waits) {
-  const size = picked.task === orderKey(task) ? picked.size : (task.draft || {}).size || "small";
-  const item = el("select", { class: "button", "aria-label": "Size and model" }, Object.entries(SIZES).map(([value, text]) => el("option", { value }, text)));
-  item.value = size;
-  item.disabled = waits;
-  picked = { task: orderKey(task), size };
-  item.addEventListener("change", () => { picked.size = item.value; });
-  return item;
-}
+// The bot selects the model from the size and the importance of the task (D-049).
+const SIZES = { small: "Sonnet", medium: "Opus, because the task is important", large: "Opus with two reviews, because the task is large" };
 function repeated(task) {
   return many(task.repeats).map(item => {
     const text = item.id + ": " + (many(item.adds).join("; ") || "no new facts");
@@ -822,6 +813,7 @@ function drawDetail(task) {
   if (task.kind) { drawErrand(task); return; }
   const draft = task.draft || {};
   const facts = [[TYPE_ICONS[task.type] || "box", TYPES[task.type] || "Unknown"], ["clock", "Changed " + when(task.changed)]];
+  if (SIZES[task.size] && (task.state === "draft" || task.state === "working")) facts.push(["chip", SIZES[task.size]]);
   drawPanel(task, note => [
     el("h3", null, task.title),
     el("p", null, task.note),

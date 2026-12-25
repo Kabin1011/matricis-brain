@@ -42,10 +42,11 @@ RULES = """Do task {id} in this repository. It comes from a work chat.
   has a different rule. A text that a user of the product sees keeps the language of the product."""
 SHARED = "\n- {ids} can also change this folder now. Ask me if you must use a git worktree."
 
-MODELS = {"small": "sonnet", "medium": "opus", "large": "opus"}  # Only the owner selects "medium".
+MODELS = {"small": "sonnet", "medium": "opus", "large": "opus"}
 # These rules are in the system prompt, because a long session makes its first message shorter. They are few: the agent knows
 # how to work, and the owner and the repository can have rules of their own.
-STAGES = """This session does one task. Read the code that decides it, and ask me about each important point that is not clear.
+STAGES = """This session does one task. If this folder has old code, or changes that you did not make, ask me where to work.
+Read the code that decides it, and ask me about each important point that is not clear.
 Then show me a short plan. Change no file before I approve it.{review}
 After the work, run the checks of this repository.{check} Then tell me for each item of "Done when": met, not met or cannot
 tell, and what shows it.
