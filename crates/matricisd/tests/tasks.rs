@@ -470,3 +470,216 @@ fn config_can_name_the_folder_of_the_bot() {
     );
     assert_eq!(path("intake_dir = \"\"\nport = 1"), None);
 }
+
+/// Send one hook event of the session `u` to the daemon.
+async fn hook(app: &App, name: &str, more: Value) {
+    let mut payload =
+        json!({"session_id": "u", "cwd": env!("CARGO_MANIFEST_DIR"), "hook_event_name": name});
+    for (key, value) in more.as_object().unwrap() {
+        payload[key] = value.clone();
+    }
+    let request = Request::builder()
+        .method("POST")
+        .uri("/v0/hook")
+        .header("host", "127.0.0.1:47700")
+        .header("authorization", format!("Bearer {}", app.token))
+        .header("content-type", "application/json")
+        .body(Body::from(
+            json!({"tool": "claude_code", "payload": payload}).to_string(),
+        ))
+        .unwrap();
+    let response = app.router.clone().oneshot(request).await.unwrap();
+    assert_eq!(response.status(), StatusCode::OK);
+}
+
+#[tokio::test]
+async fn a_task_shows_what_its_session_does() {
+    let mut app = app();
+    let conn = bot_db(&app.home.path);
+    add_draft(
+        &conn,
+        1,
+        "working",
+        json!({"title": "Clock", "session": "u"}),
+    );
+    let question = json!({"tool_name": "AskUserQuestion", "tool_input": {"questions": [{"question": "SECRET colour?"}]}});
+    let limit = "SECRET limit, resets 6:08am";
+    let agents = json!({"background_tasks": [{"type": "subagent", "status": "running"}]});
+    let steps = [
+        ("Stop", agents, "working", "works", None),
+        (
+            "SessionStart",
+            json!({"source": "startup"}),
+            "waiting",
+            "waits",
+            None,
+        ),
+        (
+            "UserPromptSubmit",
+            json!({"prompt": "SECRET"}),
+            "working",
+            "works",
+            None,
+        ),
+        (
+            "SessionStart",
+            json!({"source": "compact"}),
+            "working",
+            "works",
+            None,
+        ),
+        (
+            "PreToolUse",
+            question,
+            "waiting",
+            "asks",
+            Some("SECRET colour?"),
+        ),
+        (
+            "Notification",
+            json!({"notification_type": "permission_prompt", "message": "SECRET"}),
+            "waiting",
+            "asks",
+            Some("SECRET colour?"),
+        ),
+        (
+            "PostToolUse",
+            json!({"tool_name": "AskUserQuestion"}),
+            "working",
+            "works",
+            None,
+        ),
+        (
+            "StopFailure",
+            json!({"error": "rate_limit", "last_assistant_message": limit}),
+            "waiting",
+            "limit",
+            Some(limit),
+        ),
+        (
+            "StopFailure",
+            json!({"error": "server_error"}),
+            "waiting",
+            "failed",
+            None,
+        ),
+        ("Interrupt", json!({}), "waiting", "waits", None),
+        (
+            "Stop",
+            json!({"last_assistant_message": "SECRET done. Push?"}),
+            "waiting",
+            "waits",
+            Some("SECRET done. Push?"),
+        ),
+        (
+            "Notification",
+            json!({"notification_type": "idle_prompt"}),
+            "waiting",
+            "waits",
+            Some("SECRET done. Push?"),
+        ),
+    ];
+    for (name, more, column, state, text) in steps {
+        hook(&app, name, more).await;
+        let task = &app.get("/v0/ui/tasks").await["tasks"][0];
+        assert_eq!(task["column"], column, "{name}: {task}");
+        assert_eq!(task["session"]["state"], state, "{name}: {task}");
+        assert_eq!(task["session"]["text"], json!(text), "{name}");
+        assert!(task["session"]["at"].as_i64().unwrap() > 1_700_000_000);
+    }
+
+    // A new start of the daemon keeps the state. The words were in memory only, and never in the log.
+    app.router = matricisd::api::app({
+        let state = matricisd::init_state(&app.home.path).unwrap();
+        state.set_intake_dir(app.home.path.clone());
+        state
+    });
+    let task = app.get("/v0/ui/tasks/1").await;
+    assert_eq!(task["note"], "Claude Code waits for your answer.");
+    assert_eq!(task["session"]["text"], Value::Null);
+    hook(&app, "SessionEnd", json!({"reason": "other"})).await;
+    let task = app.get("/v0/ui/tasks/1").await;
+    assert_eq!(task["session"]["state"], "closed");
+    for file in std::fs::read_dir(&app.home.path).unwrap().flatten() {
+        let bytes = std::fs::read(file.path()).unwrap_or_default();
+        assert!(
+            !String::from_utf8_lossy(&bytes).contains("SECRET "),
+            "{file:?}"
+        );
+    }
+}
+
+#[tokio::test]
+async fn a_task_shows_its_stage_and_the_plan() {
+    let mut app = app();
+    let conn = bot_db(&app.home.path);
+    add_draft(
+        &conn,
+        1,
+        "working",
+        json!({"title": "Clock", "session": "u", "size": "large"}),
+    );
+    let plan = "SECRET plan";
+    let steps = [
+        ("UserPromptSubmit", json!({}), "works", "plan", None),
+        (
+            "PreToolUse",
+            json!({"tool_name": "ExitPlanMode", "tool_input": {"plan": plan}}),
+            "plan",
+            "plan",
+            Some(plan),
+        ),
+        (
+            "Notification",
+            json!({"notification_type": "permission_prompt"}),
+            "plan",
+            "plan",
+            Some(plan),
+        ),
+        (
+            "PostToolUse",
+            json!({"tool_name": "ExitPlanMode"}),
+            "works",
+            "code",
+            Some(plan),
+        ),
+        (
+            "PreToolUse",
+            json!({"tool_name": "Agent", "tool_input": {"subagent_type": "plan-review"}}),
+            "works",
+            "code",
+            Some(plan),
+        ),
+        (
+            "PreToolUse",
+            json!({"tool_name": "Agent", "tool_input": {"subagent_type": "requirement-check"}}),
+            "works",
+            "check",
+            Some(plan),
+        ),
+        ("Stop", json!({}), "waits", "check", Some(plan)),
+    ];
+    for (name, more, state, stage, plan) in steps {
+        hook(&app, name, more).await;
+        let task = app.get("/v0/ui/tasks/1").await;
+        let session = &task["session"];
+        assert_eq!(
+            (&session["state"], &session["stage"], &session["plan"]),
+            (&json!(state), &json!(stage), &json!(plan)),
+            "{name}"
+        );
+        assert_eq!(task["size"], "large");
+        assert_eq!(
+            task["note"] == "The plan waits for your approval.",
+            state == "plan"
+        );
+    }
+    // After a new start, the event log says that the owner approved the plan. A new event keeps this stage.
+    let state = matricisd::init_state(&app.home.path).unwrap();
+    state.set_intake_dir(app.home.path.clone());
+    app.router = matricisd::api::app(state);
+    hook(&app, "UserPromptSubmit", json!({})).await;
+    let task = app.get("/v0/ui/tasks/1").await;
+    assert_eq!(task["session"]["stage"], "code");
+    assert_eq!(task["session"]["plan"], Value::Null);
+}

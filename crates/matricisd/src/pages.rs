@@ -236,20 +236,30 @@ fn last_event(conn: &Connection) -> rusqlite::Result<Option<i64>> {
 }
 
 async fn ui_tasks(State(state): State<AppState>) -> Response {
-    read_tasks(state, |folder| tasks::list(folder).map(Some)).await
+    read_tasks(state, |folder, look| tasks::list(folder, look).map(Some)).await
 }
 
 async fn ui_task(State(state): State<AppState>, UrlPath(number): UrlPath<i64>) -> Response {
-    read_tasks(state, move |folder| tasks::detail(folder, number)).await
+    read_tasks(state, move |folder, look| {
+        tasks::detail(folder, number, look)
+    })
+    .await
 }
 
-/// Read the data of the intake bot. This needs no lock of the daemon, so it cannot delay a hook.
+/// Read the data of the intake bot, and what the sessions of the tasks do now. This needs no lock of the engine, so it
+/// cannot delay a hook.
 async fn read_tasks(
     state: AppState,
-    read: impl FnOnce(&Path) -> Result<Option<Value>, String> + Send + 'static,
+    read: impl FnOnce(&Path, &tasks::Look) -> Result<Option<Value>, String> + Send + 'static,
 ) -> Response {
     let folder = lock(&state.0.intake_dir).clone();
-    let (status, code, message) = match tokio::task::spawn_blocking(move || read(&folder)).await {
+    let work = move || {
+        read(&folder, &|session| {
+            let key = format!("claude_code:{session}");
+            state.0.sessions.get(&key, &state.0.read_db)
+        })
+    };
+    let (status, code, message) = match tokio::task::spawn_blocking(work).await {
         Ok(Ok(Some(mut value))) => {
             value["protocol_version"] = json!(PROTOCOL_VERSION);
             // The body has private task text. The browser must not keep it on the disk.

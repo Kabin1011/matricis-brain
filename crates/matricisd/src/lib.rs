@@ -6,6 +6,7 @@
 //! - `paths`: git roots, linked worktrees and paths from tool input.
 //! - `hooks`: mapping of hook events to coordination events, and the event log.
 //! - `shellwrite`: detection of shell writes with a git snapshot.
+//! - `sessions`: what each session does now.
 //! - `tasks`: read-only view of the tasks of the intake bot.
 //! - `api`: HTTP router, guard middleware and the endpoints for the hooks and the command line.
 //! - `pages`: the pages of the window and their data.
@@ -17,6 +18,7 @@ pub mod config;
 pub mod hooks;
 mod pages;
 pub mod paths;
+pub mod sessions;
 pub mod shellwrite;
 pub mod tasks;
 
