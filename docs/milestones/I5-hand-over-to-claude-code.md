@@ -46,12 +46,15 @@ effort high and no stages of D-045. One task is one sample only.
 | Cost at API prices | 1.13 USD | 1.76 USD |
 | Working time | 6 min 50 s | 6 min 16 s |
 | Checks of the repository | All pass | All pass |
-| Requirements | 4 of 5 met, 1 partly met | 5 of 5 met |
+| Requirements | 4 of 5 met, 1 partly met | 5 of 5 met, with 1 new fault after a failed call |
 
 Sonnet did not fully meet an answer of the owner: if the user makes no choice, the app must use the default. Its code asks
 the model again and can reach a limit of calls. Sonnet said this in its report. It also changed the start of a different
-kind of project and did not report it. Sonnet tested the database better. The checks of the repository did not find these
-faults, so Opus is the default.
+kind of project and did not report it. Sonnet tested the database better.
+
+Opus also made one new fault and did not report it: after a failed call, a change back to the default is not saved. Few
+users get this fault, but each new project gets the faults of Sonnet. The checks of the repository found none of them. So
+Opus is the default, but its work also needs an examination.
 
 The page shows a stage when a hook proves it: "Code" starts at the approval of the plan, and "Check" starts at the
 subagent `requirement-check`. A small task has no "Check" on the page, because no hook shows where it starts.
