@@ -151,7 +151,7 @@ pub fn page_order(text: &str) -> Option<PageOrder> {
             && !known_task)
         || !match action {
             // The size of the task selects the model and the reviews.
-            "open" => matches!(kind, "" | "simple" | "small" | "large"),
+            "open" => matches!(kind, "" | "small" | "medium" | "large"),
             _ => matches!(kind, "" | "research" | "notion"),
         }
         || (about_repo && repo.is_empty())
@@ -709,7 +709,7 @@ mod tests {
                     .to_string(),
             )
         };
-        for name in ["simple", "small", "large"] {
+        for name in ["small", "medium", "large"] {
             assert!(size(name)
                 .unwrap()
                 .line

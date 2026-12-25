@@ -431,8 +431,8 @@ class HandoffTests(Base):
 
     def test_the_size_selects_the_model_and_the_subagents(self):
         small, large = handoff._stages("small"), handoff._stages("large")
-        self.assertEqual((small[1], large[1], "--agents" in small), ("opus", "opus", False))
-        self.assertEqual(handoff._stages("simple"), ["--model", "sonnet", *small[2:]])
+        self.assertEqual((small[1], large[1], "--agents" in small), ("sonnet", "opus", False))
+        self.assertEqual(handoff._stages("medium"), ["--model", "opus", *small[2:]])
         agents = json.loads(large[large.index("--agents") + 1])
         for name in agents:
             self.assertIn(f"`{name}`", large[-1])

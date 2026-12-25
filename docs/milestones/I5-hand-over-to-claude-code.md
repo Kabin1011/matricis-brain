@@ -23,18 +23,23 @@ session of Claude Code does the code.
 
 | Stage | Small task | Large task |
 |---|---|---|
-| Research, and questions to the owner | Opus | Opus |
-| Plan | Opus | Opus. The subagent `plan-review` (Opus) looks for faults one time |
+| Research, and questions to the owner | Sonnet | Opus |
+| Plan | Sonnet | Opus. The subagent `plan-review` (Opus) looks for faults one time |
 | Approval of the plan | Owner | Owner |
-| Code | Opus | Opus |
-| Checks of the repository | Opus | Opus |
-| Each requirement against the diff | Opus, in the session | The subagent `requirement-check` (Sonnet) |
-| Report: met, not met or cannot tell | Opus | Opus |
+| Code | Sonnet | Opus |
+| Checks of the repository | Sonnet | Opus |
+| Each requirement against the diff | Sonnet, in the session | The subagent `requirement-check` (Sonnet) |
+| Report: met, not met or cannot tell | Sonnet | Opus |
 
 The session starts in the plan mode of Claude Code. This mode refuses a change of a file, except the file of the plan. The
 rules of the stages are in the system prompt, so they stay when Claude Code makes a long session shorter. A task is large
-when it has 10 results to check or more. The owner can select a different size beside the button. The size "simple" is a small
-task with Sonnet. Only the owner selects it.
+when it has 10 results to check or more. The owner can select a different size beside the button. The size "medium" is
+a small task with Opus. Only the owner selects it.
+
+The page shows a stage when a hook proves it: "Code" starts at the approval of the plan, and "Check" starts at the
+subagent `requirement-check`. A small task has no "Check" on the page, because no hook shows where it starts.
+
+"Open again" opens the same session. If Claude Code does not have it any more, a new session starts.
 
 ## Sonnet or Opus for a small task
 
@@ -53,13 +58,10 @@ the model again and can reach a limit of calls. Sonnet said this in its report. 
 kind of project and did not report it. Sonnet tested the database better.
 
 Opus also made one new fault and did not report it: after a failed call, a change back to the default is not saved. Few
-users get this fault, but each new project gets the faults of Sonnet. The checks of the repository found none of them. So
-Opus is the default, but its work also needs an examination.
+users get this fault, but each new project gets the faults of Sonnet. The checks of the repository found none of them.
 
-The page shows a stage when a hook proves it: "Code" starts at the approval of the plan, and "Check" starts at the
-subagent `requirement-check`. A small task has no "Check" on the page, because no hook shows where it starts.
-
-"Open again" opens the same session. If Claude Code does not have it any more, a new session starts.
+The owner saw this result and selected Sonnet as the default for small tasks. The session of D-045 shows a plan before it
+writes code, and this test had no plan. The owner must examine the result of a small task with more care.
 
 ## What the task shows
 
