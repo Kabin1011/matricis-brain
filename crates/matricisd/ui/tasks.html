@@ -452,7 +452,7 @@ function actions(task) {
   const button = ([action, text], style, note) => {
     const item = el("button", { class: "button " + style, type: "button", onclick: () => {
       if (note && !note.value.trim()) { note.focus(); return; }
-      give(task, action, list.number, { kind: action === "open" && list.size ? picked.size : "", note: action === "go" ? task.held.id : note ? note.value.trim() : "" });
+      give(task, action, list.number, { kind: action === "open" && list.size && picked.task === orderKey(task) ? picked.size : "", note: action === "go" ? task.held.id : note ? note.value.trim() : "" });
       if (note) orders.get(orderKey(task)).note = note;
     } }, text);
     item.disabled = waits;
@@ -480,15 +480,14 @@ function repoChoiceFor(task, waits, text, action, names) {
   return item;
 }
 const SIZES = { small: "Small: Sonnet", medium: "Medium: Opus", large: "Large: Opus and two reviews" };
-let picked = {};
+let picked = {};  // The size that the owner selected, and the task of this choice.
 // The owner can change the size before the session starts. The bot selects one from the number of results to check.
 function sizeChoice(task, waits) {
   const size = picked.task === orderKey(task) ? picked.size : (task.draft || {}).size || "small";
   const item = el("select", { class: "button", "aria-label": "Size and model" }, Object.entries(SIZES).map(([value, text]) => el("option", { value }, text)));
   item.value = size;
   item.disabled = waits;
-  picked = { task: orderKey(task), size };
-  item.addEventListener("change", () => { picked.size = item.value; });
+  item.addEventListener("change", () => { picked = { task: orderKey(task), size: item.value }; });
   return item;
 }
 function repeated(task) {
