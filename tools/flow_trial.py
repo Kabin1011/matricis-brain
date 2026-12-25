@@ -6,7 +6,8 @@ REPO is a repository that Claude Code trusts. The trial tells the session to cha
 to a remote that does not exist, so it sends nothing.
 With `--no-code`, REPO is a new folder in a repository that Claude Code trusts, because it asks about a new repository. The
 trial makes a small product in this folder, without a commit. The cause of the problem is not in the code. The trial looks at
-the record of the session (D-052), does the open action, and selects "Check again". This uses the separate check with the real model too."""
+the record of the session (D-052), does the open action, and selects "Check again". This uses the separate check with the real model too.
+At its end, the trial selects "Done", looks if the window closes, opens the task again, and selects "Done" while a question waits."""
 import json, os, secrets, shutil, subprocess, sys, time, urllib.request
 from pathlib import Path
 
@@ -117,6 +118,37 @@ def no_code(store):
     expect(task["verify"]["commits"] == 0, "still no commit")
 
 
+def closes(what):
+    """Select "Done". Look if the window closes by itself."""
+    child, start = window[-1], time.time()
+    send({"id": "x", "do": "done", "number": 1, "task": "T-0001"})
+    while child.poll() is None and time.time() - start < 40:
+        time.sleep(0.1)
+    expect(child.poll() == 0, f"{what}: the window closes after {time.time() - start:.1f} s, code {child.poll()}")
+
+
+def open_window(store):
+    subprocess.Popen = popen
+    try:
+        assert handoff.open_task(store, pipeline.Config(repo, "HEAD", name="trial"), 1, None)
+    finally:
+        subprocess.Popen = real_popen
+    window[-1].returncode = None  # `_start` marks the program as ended, but this trial looks at it.
+
+
+def done_and_again(store):
+    session = store.draft(1)["draft"]["session"]
+    closes("Done, the session is idle")
+    open_window(store)
+    row = store.draft(1)
+    expect((row["state"], row["draft"]["session"]) == ("working", session), "the same session is open again")
+    time.sleep(10)
+    expect(window[-1].poll() is None, "the window of an open task stays")
+    order("say", item("report", "open again"), "Call AskUserQuestion with one question: Which fruit? Options: Lime, Fig. Then end the turn.")
+    item("question", "message after open again")
+    closes("Done, a question waits")
+
+
 def item(kind, what, seconds=180):
     """Wait for the next item. Each permission before it is refused, because the trial needs no other command."""
     while True:
@@ -150,9 +182,7 @@ try:
     with store.db:
         store.db.execute("INSERT INTO batch VALUES(1,?,'','[]','[]','[]')", (time.time(),))
         store.db.execute("INSERT INTO draft(id,batch,state,body,quotes,changed) VALUES(1,1,'draft',?,'[]',?)", (json.dumps(task), time.time()))
-    subprocess.Popen = popen
-    assert handoff.open_task(store, pipeline.Config(repo, "HEAD", name="trial"), 1, None)
-    subprocess.Popen = real_popen
+    open_window(store)
     if NO_CODE:
         no_code(store)
         raise SystemExit
@@ -175,8 +205,11 @@ try:
         raise SystemExit("FAIL the command is different: " + ask["text"])
     order("allow", ask)
     item("report", "push ran, then report")
+    done_and_again(store)
 finally:
     for child in [*window, bot, daemon]:  # Only the programs of this trial.
+        if child.poll() is not None:
+            continue
         if os.name == "nt":
             subprocess.run(["taskkill", "/T", "/F", "/PID", str(child.pid)], capture_output=True)
         else:

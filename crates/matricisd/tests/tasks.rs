@@ -853,3 +853,42 @@ async fn the_owner_answers_the_session_in_the_app() {
     let log = std::fs::read(app.home.path.join("matricis.db")).unwrap();
     assert!(!String::from_utf8_lossy(&log).contains("SECRET "));
 }
+
+#[tokio::test]
+async fn the_window_of_a_closed_task_closes_when_the_session_waits() {
+    let app = app();
+    let conn = bot_db(&app.home.path);
+    add_draft(
+        &conn,
+        1,
+        "working",
+        json!({"title": "Clock", "session": "u"}),
+    );
+    let report = |id: &'static str| post(&app, "/v0/ask", "Stop", json!({"matricis_id": id}));
+    let set = |state: &str, seconds: i64| {
+        conn.execute(
+            "UPDATE draft SET state = ?1, changed = unixepoch() + ?2",
+            rusqlite::params![state, seconds],
+        )
+        .unwrap();
+    };
+    hook(&app, "UserPromptSubmit", json!({})).await;
+    assert_eq!(report("r1").await["action"], "wait");
+    // The owner wrote in the window after the task was closed, so the owner still uses it.
+    set("done", -60);
+    assert_eq!(report("r1").await["action"], "wait");
+    for state in ["done", "rejected"] {
+        set(state, 60);
+        assert_eq!(report("r1").await["action"], "close");
+    }
+    set("working", 0);
+    assert_eq!(report("r2").await["action"], "wait", "opened again");
+    // Matricis did not open this session.
+    set("done", 60);
+    conn.execute(
+        "UPDATE draft SET body = json_set(body, '$.session', 'x')",
+        [],
+    )
+    .unwrap();
+    assert_eq!(report("r3").await["action"], "wait");
+}

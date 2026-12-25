@@ -4,6 +4,8 @@
 //! It must fail open: every error gives no output and exit code 0.
 //! The code uses only `std` and `serde_json`, so the process starts fast.
 
+pub mod window;
+
 use serde_json::{json, Value};
 use std::io::{Read, Write};
 use std::net::{Ipv4Addr, SocketAddr, TcpStream};
@@ -40,6 +42,8 @@ pub enum Output {
     Decision(String),
     /// Text for stderr, with the exit code 2. This wakes the session.
     Wake(&'static str),
+    /// No text. The task is closed, so the window of the session must close.
+    Close,
 }
 
 /// A parsed HTTP response.
@@ -414,6 +418,7 @@ fn decided(payload: &Value, reply: &Value) -> Option<Output> {
     let tool = payload["tool_name"].as_str();
     let mut decision = match reply["action"].as_str()? {
         "wake" => return Some(Output::Wake(WAKE)),
+        "close" => return Some(Output::Close),
         "allow" | "answer" => json!({"behavior": "allow"}),
         "deny" => {
             let words = reply["words"].as_str().unwrap_or("");

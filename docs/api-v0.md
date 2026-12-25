@@ -22,7 +22,7 @@ The daemon `matricisd` is one process for each user (D-005). It listens on `127.
 |---|---|---|
 | `GET /v0/health` | none | `{"protocol_version":0,"status":"ok","version":"0.1.0","hooks_in_flight":0,"hooks_stuck":[]}`. `order_key` is a short fingerprint of the key for the orders. `status` is `stuck` when a hook handler runs longer than 10 s. Each `hooks_stuck` item has `event`, `stage` and `age_s` only. |
 | `POST /v0/hook` | `{"tool":"claude_code"|"codex","payload":<raw hook JSON>,"route_inject"?:bool}` | `HookReply` |
-| `POST /v0/ask` | the body of `/v0/hook` for PermissionRequest, Stop, StopFailure or SessionStart, and `matricis_id`: an id that the hook makes | `action`: `wait` (ask again), `answer` with `answers` (question: text), `allow`, `deny` with `message`, `wake` (a message of the owner waits), or `none` (D-051). The route takes no decision |
+| `POST /v0/ask` | the body of `/v0/hook` for PermissionRequest, Stop, StopFailure or SessionStart, and `matricis_id`: an id that the hook makes | `action`: `wait` (ask again), `answer` with `answers` (question: text), `allow`, `deny` with `message`, `wake` (a message of the owner waits), `close` (the task is closed, so the hook closes the window, D-053), or `none` (D-051). The route takes no decision |
 | `POST /v0/route` | `{"query":string,"repo_id"?:string,"cwd"?:string,"k"?:1..10}` | RouteResult (spec/schemas/route_result.v0). Without `repo_id`, `cwd` gives the repo (a worktree maps to its main repo). |
 | `POST /v0/index` | `{"repo_root":string}` | index results with `indexed` and `skipped` path rows; a single repo also has `repo_id` and `units` |
 | `GET /v0/status` | none | live sessions, claims, open overlaps |

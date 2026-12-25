@@ -8,7 +8,8 @@ One session does the research, the plan and the code (D-045). It starts in the p
 change of a file before the owner approves the plan. The size of the task selects the model. Only a large task always gets a
 subagent, which examines the plan. The session decides if it uses more of them. A separate session checks the work (verify.py).
 
-The daemon sees the stages in the hooks. The owner says when the task is done.
+The daemon sees the stages in the hooks. The owner says when the task is done. Then the window closes as soon as the session
+waits, and "Open again" continues the same session (D-053).
 
 The owner can do all of this in the app and in Telegram too: answer a question, approve the plan, give a permission and write
 the next message (D-048, D-051). Hooks that only these sessions have wait for the owner. See `sessions.py`.
@@ -197,12 +198,20 @@ def _stages(size: str, folder: Path) -> list[str]:
 
 
 def open_task(store: Store, config, number: int, ask, say=lambda text: None, start=None) -> bool:
-    """Open the session of a task, or open it again. Return False when the task is closed or has an empty field."""
+    """Open the session of a task, or open it again. Return False when the task cannot open or has an empty field."""
     row, start = store.draft(number), start or _start
-    if row is None or row["state"] not in board.OPEN or row["draft"].get("missing"):
+    if row is None or not board.can_open(row) or row["draft"].get("missing"):
         return False
     if not config.repo:
         raise RepoError("This task has no repository.")
+    if row["state"] in board.CLOSED:
+        # The task must be open before the window, because the window of a closed task closes.
+        store.decide(number, "working", (row["state"],))
+        try:
+            return open_task(store, config, number, ask, say, start)
+        except Exception:
+            store.decide(number, row["state"], ("working",))
+            raise
     folder = store.folder / "tasks" / row["id"]
     folder.mkdir(parents=True, exist_ok=True)
     allowed = f"{read_rule(folder)},Edit({_place(verify.work_file(folder))})"

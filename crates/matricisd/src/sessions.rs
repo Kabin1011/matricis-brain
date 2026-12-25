@@ -218,6 +218,17 @@ impl Sessions {
     }
 }
 
+/// True if the owner wrote in the window of a session after a time in seconds since 1970. An error also counts as true,
+/// because the window then stays open.
+pub fn wrote_after(conn: &Connection, key: &str, time: f64) -> bool {
+    conn.query_row(
+        "SELECT EXISTS(SELECT 1 FROM event WHERE session_id = ?1 AND kind = 'HOOK_PROMPT' AND unixepoch(at) >= ?2)",
+        params![key, time.floor()],
+        |row| row.get(0),
+    )
+    .unwrap_or(true)
+}
+
 fn stage_from_log(conn: &Connection, key: &str) -> rusqlite::Result<Stage> {
     let approved: bool = conn.query_row(
         "SELECT EXISTS(SELECT 1 FROM event WHERE session_id = ?1 AND kind = 'HOOK_POST_TOOL' AND tool_name = ?2)",

@@ -65,6 +65,16 @@ the proof. Matricis shows these words, and it adds only facts that it can see it
 
 "Open again" opens the same session. If Claude Code does not have it any more, a new session starts.
 
+"Done" and "Reject" also close the window (D-053). The hook that waits for the owner sees that the task is closed. It then
+sends Ctrl+C to the console of its own Claude Code. A session that works ends its turn first. The window stays when:
+
+- the owner writes in the window after "Done"
+- a version of Matricis before D-051 opened it, because it does not have the hook
+- the owner opened the session in a different program, such as the Claude desktop app
+- the daemon does not run. The hook then ends after 5 minutes, and the window stays until the owner closes it.
+
+"Open again" is also on a closed task. The task is then open again, and the same session continues.
+
 ## The separate check
 
 The author must not judge its own work (D-050). The steps:

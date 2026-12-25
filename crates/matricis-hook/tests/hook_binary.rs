@@ -381,6 +381,18 @@ fn the_decision_of_the_owner_goes_to_claude_code() {
     assert!(text.contains("Which message waits for me in Matricis?"));
 }
 
+/// This test does not start the program: in a session of Claude Code, the program would close the window of that session.
+#[test]
+fn the_window_of_a_closed_task_closes() {
+    let (port, _rx) = fake_daemon(r#"{"action":"close"}"#.to_owned(), Duration::ZERO);
+    let home = temp_home(port);
+    let stop = br#"{"hook_event_name":"Stop"}"#;
+    let (pause, away) = (Duration::from_millis(10), Duration::from_secs(5));
+    let out =
+        matricis_hook::wait_for_owner(Some("claude_code"), stop, Some(&home.dir), "1", pause, away);
+    assert_eq!(out, Some(matricis_hook::Output::Close));
+}
+
 #[test]
 fn a_daemon_that_is_away_ends_the_wait_after_a_time() {
     let home = temp_home(1);

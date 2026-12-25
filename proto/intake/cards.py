@@ -184,7 +184,7 @@ def buttons(row: dict) -> dict:
     if row["state"] == "working":
         return {"inline_keyboard": [[_button("Done", "done", number)], [_button("Open again", "open", number), _button("Reject", "reject", number)]]}
     if row["state"] != "draft":
-        return {"inline_keyboard": []}
+        return {"inline_keyboard": [[_button("Open again", "open", number)]] if board.can_open(row) else []}
     keys = [[_button("Reject", "reject", number)], []]
     if row["draft"]["questions"]:
         keys[1].append(_button("Questions for requester", "ask", row["batch"]))

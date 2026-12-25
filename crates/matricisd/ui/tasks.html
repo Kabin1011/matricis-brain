@@ -448,6 +448,8 @@ function choices(task) {
   if (task.kind) return errandChoices(task);
   const draft = task.draft || {}, number = task.number, reject = ["reject", "Reject"], held = task.held ? task.held.id : "";
   if (task.state === "working") return { number, next: ["done", "Done"], more: [["open", "Open again"]], reject };
+  // The window of a closed task closes. The same session can continue.
+  if (draft.session && ["done", "rejected"].includes(task.state)) return { number, more: [["open", "Open again"]] };
   if (task.state !== "draft") return null;
   const empty = many(draft.missing).length > 0;
   return {

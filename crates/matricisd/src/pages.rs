@@ -1,6 +1,7 @@
 //! The pages of the window and the data that they read (`/ui` and `/v0/ui`). They only read (D-019).
 
 use crate::api::{error_response, lock, AppState};
+use crate::asks::Task;
 use crate::{activity, changes, hooks, tasks};
 use axum::extract::{Path as UrlPath, Query, State};
 use axum::http::{header, HeaderMap, HeaderValue, StatusCode};
@@ -270,7 +271,9 @@ async fn read_tasks(
             // The owner can send a message at the moment when the window closes. It must not disappear.
             if let Some(id) = state.0.asks.closed(session) {
                 let key = lock(&state.0.order_key).clone();
-                if let Ok(Some(Some(order))) = tasks::order_for(&folder, &key, session, &id) {
+                if let Ok(Task::Open(Some(order))) =
+                    tasks::task_of(&folder, &key, session, &id, |_| true)
+                {
                     state.0.asks.late(session, order, at);
                 }
             }

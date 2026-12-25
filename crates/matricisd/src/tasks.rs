@@ -7,7 +7,7 @@
 //!   For this reason, the page does not get the fields `request` and `before` of an errand.
 //! - The bot can be older than this program. A missing file or a missing `errand` table is not an error.
 
-use crate::asks::Order;
+use crate::asks::{Order, Task};
 use crate::sessions::{Doing, Now};
 use rusqlite::{Connection, OpenFlags, OptionalExtension};
 use serde_json::{json, Value};
@@ -279,32 +279,37 @@ fn errand_place(kind: &str, state: &str, body: &Value, held: bool) -> (&'static 
     }
 }
 
-/// Return the order of the owner for one item of a session: `Some(None)` if there is no order yet. Return `None` if no open
-/// task has this session.
-pub fn order_for(
+/// Return the task of a session, with the order of the owner for one item. `wrote` tells if the owner wrote in the window
+/// after a time (seconds since 1970). Then the owner still uses the session of a closed task, and it does not count as closed.
+pub fn task_of(
     folder: &Path,
     key: &[u8],
     session: &str,
     id: &str,
-) -> Result<Option<Option<Order>>, String> {
+    wrote: impl Fn(f64) -> bool,
+) -> Result<Task, String> {
     let Some(conn) = open(folder)? else {
-        return Ok(None);
+        return Ok(Task::Unknown);
     };
-    let known: bool = conn
+    let found: Option<(String, f64)> = conn
         .query_row(
-            "SELECT EXISTS(SELECT 1 FROM draft WHERE state = 'working' \
-             AND json_extract(iif(json_valid(body), body, '{}'), '$.session') = ?1)",
+            "SELECT state, changed FROM draft WHERE state IN ('working', 'done', 'rejected') \
+             AND json_extract(iif(json_valid(body), body, '{}'), '$.session') = ?1 \
+             ORDER BY state = 'working' DESC, changed DESC LIMIT 1",
             [session],
-            |row| row.get(0),
+            |row| Ok((row.get(0)?, row.get(1)?)),
         )
+        .optional()
         .map_err(text_error)?;
-    if !known {
-        return Ok(None);
+    match found {
+        Some((state, _)) if state == "working" => {}
+        Some((_, closed)) if !wrote(closed) => return Ok(Task::Closed),
+        _ => return Ok(Task::Unknown),
     }
     let orders = parse(setting(&conn, "session_orders")?);
     // The newest order counts.
     let order = items(&orders).iter().rev().find(|order| order["id"] == id);
-    Ok(Some(order.and_then(|order| Order::read(key, order))))
+    Ok(Task::Open(order.and_then(|order| Order::read(key, order))))
 }
 
 /// Return all that waits for the owner in the sessions of the open tasks, for the bot.
