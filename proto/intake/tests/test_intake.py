@@ -445,18 +445,31 @@ class HandoffTests(Base):
         # The daemon finds the stage "check" by this name.
         self.assertIn("requirement-check", agents)
         self.assertEqual([model.size({"done_when": ["x"] * n}) for n in (0, model.LARGE - 1, model.LARGE)], ["small", "small", "large"])
+        self.assertEqual([model.size({"done_when": ["x"] * n, "important": True}) for n in (1, model.LARGE)], ["medium", "large"])
 
-    def test_the_owner_changes_the_size_and_an_old_session_keeps_its_model(self):
+    def test_the_answers_of_a_form_make_a_task_important(self):
+        self.add()
+        self.add(BUG_FORM.replace("Mức độ: Lỗi nhỏ", "Mức độ: Không dùng được"))
+        self.assertEqual([row["draft"]["size"] for row in self.store.open_drafts()], ["small", "medium"])
+        # A note makes a new version, and the model reads the importance again.
+        number = self.add("chat", None, extraction())
+        note = "Việc này quan trọng"
+        new = pipeline.revise(self.store, self.config, number, note, FakeClaude(revised(important=True)))
+        self.assertEqual(self.store.draft(new)["draft"]["size"], "medium")
+
+    def set_size(self, size):
+        with self.store.db:
+            self.store.db.execute("UPDATE draft SET body=json_set(body,'$.size',?) WHERE id=1", (size,))
+
+    def test_a_session_keeps_its_model(self):
         self.add()
         self.assertEqual(self.store.draft(1)["draft"]["size"], "small")
-        self.store.set_size(1, "large")
+        self.set_size("large")
         self.open()
         self.open()
         for command, _ in self.started:
             self.assertEqual(command[command.index("--model") + 1], "opus")
         self.assertNotIn("--permission-mode", self.started[1][0], "the owner can have approved the plan already")
-        self.store.set_size(1, "small")
-        self.assertEqual(self.store.draft(1)["draft"]["size"], "large", "the session is open")
         with self.store.db:
             self.store.db.execute("UPDATE draft SET body=json_remove(body,'$.size')")
         self.open()
@@ -470,7 +483,7 @@ class HandoffTests(Base):
         self.addCleanup(again.close)
         self.assertEqual(again.draft(1)["draft"]["size"], "large")
         for size, kept in (("S", "large"), ("medium", "medium")):  # "S" is a size of the plans before D-043.
-            again.set_size(1, size)
+            self.set_size(size)
             Store(self.store.folder).close()
             self.assertEqual(again.draft(1)["draft"]["size"], kept)
 

@@ -283,11 +283,6 @@ class Store:
             self.db.execute("UPDATE draft SET state='working', body=json_set(body,'$.session',?,'$.size',?), changed=? "
                             "WHERE id=? AND state IN ('draft','working')", (session, size, time.time(), number))
 
-    def set_size(self, number: int, size: str) -> None:
-        """The owner selected the size of a task that is not in a session."""
-        with self.db:
-            self.db.execute("UPDATE draft SET body=json_set(body,'$.size',?) WHERE id=? AND state='draft'", (size, number))
-
     def pictures_of(self, rows: list[dict]) -> tuple[bytes, ...]:
         """Return the pictures of tasks. A form names its own ones. A chat gives all its pictures to each of its tasks."""
         items = []

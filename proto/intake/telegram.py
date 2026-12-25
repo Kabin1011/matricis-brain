@@ -737,8 +737,6 @@ class Bot:
         elif action in ("correct", "move", "again"):
             refused = self._note(action, number, repo if action == "move" else note)
         else:
-            if action == "open" and kind in handoff.MODELS:
-                self.store.set_size(number, kind)
             refused = self._start(action, number) if action in SLOW else self._act(action, number)
         reply = {"id": key, "result": refused or "done", "detail": self._error if refused == "error" else "",
                  "number": self._made, "errand": self._made_errand}

@@ -38,6 +38,9 @@ Then write "drafts". Make one draft for each separate problem or request.
 - "what": the observed state and the wanted state. "why": the reason that the chat gives.
   Write "Not stated." when the chat gives no reason.
 - "done_when": results that a person can check. Use only results that follow from the chat.
+- "important": true when a fault in this work can lose data, show private data, or break the payment, the sign-in, the
+  permissions or the database, when people cannot work now,
+  or when the owner says that it is important. Otherwise false.
 - "evidence": the ids of the messages that support this draft.
 - "assumptions": each point that you decided and the chat did not say.
 - "questions": each point where two meanings give different work. When a phrase can have two meanings,

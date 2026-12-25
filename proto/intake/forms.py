@@ -15,6 +15,7 @@ from pathlib import Path
 BUG, CHANGE = "bug", "change"
 HEADER = {BUG: "BÁO LỖI", CHANGE: "ĐỀ XUẤT THAY ĐỔI"}
 EMPTY = {"", "-", "...", "…"}
+IMPORTANT = ("Không dùng được", "Cần ngay")  # These answers of the requester give the task the better model.
 
 
 class FormError(Exception):
@@ -150,6 +151,7 @@ def draft(form: dict, evidence: str) -> dict:
         "title": values.get("summary", HEADER[form["kind"]]), "type": form["kind"], "what": write(form),
         "why": ". ".join(text for text in why if text) or "Not stated.",
         "done_when": [line for line in done.splitlines() if line.strip()],
+        "important": values.get("severity" if bug else "priority") in IMPORTANT,
         "evidence": [evidence], "assumptions": [], "form": form, "missing": [field.label for field in missing(form)],
         "questions": [{"text": f"{field.label}:", "blocking": True} for field in missing(form)],
     }
