@@ -29,6 +29,7 @@ from claude_cli import ClaudeError, LimitError
 from repo import RepoError, git
 from store import Store
 
+LOOK_SECONDS = 1  # The report of the author comes a moment after its file. The owner must not see it as "not checked".
 MODEL = "sonnet"
 MODE = "auto"  # Claude Code examines each command. No person is there to answer a question.
 LIMIT_SECONDS = 45 * 60  # No person looks at this session, so a session that does not end must stop.
@@ -201,7 +202,7 @@ def faults_text(verify: dict) -> str:
 
 
 class Checker:
-    """Start the checks, one after the other, and keep their results. `look` runs again and again in the loop of the bot."""
+    """Start the checks, one after the other, and keep their results. `look` runs again and again in a thread of the bot."""
 
     def __init__(self, store: Store, repo_of, read_rule, to_author, *, clock=time.time, run=None):
         self._store, self._repo_of, self._read_rule, self._to_author = store, repo_of, read_rule, to_author
@@ -256,7 +257,7 @@ class Checker:
         session = verify["session"] if again else str(uuid.uuid4())
         folder = self.folder(row)
         try:
-            repo = self._repo_of(row["number"])
+            repo = self._repo_of(row)
             work = read_work(work_file(folder), repo)
             head = git(work["folder"], "rev-parse", "HEAD")
             text = (folder / "task.md").read_text(encoding="utf-8")

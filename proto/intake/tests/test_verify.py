@@ -12,7 +12,9 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 import test_intake  # noqa: E402
 import claude_cli  # noqa: E402
 import handoff  # noqa: E402
+import pipeline  # noqa: E402
 import repo  # noqa: E402
+import sessions  # noqa: E402
 import verify  # noqa: E402
 
 DONE_WHEN = ["The clock is new", "The date stays"]
@@ -31,7 +33,7 @@ class CheckBase(test_intake.Base):
         (self.repo / "src" / "clock.py").write_text("a = 2\n")
         test_intake.git(self.repo, "commit", "-qam", "second")
         self.now, self.results, self.calls, self.told, self.hears = 1000.0, [], [], [], True
-        self.checker = verify.Checker(self.store, lambda number: self.repo, handoff._read_rule, self.to_author,
+        self.checker = verify.Checker(self.store, lambda row: self.repo, handoff.read_rule, self.to_author,
                                       clock=lambda: self.now, run=self.run_session)
 
     def to_author(self, number, text):
@@ -192,6 +194,27 @@ class CheckTests(CheckBase):
         missing = verify.judge([*DONE_WHEN, "Third"], result())
         self.assertEqual(missing["items"][2]["result"], "cannot tell")
         self.assertIn("2 of 3 requirements met, 1 not confirmed.", missing["summary"])
+
+
+class BotCheckTests(test_intake.BotBase):
+    def test_the_bot_checks_a_finished_work_and_gives_the_faults_to_the_author(self):
+        self.now, path = time.time(), self.make_repo()
+        self.configs = [pipeline.Config(path, "main", name="web")]
+        self.bot, told = self.make_bot(), []
+        body = {"title": "Clock", "what": "Late", "repo": "web", "done_when": DONE_WHEN, "questions": [], "missing": []}
+        [number] = self.store.add_batch([], "c", [], [], [], [(body, ["q"])])
+        self.store.start_work(number, "author", "small")
+        folder = self.store.folder / "tasks" / "T-0001"
+        folder.mkdir(parents=True)
+        (folder / "task.md").write_text("Do it.\n\n# Clock", encoding="utf-8")
+        verify.work_file(folder).write_text(json.dumps({"folder": str(path), "base": repo.git(path, "rev-parse", "HEAD")}), encoding="utf-8")
+        with mock.patch.object(verify, "LOOK_SECONDS", 0.05), \
+                mock.patch.object(sessions, "to_session", lambda store, number, text: not told.append((number, text))), \
+                mock.patch.object(verify.Checker, "_session", lambda *_: (result("not met"), {"cost_usd": 1})):
+            end = time.time() + 20
+            self.run_until(lambda: told or time.time() > end)
+        self.assertEqual(len(told), 1)
+        self.assertIn("Not met: The clock is new", told[0][1])
 
 
 FAKE = """import json, sys, time

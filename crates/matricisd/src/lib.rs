@@ -6,6 +6,7 @@
 //! - `paths`: git roots, linked worktrees and paths from tool input.
 //! - `hooks`: mapping of hook events to coordination events, and the event log.
 //! - `shellwrite`: detection of shell writes with a git snapshot.
+//! - `asks`: what a session waits for, so that the owner can answer in the app or in Telegram.
 //! - `sessions`: what each session does now.
 //! - `tasks`: read-only view of the tasks of the intake bot.
 //! - `api`: HTTP router, guard middleware and the endpoints for the hooks and the command line.
@@ -13,6 +14,7 @@
 
 pub mod activity;
 pub mod api;
+pub mod asks;
 pub mod changes;
 pub mod config;
 pub mod hooks;
@@ -117,6 +119,13 @@ pub async fn run() -> i32 {
         }
     };
     state.set_port(port);
+    // Only the app gives this argument. The key never goes to a file or to an argument, because agents can read these.
+    if std::env::args().any(|arg| arg == "--order-key") {
+        let mut key = String::new();
+        if io::stdin().read_line(&mut key).is_ok() {
+            state.set_order_key(&key);
+        }
+    }
     eprintln!(
         "matricisd {} (protocol v{}) listens on 127.0.0.1:{port}. Folder: {}",
         matricis_core::VERSION,

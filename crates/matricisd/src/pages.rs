@@ -13,7 +13,7 @@ use rusqlite::{Connection, OptionalExtension};
 use serde::Deserialize;
 use serde_json::{json, Value};
 use std::path::Path;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 const DAY: Duration = Duration::from_secs(24 * 60 * 60);
 
@@ -28,6 +28,7 @@ pub(crate) fn routes() -> Router<AppState> {
         .route("/v0/ui/state", get(ui_state))
         .route("/v0/ui/tasks", get(ui_tasks))
         .route("/v0/ui/tasks/{number}", get(ui_task))
+        .route("/v0/ui/asks", get(ui_asks))
         .route("/v0/ui/repos", get(ui_repos))
         .route("/v0/ui/commits", get(ui_commits))
         .route("/v0/ui/commits/{sha}", get(ui_commit))
@@ -239,6 +240,14 @@ async fn ui_tasks(State(state): State<AppState>) -> Response {
     read_tasks(state, |folder, look| tasks::list(folder, look).map(Some)).await
 }
 
+/// All that waits for the owner in the sessions. The bot asks this each second, and shows it in Telegram.
+async fn ui_asks(State(state): State<AppState>) -> Response {
+    read_tasks(state, |folder, look| {
+        Ok(Some(json!({"asks": tasks::waiting(folder, look)?})))
+    })
+    .await
+}
+
 async fn ui_task(State(state): State<AppState>, UrlPath(number): UrlPath<i64>) -> Response {
     read_tasks(state, move |folder, look| {
         tasks::detail(folder, number, look)
@@ -256,7 +265,13 @@ async fn read_tasks(
     let work = move || {
         read(&folder, &|session| {
             let key = format!("claude_code:{session}");
-            state.0.sessions.get(&key, &state.0.read_db)
+            let mut now = state.0.sessions.get(&key, &state.0.read_db)?;
+            let at = Instant::now();
+            now.add(
+                state.0.asks.of(session, at),
+                state.0.asks.message(session, at),
+            );
+            Some(now)
         })
     };
     let (status, code, message) = match tokio::task::spawn_blocking(work).await {

@@ -420,7 +420,7 @@ class HandoffTests(Base):
         self.assertTrue(self.open())
         [(command, place)] = self.started
         folder = self.store.folder / "tasks" / "T-0001"
-        self.assertEqual(command[:5], ["claude", "--allowedTools", f"{handoff._read_rule(folder)},Edit({handoff._place(folder / 'work.json')})",
+        self.assertEqual(command[:5], ["claude", "--allowedTools", f"{handoff.read_rule(folder)},Edit({handoff._place(folder / 'work.json')})",
                                        "--remote-control", "T-0001 Đồng hồ bị trễ"])
         row, text = self.store.draft(1), command[-1]
         self.assertEqual((command[5:-1], place), ([*handoff._stages("small", folder), "--permission-mode", "plan", "--session-id", row["draft"]["session"]], self.config.repo))
@@ -488,9 +488,26 @@ class HandoffTests(Base):
             Store(self.store.folder).close()
             self.assertEqual(again.draft(1)["draft"]["size"], kept)
 
+    def test_owner_can_answer_the_session_in_the_app(self):
+        self.add()
+        hook = self.store.folder / "matricis-hook.exe"
+        hook.write_bytes(b"")
+        with mock.patch.object(handoff, "HOOK", hook):
+            self.open()
+            self.open()
+        path = self.store.folder / "tasks" / "T-0001" / "settings.json"
+        for command, _ in self.started:  # A new session, and the same session again.
+            self.assertEqual(command[5:7], ["--settings", str(path)])
+        settings = json.loads(path.read_text(encoding="utf-8"))
+        [group] = settings["hooks"]["PermissionRequest"]
+        self.assertEqual((group["matcher"], group["hooks"][0]["command"]), ("*", f'"{hook.as_posix()}" claude_code ask'))
+        for event in ("Stop", "StopFailure", "SessionStart"):  # An idle session must stay usable in its window.
+            self.assertTrue(settings["hooks"][event][0]["hooks"][0]["asyncRewake"])
+        self.assertIn("Bash(git push *)", settings["permissions"]["ask"])
+
     def test_the_rule_to_read_the_files_has_the_form_of_claude_code(self):
-        self.assertEqual(handoff._read_rule(PurePosixPath("/home/me/T-0001")), "Read(//home/me/T-0001/**)")
-        self.assertEqual(handoff._read_rule(PureWindowsPath(r"C:\Users\me\T-0001")), "Read(//c/Users/me/T-0001/**)")
+        self.assertEqual(handoff.read_rule(PurePosixPath("/home/me/T-0001")), "Read(//home/me/T-0001/**)")
+        self.assertEqual(handoff.read_rule(PureWindowsPath(r"C:\Users\me\T-0001")), "Read(//c/Users/me/T-0001/**)")
 
     def test_answers_open_questions_and_repeats_are_in_the_text(self):
         number = self.add("chat", None, {**extraction(), "drafts": [

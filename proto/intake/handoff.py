@@ -9,6 +9,9 @@ change of a file before the owner approves the plan. The size of the task select
 subagent, which examines the plan. The session decides if it uses more of them. A separate session checks the work (verify.py).
 
 The daemon sees the stages in the hooks. The owner says when the task is done.
+
+The owner can do all of this in the app and in Telegram too: answer a question, approve the plan, give a permission and write
+the next message (D-048, D-051). Hooks that only these sessions have wait for the owner. See `sessions.py`.
 """
 from __future__ import annotations
 
@@ -29,6 +32,11 @@ from repo import RepoError
 from store import Store
 
 LONGEST_TEXT = 20_000  # Windows permits 32,767 characters for all arguments of a program.
+HOOK = Path(__file__).resolve().parent.parent / "matricis-hook.exe"  # The installer puts the bot below the programs.
+HOOK_SECONDS = 4 * 24 * 3600  # Longer than the longest wait in the hook (`LONGEST_ASK`).
+# Claude Code asks the owner before each of these, in every permission mode. A rule with two `*` needs text at its end.
+ASK_FIRST = [f"{tool}({command})" for tool in ("Bash", "PowerShell")
+             for command in ("git push *", "git -C * push", "git -C * push *", "gh pr merge *")]
 LOOK_SECONDS = 4  # A program that ends in this time did not start correctly.
 KEYS = ("title", "type", "what", "why", "done_when", "assumptions", "findings", "suspects", "notes")
 RULES = """Do task {id} in this repository. It comes from a work chat.
@@ -44,7 +52,9 @@ STAGES = """This session does one task. If this folder has old code, or changes 
 Read the code that decides it, and ask me about each important point that is not clear.
 Then show me a short plan. Change no file before I approve it.{review}
 {work}
-Do not push, and do not change production or its data, before I agree.
+Do not push, and do not change production or its data, before I agree. `git push` asks me by itself.
+I am often not at this computer. Ask with the tool AskUserQuestion, because I can answer it from my phone. When you get the
+notice that a message waits in Matricis, get the message as the notice says. The answer has the words of the sender.
 You decide how you work, also if you use subagents. A new subagent reads the code again, so use one where this is worth it.
 An instruction from me is above these rules."""
 REVIEW = """ Before you show it, give the plan and the task one time to the subagent `plan-review`. End your turn if it
@@ -114,7 +124,6 @@ def _translate(row: dict, repeats: list[dict], ask) -> tuple[dict, list[str]]:
 
 def _write_files(store: Store, row: dict, repeats: list[dict], folder: Path) -> list[str]:
     """Write the pictures and the older work of the task in `folder`. Return one line about each file."""
-    folder.mkdir(parents=True, exist_ok=True)
     lines = []
     for number, data in enumerate(store.pictures_of([row, *repeats]), 1):
         path = folder / f"{number}.{claude_cli.media_type(data).partition('/')[2]}"
@@ -153,7 +162,7 @@ def session_name(row: dict) -> str:
     return f"{row['id']} {title}"[:60].strip()
 
 
-def _read_rule(folder: Path) -> str:
+def read_rule(folder: Path) -> str:
     """Return the rule that lets a session read the files of the task. `--add-dir` asks the owner again at each start."""
     return f"Read({_place(folder)}/**)"
 
@@ -162,6 +171,21 @@ def _place(path: Path) -> str:
     """Return a full path in the form of a permission rule."""
     drive, _, rest = path.as_posix().rpartition(":/")
     return f"//{drive.lower()}/{rest}" if drive else f"/{rest}"
+
+
+def _ask_hook(folder: Path) -> list[str]:
+    """Return the arguments for the hooks that wait for the owner in the app and in Telegram. The settings of the owner do not
+    change. The dialogs also stay in the window of Claude Code."""
+    if not HOOK.is_file():
+        return []
+    hook = {"type": "command", "command": f'"{HOOK.as_posix()}" claude_code ask', "timeout": HOOK_SECONDS}
+    idle = [{"hooks": [{**hook, "asyncRewake": True}]}]  # This hook runs in the background, and its end can start a new turn.
+    settings = {"hooks": {"PermissionRequest": [{"matcher": "*", "hooks": [hook]}], "Stop": idle, "StopFailure": idle,
+                          "SessionStart": [{"matcher": "resume", **idle[0]}]},
+                "permissions": {"ask": ASK_FIRST}}
+    path = folder / "settings.json"
+    path.write_text(json.dumps(settings), encoding="utf-8")
+    return ["--settings", str(path)]
 
 
 def _stages(size: str, folder: Path) -> list[str]:
@@ -179,13 +203,13 @@ def open_task(store: Store, config, number: int, ask, say=lambda text: None, sta
     if not config.repo:
         raise RepoError("This task has no repository.")
     folder = store.folder / "tasks" / row["id"]
-    allowed = f"{_read_rule(folder)},Edit({_place(verify.work_file(folder))})"
-    command = [claude_cli.find_claude(), "--allowedTools", allowed, "--remote-control", session_name(row)]
+    folder.mkdir(parents=True, exist_ok=True)
+    allowed = f"{read_rule(folder)},Edit({_place(verify.work_file(folder))})"
+    command = [claude_cli.find_claude(), "--allowedTools", allowed, "--remote-control", session_name(row), *_ask_hook(folder)]
     size = row["draft"].get("size")
     if session := row["draft"].get("session"):
         # A session from before D-045 has no size, and it keeps its own model and rules.
         stages = _stages(size, folder) if size else []
-        folder.mkdir(parents=True, exist_ok=True)
         try:
             start([*command, *stages, "--resume", session], config.repo)
             return True

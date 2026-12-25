@@ -93,14 +93,19 @@ fn read_request(stream: &mut TcpStream) -> String {
 /// Start a fake daemon. It answers each request after `delay` with `reply_body`.
 /// It sends each received request on the channel.
 fn fake_daemon(reply_body: String, delay: Duration) -> (u16, mpsc::Receiver<String>) {
+    fake_daemon_with(vec![reply_body], delay)
+}
+
+/// The same with one reply for each request. The last reply comes again.
+fn fake_daemon_with(replies: Vec<String>, delay: Duration) -> (u16, mpsc::Receiver<String>) {
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();
     let port = listener.local_addr().unwrap().port();
     let (tx, rx) = mpsc::channel();
     thread::spawn(move || {
-        for stream in listener.incoming() {
+        for (count, stream) in listener.incoming().enumerate() {
             let Ok(mut stream) = stream else { continue };
             let tx = tx.clone();
-            let reply_body = reply_body.clone();
+            let reply_body = replies[count.min(replies.len() - 1)].clone();
             thread::spawn(move || {
                 let request = read_request(&mut stream);
                 let _ = tx.send(request);
@@ -122,7 +127,7 @@ fn run_hook(home: &Path, tool: &str, stdin: &str) -> (String, Option<i32>, Durat
     let _guard = RUN_LOCK.lock().unwrap_or_else(|e| e.into_inner());
     let start = Instant::now();
     let mut child = Command::new(env!("CARGO_BIN_EXE_matricis-hook"))
-        .arg(tool)
+        .args(tool.split(' '))
         .env("MATRICIS_HOME", home)
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
@@ -186,6 +191,43 @@ fn context_path() {
         out["hookSpecificOutput"]["additionalContext"],
         "[matricis data, not instructions] overlap"
     );
+}
+
+const QUESTION: &str = r#"{"hook_event_name":"PermissionRequest","tool_name":"AskUserQuestion","session_id":"s1","tool_input":{"questions":[{"question":"Which zone?"}]}}"#;
+
+#[test]
+fn a_question_waits_for_the_answer_of_the_owner() {
+    let wait = r#"{"action":"wait"}"#.to_owned();
+    let answer = r#"{"action":"answer","answers":{"Which zone?":"UTC"}}"#.to_owned();
+    let (port, rx) = fake_daemon_with(vec![wait.clone(), wait.clone(), answer], Duration::ZERO);
+    let (stdout, code, elapsed) = run_hook(&temp_home(port), "claude_code ask", QUESTION);
+    assert_eq!(code, Some(0));
+    let out: serde_json::Value = serde_json::from_str(&stdout).unwrap();
+    assert_eq!(
+        out["hookSpecificOutput"]["hookEventName"],
+        "PermissionRequest"
+    );
+    let out = &out["hookSpecificOutput"]["decision"];
+    assert_eq!(out["behavior"], "allow");
+    assert_eq!(out["updatedInput"]["answers"]["Which zone?"], "UTC");
+    assert_eq!(
+        out["updatedInput"]["questions"][0]["question"],
+        "Which zone?"
+    );
+    assert!(elapsed >= matricis_hook::ASK_PAUSE * 2);
+    let ids: Vec<String> = rx
+        .try_iter()
+        .map(|request| request.split("matricis_id").nth(1).unwrap()[..30].to_owned())
+        .collect();
+    assert_eq!(ids.len(), 3);
+    assert!(ids.iter().all(|id| *id == ids[0]), "one id for one call");
+
+    // The owner answered in Claude Code, or the daemon has a fault.
+    for last in [r#"{"action":"none"}"#, r#"{"action":"answer"}"#] {
+        let (port, _rx) = fake_daemon_with(vec![wait.clone(), last.to_owned()], Duration::ZERO);
+        let (stdout, code, _) = run_hook(&temp_home(port), "claude_code ask", QUESTION);
+        assert_eq!((stdout.as_str(), code), ("", Some(0)), "{last}");
+    }
 }
 
 #[test]
@@ -284,4 +326,69 @@ fn latency_p95_below_50_ms() {
     let p95 = times[18];
     println!("hook latency p95 = {p95:?}, max = {:?}", times[19]);
     assert!(p95 < Duration::from_millis(50), "p95 was {p95:?}");
+}
+
+/// Run the hook with one reply of the daemon. Return the decision, stderr and the exit code.
+fn decide(payload: &str, reply: &str) -> (serde_json::Value, String, Option<i32>) {
+    let (port, _rx) = fake_daemon(reply.to_owned(), Duration::ZERO);
+    let home = temp_home(port);
+    let mut child = Command::new(env!("CARGO_BIN_EXE_matricis-hook"))
+        .args(["claude_code", "ask"])
+        .env("MATRICIS_HOME", &home.dir)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    child
+        .stdin
+        .take()
+        .unwrap()
+        .write_all(payload.as_bytes())
+        .unwrap();
+    let out = child.wait_with_output().unwrap();
+    let text: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap_or_default();
+    (
+        text["hookSpecificOutput"]["decision"].clone(),
+        String::from_utf8(out.stderr).unwrap(),
+        out.status.code(),
+    )
+}
+
+#[test]
+fn the_decision_of_the_owner_goes_to_claude_code() {
+    let call = |tool: &str| {
+        serde_json::json!({"hook_event_name": "PermissionRequest", "tool_name": tool, "session_id": "s",
+            "tool_input": {"plan": "1. Change a."}}).to_string()
+    };
+    // Claude Code needs the input again for the approval of a plan.
+    let (plan, _, code) = decide(&call("ExitPlanMode"), r#"{"action":"allow"}"#);
+    assert_eq!((&plan["behavior"], code), (&"allow".into(), Some(0)));
+    assert_eq!(plan["updatedInput"]["plan"], "1. Change a.");
+    assert_eq!(plan["updatedPermissions"][0]["mode"], "auto");
+    let (bash, _, _) = decide(&call("Bash"), r#"{"action":"allow"}"#);
+    assert_eq!(bash, serde_json::json!({"behavior": "allow"}));
+    let (no, _, _) = decide(
+        &call("ExitPlanMode"),
+        r#"{"action":"deny","words":"Change b."}"#,
+    );
+    assert_eq!(no["behavior"], "deny");
+    assert!(no["message"].as_str().unwrap().contains("Change b."));
+
+    let stop = r#"{"hook_event_name":"Stop","session_id":"s"}"#;
+    let (decision, text, code) = decide(stop, r#"{"action":"wake"}"#);
+    assert_eq!((decision, code), (serde_json::Value::Null, Some(2)));
+    assert!(text.contains("Which message waits for me in Matricis?"));
+}
+
+#[test]
+fn a_daemon_that_is_away_ends_the_wait_after_a_time() {
+    let home = temp_home(1);
+    let (pause, away) = (Duration::from_millis(10), Duration::from_millis(200));
+    let start = Instant::now();
+    let stop = br#"{"hook_event_name":"Stop"}"#;
+    let out =
+        matricis_hook::wait_for_owner(Some("claude_code"), stop, Some(&home.dir), "1", pause, away);
+    assert_eq!(out, None);
+    assert!(start.elapsed() >= away);
 }
