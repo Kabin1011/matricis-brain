@@ -364,6 +364,7 @@ fn place(draft: &Draft, now: Option<&Now>) -> (&'static str, String) {
                 "waiting",
                 "Claude Code asks a question or asks for permission.".into(),
             ),
+            Some(Doing::Plan) => ("waiting", "The plan waits for your approval.".into()),
             Some(Doing::Limit) => ("waiting", "Claude Code is at the usage limit.".into()),
             Some(Doing::Failed) => ("waiting", "Claude Code stopped with an error.".into()),
             Some(Doing::Closed) => ("waiting", "The Claude Code window is closed.".into()),
@@ -397,6 +398,7 @@ fn summary(id: &str, draft: &Draft, bot: &Value, look: &Look) -> Value {
         "held": items(&bot["held"]).iter().find(|entry| entry["task"] == json!(id)),
         "note": note,
         "state": draft.state,
+        "size": draft.body["size"],
         "session": now.map(|now| now.view()),
         "changed": draft.changed,
     })

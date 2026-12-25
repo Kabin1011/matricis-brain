@@ -421,13 +421,51 @@ class HandoffTests(Base):
         folder = self.store.folder / "tasks" / "T-0001"
         self.assertEqual(command[:5], ["claude", "--allowedTools", handoff._read_rule(folder), "--remote-control", "T-0001 Đồng hồ bị trễ"])
         row, text = self.store.draft(1), command[-1]
-        self.assertEqual((command[5:-1], place), (["--session-id", row["draft"]["session"]], self.config.repo))
+        self.assertEqual((command[5:-1], place), ([*handoff._stages("small"), "--permission-mode", "plan", "--session-id", row["draft"]["session"]], self.config.repo))
         self.assertEqual((row["state"], (folder / "task.md").read_text(encoding="utf-8")), ("working", text))
         for part in ("# The clock is late", "- The new time", "> Tóm tắt: Đồng hồ bị trễ", "The task before the translation", "Do not push before I agree"):
             self.assertIn(part, text)
         self.assertEqual((folder / "1.png").read_bytes(), PNG)
         self.assertIn(str(folder / "1.png"), text)
         self.assertEqual(self.ask.calls, [], "only the translation uses a model")
+
+    def test_the_size_selects_the_model_and_the_subagents(self):
+        small, large = handoff._stages("small"), handoff._stages("large")
+        self.assertEqual((small[1], large[1], "--agents" in small), ("sonnet", "opus", False))
+        agents = json.loads(large[large.index("--agents") + 1])
+        for name in agents:
+            self.assertIn(f"`{name}`", large[-1])
+            self.assertNotIn(name, small[-1])
+        for rules in (small[-1], large[-1]):
+            self.assertNotRegex(rules, r"[{}]")
+            self.assertIn("Change no file before I approve it", rules)
+        # The daemon finds the stage "check" by this name.
+        self.assertIn("requirement-check", agents)
+        self.assertEqual([model.size({"done_when": ["x"] * n}) for n in (0, model.LARGE - 1, model.LARGE)], ["small", "small", "large"])
+
+    def test_the_owner_changes_the_size_and_an_old_session_keeps_its_model(self):
+        self.add()
+        self.assertEqual(self.store.draft(1)["draft"]["size"], "small")
+        self.store.set_size(1, "large")
+        self.open()
+        self.open()
+        for command, _ in self.started:
+            self.assertEqual(command[command.index("--model") + 1], "opus")
+        self.assertNotIn("--permission-mode", self.started[1][0], "the owner can have approved the plan already")
+        self.store.set_size(1, "small")
+        self.assertEqual(self.store.draft(1)["draft"]["size"], "large", "the session is open")
+        with self.store.db:
+            self.store.db.execute("UPDATE draft SET body=json_remove(body,'$.size')")
+        self.open()
+        self.assertNotIn("--model", self.started[2][0])
+
+    def test_a_task_of_an_older_version_gets_a_size(self):
+        self.add()
+        with self.store.db:
+            self.store.db.execute("UPDATE draft SET body=json_set(json_remove(body,'$.size'),'$.done_when',json(?))", (json.dumps(["x"] * model.LARGE),))
+        again = Store(self.store.folder)
+        self.addCleanup(again.close)
+        self.assertEqual(again.draft(1)["draft"]["size"], "large")
 
     def test_the_rule_to_read_the_files_has_the_form_of_claude_code(self):
         self.assertEqual(handoff._read_rule(PurePosixPath("/home/me/T-0001")), "Read(//home/me/T-0001/**)")
@@ -576,7 +614,7 @@ class RepeatTests(Base):
     def test_two_tasks_in_a_session_are_only_reported(self):
         self.read("x", extraction())
         for number in (1, 2):
-            self.store.start_work(number, "s")
+            self.store.start_work(number, "s", "small")
         self.ask.same = [match("T-0002", "T-0001")]
         self.assertEqual(self.compare(), ([], [], 1))
         self.assertEqual(self.states(), ["working"] * 2)
@@ -584,7 +622,7 @@ class RepeatTests(Base):
     def test_task_in_a_session_stays_and_an_older_draft_joins_it(self):
         self.read("x", extraction())
         self.read(BUG_FORM)
-        self.store.start_work(3, "s")
+        self.store.start_work(3, "s", "small")
         self.ask.same = [match("T-0001", "T-0003")]
         self.assertEqual(self.compare(), ([1], [], 0))
         self.assertEqual(self.states(), ["duplicate", "draft", "working"])

@@ -608,3 +608,78 @@ async fn a_task_shows_what_its_session_does() {
         );
     }
 }
+
+#[tokio::test]
+async fn a_task_shows_its_stage_and_the_plan() {
+    let mut app = app();
+    let conn = bot_db(&app.home.path);
+    add_draft(
+        &conn,
+        1,
+        "working",
+        json!({"title": "Clock", "session": "u", "size": "large"}),
+    );
+    let plan = "SECRET plan";
+    let steps = [
+        ("UserPromptSubmit", json!({}), "works", "plan", None),
+        (
+            "PreToolUse",
+            json!({"tool_name": "ExitPlanMode", "tool_input": {"plan": plan}}),
+            "plan",
+            "plan",
+            Some(plan),
+        ),
+        (
+            "Notification",
+            json!({"notification_type": "permission_prompt"}),
+            "plan",
+            "plan",
+            Some(plan),
+        ),
+        (
+            "PostToolUse",
+            json!({"tool_name": "ExitPlanMode"}),
+            "works",
+            "code",
+            Some(plan),
+        ),
+        (
+            "PreToolUse",
+            json!({"tool_name": "Agent", "tool_input": {"subagent_type": "plan-review"}}),
+            "works",
+            "code",
+            Some(plan),
+        ),
+        (
+            "PreToolUse",
+            json!({"tool_name": "Agent", "tool_input": {"subagent_type": "requirement-check"}}),
+            "works",
+            "check",
+            Some(plan),
+        ),
+        ("Stop", json!({}), "waits", "check", Some(plan)),
+    ];
+    for (name, more, state, stage, plan) in steps {
+        hook(&app, name, more).await;
+        let task = app.get("/v0/ui/tasks/1").await;
+        let session = &task["session"];
+        assert_eq!(
+            (&session["state"], &session["stage"], &session["plan"]),
+            (&json!(state), &json!(stage), &json!(plan)),
+            "{name}"
+        );
+        assert_eq!(task["size"], "large");
+        assert_eq!(
+            task["note"] == "The plan waits for your approval.",
+            state == "plan"
+        );
+    }
+    // After a new start, the event log says that the owner approved the plan. A new event keeps this stage.
+    let state = matricisd::init_state(&app.home.path).unwrap();
+    state.set_intake_dir(app.home.path.clone());
+    app.router = matricisd::api::app(state);
+    hook(&app, "UserPromptSubmit", json!({})).await;
+    let task = app.get("/v0/ui/tasks/1").await;
+    assert_eq!(task["session"]["stage"], "code");
+    assert_eq!(task["session"]["plan"], Value::Null);
+}

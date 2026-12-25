@@ -9,6 +9,8 @@ import sqlite3
 import time
 from pathlib import Path
 
+import model
+
 _SCHEMA = """
 CREATE TABLE IF NOT EXISTS item(
   id INTEGER PRIMARY KEY, update_id INTEGER UNIQUE, text TEXT NOT NULL, picture BLOB,
@@ -37,6 +39,10 @@ CREATE TABLE IF NOT EXISTS setting(name TEXT PRIMARY KEY, value TEXT NOT NULL);
 KEEP_RESULTS_SECONDS = 14 * 86400
 
 
+def _body(draft: dict) -> str:
+    return json.dumps({**draft, "size": model.size(draft)})
+
+
 class Store:
     def __init__(self, folder: Path):
         folder.mkdir(parents=True, exist_ok=True)
@@ -44,6 +50,9 @@ class Store:
         self.db = sqlite3.connect(folder / "intake.db")
         self.db.row_factory = sqlite3.Row
         self.db.executescript(_SCHEMA)
+        with self.db:  # A task from before D-045 that is not in a session has no size.
+            for row in self.db.execute("SELECT id, body FROM draft WHERE state='draft' AND json_extract(body,'$.size') IS NULL").fetchall():
+                self.db.execute("UPDATE draft SET body=? WHERE id=?", (_body(json.loads(row["body"])), row["id"]))
 
     def close(self) -> None:
         self.db.close()
@@ -129,7 +138,7 @@ class Store:
             self.db.executemany("UPDATE item SET batch=? WHERE id=?", [(batch, item) for item in items])
             return [self.db.execute(
                 "INSERT INTO draft(batch,state,body,quotes,changed) VALUES(?,'draft',?,?,?)",
-                (batch, json.dumps(body), json.dumps(quotes), now)).lastrowid for body, quotes in drafts]
+                (batch, _body(body), json.dumps(quotes), now)).lastrowid for body, quotes in drafts]
 
     def draft(self, number: int) -> dict | None:
         row = self.db.execute(
@@ -267,11 +276,16 @@ class Store:
                                    (state, time.time(), number, json.dumps(old)))
         return done.rowcount == 1
 
-    def start_work(self, number: int, session: str) -> None:
+    def start_work(self, number: int, session: str, size: str) -> None:
         """Keep the session of Claude Code that does the task."""
         with self.db:
-            self.db.execute("UPDATE draft SET state='working', body=json_set(body,'$.session',?), changed=? "
-                            "WHERE id=? AND state IN ('draft','working')", (session, time.time(), number))
+            self.db.execute("UPDATE draft SET state='working', body=json_set(body,'$.session',?,'$.size',?), changed=? "
+                            "WHERE id=? AND state IN ('draft','working')", (session, size, time.time(), number))
+
+    def set_size(self, number: int, size: str) -> None:
+        """The owner selected the size of a task that is not in a session."""
+        with self.db:
+            self.db.execute("UPDATE draft SET body=json_set(body,'$.size',?) WHERE id=? AND state='draft'", (size, number))
 
     def pictures_of(self, rows: list[dict]) -> tuple[bytes, ...]:
         """Return the pictures of tasks. A form names its own ones. A chat gives all its pictures to each of its tasks."""
@@ -292,7 +306,7 @@ class Store:
             new = self.db.execute(
                 "INSERT INTO draft(batch,state,body,quotes,replaces,changed) "
                 "SELECT batch,'draft',?,coalesce(?,quotes),id,? FROM draft WHERE id=?",
-                (json.dumps(body), json.dumps(quotes) if quotes else None, time.time(), number)).lastrowid
+                (_body(body), json.dumps(quotes) if quotes else None, time.time(), number)).lastrowid
             self._move_repeats(number, new)
             # A split must also hold for the new version.
             self.db.execute("UPDATE draft SET body=json_insert(body,'$.not_same[#]',?) WHERE EXISTS("
