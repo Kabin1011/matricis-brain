@@ -47,8 +47,21 @@ shows the model and the reason. The owner can still change the model in the sess
 The rules are few (D-047). The session decides how it works, also if it starts more subagents. The rules only say that a new
 subagent reads the code again. An instruction of the owner in the session is above these rules.
 
-The page shows a stage when there is a proof of it: "Code" starts at the approval of the plan (a hook), and "Check" starts
+The page shows a stage when there is a proof of it: "Work" starts at the approval of the plan (a hook), and "Check" starts
 when the author gives its work to the separate check.
+
+## The record of the task
+
+The stages above are gates of the owner. They do not say where the work is. The session says this itself (D-052). Before each
+end of a turn it writes `tasks/T-xxxx/work.json`: where the task is, what a person must do and how to see that it is done, and
+the proof. Matricis shows these words, and it adds only facts that it can see itself:
+
+| The owner sees | From |
+|---|---|
+| "Next: Owner: Add credits at the provider" | The first open action of the record |
+| "Ready to push.", and the button "Push" | Git: the task has a commit that no remote has |
+| "Check again" | An open action, and no commit to push. The same session looks again and continues |
+| "Done" | Always. The session does not close a task |
 
 "Open again" opens the same session. If Claude Code does not have it any more, a new session starts.
 
@@ -56,7 +69,7 @@ when the author gives its work to the separate check.
 
 The author must not judge its own work (D-050). The steps:
 
-1. The author commits its work and writes `tasks/T-xxxx/work.json`: the folder, the commit before the work, the answers of
+1. The author commits its work and writes the record. It also has the folder, the commit before the work, the answers of
    the owner, and a safe command that starts the product. The prompt permits this one file outside the repository.
 2. The bot looks for a new file each second. It accepts only a folder and a commit of the repository of the task.
 3. The bot starts `claude -p` (Sonnet) in this folder, without a window. The session is new. It gets the task, the answers
@@ -67,6 +80,10 @@ The author must not judge its own work (D-050). The steps:
    is a fault. The model does not say "passed" itself. "Cannot tell" does not fail the check, but the owner sees it.
 6. The first faults go back to the author by themselves. The author repairs the real ones and writes the file again. After
    the second check, or after 60 minutes without a new file, the owner gets the result.
+
+Without a commit, the check is different: it gets the conclusion of the author and its proof, and tries to prove that the
+conclusion is wrong. It uses no browser. In the trial, this cost 0.12 to 0.23 USD. A new record with the same commit, notes and
+conclusion starts no check, so a push does not cost a second one.
 
 Limits of the session: auto mode of Claude Code (a classifier examines each command), no `git push` and no `git commit`, no
 connector of the owner, 45 minutes, and 5 USD at API prices. The browser is Edge without a window, with an empty profile. It
@@ -204,7 +221,7 @@ Limits:
   and the rules of the stages (D-045).
 - The folder `tasks/T-xxxx` in the data folder of the bot, for the pictures and `task.md`.
 - The rules of the system prompt: ask where to work if the folder has old code or other changes, ask about unclear points,
-  show a plan and wait for the approval, run the tests of the change, write `work.json`, and do not push and do not change
+  show a plan and wait for the approval, run the tests of the change, keep the record `work.json`, and do not push and do not change
   production before the owner agrees.
 - In the first message: the words of the requester are data, and the language of code and commits is ASD-STE100.
 - If a different task of the same repository is in a session, the first message names it.

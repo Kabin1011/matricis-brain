@@ -166,13 +166,34 @@ class SessionsTest(unittest.TestCase):
             self.show(waits(report, verify=verify))
             self.assertNotIn("Push", self.last()[1])
             self.assertEqual(self.phone.button(self.store, "1:push"), "closed", "there is nothing to push")
-        self.show(waits(report, verify={"state": "passed", "commits": 1}))
+        action = {"who": "Owner", "what": "Run the migration <b>", "seen": "The table has rows"}
+        self.show(waits(report, verify={"state": "passed", "code": True, "commits": 1, "waits": [action]}))
+        self.assertIn("1. Owner: Run the migration &lt;b&gt;", self.last()[0], "a task can need a push and an action")
+        self.assertNotIn("Check again", self.last()[1])
+        self.assertEqual(self.phone.button(self.store, "1:again"), "closed")
         self.press("Push")
         self.assertEqual(self.orders(), [("1", {"do": "say", "text": "The owner says: " + sessions.PUSH})])
         lost = {**waits(None), "session": {"ask": None, "message": {"text": "The owner says: go", "lost": True}}}
         self.show(lost)
         self.show(lost)
         self.assertEqual(sum("chưa nhận tin" in values.get("text", "") for _, values in self.api.calls), 1)
+
+    def test_owner_did_the_open_action_of_a_task_without_a_commit(self):
+        action = {"who": "", "what": "Add credits", "seen": "The log has no 429"}
+        verify = {"state": "runs", "code": False, "commits": 0, "waits": [action], "summary": "S"}
+        self.show(waits(ask("1", "report", "No quota."), verify=verify))
+        self.assertEqual(self.api.calls, [], "the check of the conclusion runs")
+        self.show(waits(ask("1", "report", "No quota."), verify={**verify, "state": "failed"}))
+        self.assertIn(cards.DOUBT_STATE["failed"], self.last()[0])
+        self.assertIn("1. Add credits", self.last()[0])
+        self.assertNotIn("Push", self.last()[1])
+        self.press("Check again")
+        self.assertEqual(self.orders(), [("1", {"do": "say", "text": "The owner says: " + sessions.AGAIN})])
+
+    def test_the_page_says_the_same_words_as_the_bot(self):
+        page = (Path(sessions.__file__).resolve().parents[2] / "crates/matricisd/ui/tasks.html").read_text(encoding="utf-8")
+        for words in (sessions.AGAIN, sessions.PUSH):
+            self.assertIn(words, page)
 
     def test_a_decision_that_does_not_arrive_comes_back(self):
         item = waits(ask("1", "plan", "1. Change a."), stage="plan")

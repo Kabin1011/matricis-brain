@@ -1,11 +1,11 @@
 # How Matricis can know the state of a task
 
-Status: proposal of 25 Dec 2026. The owner has not decided. Nothing of it is built.
+Status: the owner selected this proposal on 25 Dec 2026 (D-052). `proto/intake/verify.py` has it.
 
 ## Problem
 
 T-0003 ended without a change of code. The agent said correctly who must act next, but only in the text of its report.
-Matricis had no field for this. It started no separate check, and it offered "Push" without a commit. PR 27 repairs the button only.
+Matricis had no field for this. It started no separate check, and it offered "Push" without a commit. PR 27 repaired the button only.
 
 ## What other work shows
 

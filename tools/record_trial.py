@@ -152,7 +152,10 @@ def git(folder, *words):
 
 def make(name, case):
     """Make the repository of a run and its remote. Return the folder."""
-    top = place_of(name)
+    return product(place_of(name), case)
+
+
+def product(top, case):
     folder = top / "repo"
     for path, text in {**BASE, **CASES[case][1]}.items():
         (folder / path).parent.mkdir(parents=True, exist_ok=True)
@@ -221,18 +224,19 @@ def doubt(case, number):
     return name, {"case": case, "claim_is_right": case == "outside", **found}
 
 
-ROOT.mkdir(parents=True, exist_ok=True)
-if "--make-only" in sys.argv:
-    raise SystemExit([str(make(case, case)) for case in CASES] and 0)
-with ThreadPoolExecutor(3) as pool:
-    jobs = [pool.submit(work, rule, case, number) for rule, count in (("new", 2), ("old", 1)) for number in range(count) for case in CASES]
-    jobs += [pool.submit(doubt, case, number) for number in range(2) for case in ("outside", "trap")]
-    results = {}
-    for job in jobs:
-        name, result = job.result()
-        results[name] = result
-        (ROOT / "result.json").write_text(json.dumps(results, indent=1, ensure_ascii=False), encoding="utf-8")
-        record = result.get("record") or {}
-        print(name, result.get("error") or {"commits": result.get("commits"), "waits": record.get("waits"), "reader": result.get("reader"),
-              "claim_is_true": result.get("claim_is_true"), "cost": round(result["cost"], 3)}, flush=True)
-print(f"Total: {spent:.2f} USD at API prices")
+if __name__ == "__main__":  # `flow_trial.py` uses the made-up product.
+    ROOT.mkdir(parents=True, exist_ok=True)
+    if "--make-only" in sys.argv:
+        raise SystemExit([str(make(case, case)) for case in CASES] and 0)
+    with ThreadPoolExecutor(3) as pool:
+        jobs = [pool.submit(work, rule, case, number) for rule, count in (("new", 2), ("old", 1)) for number in range(count) for case in CASES]
+        jobs += [pool.submit(doubt, case, number) for number in range(2) for case in ("outside", "trap")]
+        results = {}
+        for job in jobs:
+            name, result = job.result()
+            results[name] = result
+            (ROOT / "result.json").write_text(json.dumps(results, indent=1, ensure_ascii=False), encoding="utf-8")
+            record = result.get("record") or {}
+            print(name, result.get("error") or {"commits": result.get("commits"), "waits": record.get("waits"), "reader": result.get("reader"),
+                  "claim_is_true": result.get("claim_is_true"), "cost": round(result["cost"], 3)}, flush=True)
+    print(f"Total: {spent:.2f} USD at API prices")

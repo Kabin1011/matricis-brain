@@ -109,15 +109,49 @@ class CheckTests(CheckBase):
         self.write(number, notes="The hour 25 is correct.")
         found = self.check(number)
         self.assertEqual((found["state"], len(self.told), self.calls[1]["work"]["notes"]), ("failed", 1, "The hour 25 is correct."))
+        test_intake.git(self.repo, "commit", "-q", "--allow-empty", "-m", "third")
         self.write(number)  # The owner asked for a change, so this is new work.
         self.assertEqual((self.check(number)["state"], len(self.told)), ("runs", 2))
 
-    def test_a_work_without_a_commit_says_that_there_is_nothing_to_push(self):
-        number, self.results = self.add(), [result()]
-        self.write(number, base=repo.git(self.repo, "rev-parse", "HEAD"))
+    def test_a_conclusion_without_a_commit_gets_a_check_that_doubts_it(self):
+        number, self.results = self.add(), [result("met", "cannot tell"), result(faults=["The index has rows."])]
+        head = repo.git(self.repo, "rev-parse", "HEAD")
+        action = {"who": "Owner", "what": "Add credits", "seen": "No 429 in the log"}
+        self.write(number, base=head, now="The provider has no quota.", waits=[action], proof=["fill.log:2"])
         found = self.check(number)
-        self.assertEqual((found["state"], found["commits"]), ("passed", 0))
-        self.assertIn("nothing to push", found["summary"])
+        self.assertEqual((found["state"], found["code"], found["commits"], found["waits"]), ("passed", False, 0, [action]))
+        self.assertEqual(found["items"][0]["text"], "The provider has no quota.")
+        self.assertIn("1 of 2 points confirmed, 1 not confirmed.", found["summary"])
+        for part in ("Try to prove that its conclusion is wrong", "Add credits", "fill.log:2", "# Clock"):
+            self.assertIn(part, self.calls[0]["text"])
+        self.write(number, base=head, now="The provider has quota, but the index is empty.", waits=[])
+        self.assertEqual((self.check(number)["state"], len(self.calls)), ("runs", 2), "a new conclusion gets a new check")
+        self.check(number)
+        self.assertIn("The index has rows.", self.told[0][1])
+        self.write(number, base=head)
+        self.assertIn('in the field "now"', self.check(number)["summary"])
+
+    def test_a_push_needs_no_second_check_and_git_takes_the_button_away(self):
+        number, self.results = self.add(), [result()]
+        self.write(number, now="Committed.", waits=[])
+        self.assertEqual(self.check(number)["commits"], 1)
+        other = self.root / "origin.git"
+        test_intake.git(self.root, "init", "-q", "--bare", str(other))
+        test_intake.git(self.repo, "remote", "add", "origin", str(other))
+        test_intake.git(self.repo, "push", "-q", "origin", "HEAD:refs/heads/work")
+        self.assertEqual(self.check(number)["commits"], 1, "the bot does not ask git each second")
+        self.now += verify.COUNT_SECONDS
+        self.assertEqual(self.check(number)["commits"], 0)
+        self.write(number, now="Pushed.", waits=["Deploy main"])
+        found = self.check(number)
+        self.assertEqual((found["now"], found["waits"], found["state"]), ("Pushed.", [{"who": "", "what": "Deploy main", "seen": ""}], "passed"))
+        self.assertEqual(len(self.calls), 1, "the commit is the same")
+
+    def test_an_action_in_a_strange_form_does_not_stop_the_task(self):
+        self.assertEqual(verify._waits(None), [])
+        self.assertEqual(verify._waits("Deploy"), [{"who": "", "what": "Deploy", "seen": ""}])
+        self.assertEqual([one["what"] for one in verify._waits([{"who": "x"}, {"what": 5}, {"what": "y" * 9999}])], ["5", "y" * verify.LONGEST_WAIT])
+        self.assertEqual(len(verify._waits(["x"] * 99)), verify.MOST_WAITS)
 
     def test_the_owner_gets_the_faults_when_the_author_does_nothing(self):
         number, self.results = self.add(), [result(good=False)]
@@ -156,7 +190,7 @@ class CheckTests(CheckBase):
         first, second = self.calls
         self.assertEqual((first["session"], second["again"], second["text"]), (second["session"], True, verify.CONTINUE))
         for text in ("Not checked. ValueError: x", "Not checked. It broke."):
-            self.write(number)
+            self.write(number, notes=text)
             found = self.check(number)
             self.assertEqual((found["state"], found["summary"]), ("error", text))
 
@@ -191,7 +225,7 @@ class CheckTests(CheckBase):
         number, self.results = self.add(), [ends_of_lines, change]
         self.write(number)
         self.assertNotIn("changed during the check", self.check(number)["summary"], "a built file with other ends of lines")
-        self.write(number)
+        self.write(number, notes="Look again.")
         self.assertIn("changed during the check", self.check(number)["summary"])
 
     def test_the_model_does_not_decide_the_state(self):
@@ -214,14 +248,14 @@ class BotCheckTests(test_intake.BotBase):
         folder = self.store.folder / "tasks" / "T-0001"
         folder.mkdir(parents=True)
         (folder / "task.md").write_text("Do it.\n\n# Clock", encoding="utf-8")
-        verify.work_file(folder).write_text(json.dumps({"folder": str(path), "base": repo.git(path, "rev-parse", "HEAD")}), encoding="utf-8")
+        verify.work_file(folder).write_text(json.dumps({"folder": str(path), "base": repo.git(path, "rev-parse", "HEAD"), "now": "No quota."}), encoding="utf-8")
         with mock.patch.object(verify, "LOOK_SECONDS", 0.05), \
                 mock.patch.object(sessions, "to_session", lambda store, number, text: not told.append((number, text))), \
                 mock.patch.object(verify.Checker, "_session", lambda *_: (result("not met"), {"cost_usd": 1})):
             end = time.time() + 20
             self.run_until(lambda: told or time.time() > end)
         self.assertEqual(len(told), 1)
-        self.assertIn("Not met: The clock is new", told[0][1])
+        self.assertIn("Not met: No quota.", told[0][1])
 
 
 FAKE = """import json, sys, time

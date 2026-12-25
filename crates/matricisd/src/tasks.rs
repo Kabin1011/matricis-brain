@@ -20,6 +20,8 @@ const MAX_ERRANDS: usize = 50;
 const MAX_TALKS: usize = 30;
 /// A session that works and gives no sign for this time can be stopped. Claude Code stops most commands after 10 minutes.
 const QUIET_MINUTES: i64 = 10;
+/// Characters of an open action in the list of the tasks.
+const MAX_ACTION: usize = 160;
 /// Time that a read waits for the bot, in milliseconds.
 const BUSY_MS: u64 = 500;
 /// The bot writes the time each 15 s. After this time without a new value, the bot does not run.
@@ -403,6 +405,7 @@ fn place(draft: &Draft, now: Option<&Now>) -> (&'static str, String) {
         items(&draft.body["missing"]).len(),
         items(&draft.body["questions"]).len(),
     );
+    let next = next_step(&draft.body["verify"]);
     match draft.state.as_str() {
         "draft" if empty > 0 => (
             "waiting",
@@ -431,6 +434,9 @@ fn place(draft: &Draft, now: Option<&Now>) -> (&'static str, String) {
             ),
             None => ("working", "In a Claude Code session.".into()),
             Some(Doing::Works) => ("working", "Claude Code works.".into()),
+            Some(Doing::Waits | Doing::Closed) if next.is_some() => {
+                ("waiting", next.unwrap_or_default())
+            }
             Some(Doing::Waits) => ("waiting", "Claude Code waits for your answer.".into()),
             Some(Doing::Asks) => (
                 "waiting",
@@ -451,6 +457,32 @@ fn place(draft: &Draft, now: Option<&Now>) -> (&'static str, String) {
         "approved" => ("closed", "Closed in an older version.".into()),
         other => ("closed", other.to_owned()),
     }
+}
+
+/// Return what the owner does next, from the record of the session and from git (`verify.py`). There is no fixed list of
+/// results: the session says in its own words what a person must do.
+fn next_step(verify: &Value) -> Option<String> {
+    let pushes = verify["commits"].as_i64().unwrap_or(0) > 0;
+    match verify["state"].as_str()? {
+        "failed" => return Some("The independent check found faults.".into()),
+        "runs" => return None,
+        "passed" if pushes => return Some("Ready to push.".into()),
+        _ if pushes => return Some("Ready to push, but not checked.".into()),
+        _ => {}
+    }
+    let action = items(&verify["waits"]).first()?;
+    let (who, what) = (
+        action["who"].as_str().unwrap_or(""),
+        action["what"].as_str()?,
+    );
+    let text = if who.is_empty() {
+        what.to_owned()
+    } else {
+        format!("{who}: {what}")
+    };
+    let short: String = text.chars().take(MAX_ACTION).collect();
+    let dots = if short.len() < text.len() { "..." } else { "" };
+    Some(format!("Next: {short}{dots}"))
 }
 
 /// True while a separate session checks the work (`verify.py`) and the author waits. Its check has a time limit.

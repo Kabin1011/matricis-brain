@@ -701,6 +701,47 @@ async fn a_task_shows_its_stage_and_the_plan() {
     set("passed");
     assert_eq!(app.get("/v0/ui/tasks/1").await["column"], "waiting");
 
+    // The record of the session says what a person must do. Git says if there is something to push.
+    let action = json!({"who": "Owner", "what": "Add credits at the provider", "seen": ""});
+    let long = json!({"who": "", "what": "é".repeat(500)});
+    for (verify, note) in [
+        (
+            json!({"state": "passed", "commits": 0, "waits": [action]}),
+            "Next: Owner: Add credits at the provider".to_owned(),
+        ),
+        (
+            json!({"state": "passed", "commits": 2, "waits": [action]}),
+            "Ready to push.".into(),
+        ),
+        (
+            json!({"state": "error", "commits": 1}),
+            "Ready to push, but not checked.".into(),
+        ),
+        (
+            json!({"state": "failed", "commits": 0, "waits": [action]}),
+            "The independent check found faults.".into(),
+        ),
+        (
+            json!({"state": "passed", "commits": 0, "waits": [long]}),
+            format!("Next: {}...", "é".repeat(160)),
+        ),
+        (
+            json!({"state": "passed", "commits": 0, "waits": "wrong"}),
+            "Claude Code waits for your answer.".into(),
+        ),
+    ] {
+        conn.execute(
+            "UPDATE draft SET body = json_set(body, '$.verify', json(?1))",
+            [verify.to_string()],
+        )
+        .unwrap();
+        let task = app.get("/v0/ui/tasks/1").await;
+        assert_eq!(
+            (&task["column"], &task["note"]),
+            (&json!("waiting"), &json!(note))
+        );
+    }
+
     // After a new start, the event log says that the owner approved the plan. A new event keeps this stage.
     let state = matricisd::init_state(&app.home.path).unwrap();
     state.set_intake_dir(app.home.path.clone());
