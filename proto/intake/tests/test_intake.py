@@ -420,9 +420,10 @@ class HandoffTests(Base):
         self.assertTrue(self.open())
         [(command, place)] = self.started
         folder = self.store.folder / "tasks" / "T-0001"
-        self.assertEqual(command[:5], ["claude", "--allowedTools", handoff._read_rule(folder), "--remote-control", "T-0001 Đồng hồ bị trễ"])
+        self.assertEqual(command[:5], ["claude", "--allowedTools", f"{handoff._read_rule(folder)},Edit({handoff._place(folder / 'work.json')})",
+                                       "--remote-control", "T-0001 Đồng hồ bị trễ"])
         row, text = self.store.draft(1), command[-1]
-        self.assertEqual((command[5:-1], place), ([*handoff._stages("small"), "--permission-mode", "plan", "--session-id", row["draft"]["session"]], self.config.repo))
+        self.assertEqual((command[5:-1], place), ([*handoff._stages("small", folder), "--permission-mode", "plan", "--session-id", row["draft"]["session"]], self.config.repo))
         self.assertEqual((row["state"], (folder / "task.md").read_text(encoding="utf-8")), ("working", text))
         for part in ("# The clock is late", "- The new time", "> Tóm tắt: Đồng hồ bị trễ", "The task before the translation"):
             self.assertIn(part, text)
@@ -431,9 +432,10 @@ class HandoffTests(Base):
         self.assertEqual(self.ask.calls, [], "only the translation uses a model")
 
     def test_the_size_selects_the_model_and_the_subagents(self):
-        small, large = handoff._stages("small"), handoff._stages("large")
+        folder = Path("/tasks/T-0001")
+        small, large = handoff._stages("small", folder), handoff._stages("large", folder)
         self.assertEqual((small[1], large[1], "--agents" in small), ("sonnet", "opus", False))
-        self.assertEqual(handoff._stages("medium"), ["--model", "opus", *small[2:]])
+        self.assertEqual(handoff._stages("medium", folder), ["--model", "opus", *small[2:]])
         agents = json.loads(large[large.index("--agents") + 1])
         for name in agents:
             self.assertIn(f"`{name}`", large[-1])
@@ -442,8 +444,7 @@ class HandoffTests(Base):
             self.assertNotRegex(rules, r"[{}]")
             self.assertIn("Change no file before I approve it", rules)
             self.assertIn("Do not push, and do not change production or its data, before I agree", rules)
-        # The daemon finds the stage "check" by this name.
-        self.assertIn("requirement-check", agents)
+            self.assertIn(str(folder / "work.json"), rules)
         self.assertEqual([model.size({"done_when": ["x"] * n}) for n in (0, model.LARGE - 1, model.LARGE)], ["small", "small", "large"])
         self.assertEqual([model.size({"done_when": ["x"] * n, "important": True}) for n in (1, model.LARGE)], ["medium", "large"])
 

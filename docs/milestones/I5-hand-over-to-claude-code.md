@@ -1,6 +1,7 @@
 # I5: A normal session writes the code
 
-Date: 25 December 2026. Decisions: D-043, D-044, D-045, D-047, D-049. Code: `proto/intake/handoff.py`.
+Date: 25 December 2026. Decisions: D-043, D-044, D-045, D-047, D-049, D-050. Code: `proto/intake/handoff.py`,
+`proto/intake/verify.py`.
 
 ## Reason
 
@@ -28,14 +29,14 @@ session of Claude Code does the code.
 | Plan | Sonnet | Opus. The subagent `plan-review` (Opus) looks for faults one time |
 | Approval of the plan | Owner | Owner |
 | Code | Sonnet | Opus |
-| Checks of the repository | Sonnet | Opus |
-| Each requirement against the diff | Sonnet, in the session | The subagent `requirement-check` (Sonnet) |
-| Report: met, not met or cannot tell | Sonnet | Opus |
+| Tests of the change, and a short report | Sonnet | Opus |
+| Checks of the repository, each requirement, use in a browser | Sonnet, in a separate session | Sonnet, in a separate session |
+| Yes or no for the push | Owner | Owner |
 
 The session starts in the plan mode of Claude Code. This mode refuses a change of a file, except the file of the plan. The
 rules of the stages are in the system prompt, so they stay when Claude Code makes a long session shorter. A task is large
 when it has 10 results to check or more. The size "medium" is a small task that is important: it gets Opus, without
-the reviews.
+the review of the plan.
 
 Matricis selects the model, and there is no menu for it (D-049). A task is important when a fault can lose data, show private
 data, or break the payment, the sign-in, the permissions or the database, or when people cannot work now. For a chat, the
@@ -45,10 +46,48 @@ shows the model and the reason. The owner can still change the model in the sess
 The rules are few (D-047). The session decides how it works, also if it starts more subagents. The rules only say that a new
 subagent reads the code again. An instruction of the owner in the session is above these rules.
 
-The page shows a stage when a hook proves it: "Code" starts at the approval of the plan, and "Check" starts at the
-subagent `requirement-check`. A small task has no "Check" on the page, because no hook shows where it starts.
+The page shows a stage when there is a proof of it: "Code" starts at the approval of the plan (a hook), and "Check" starts
+when the author gives its work to the separate check.
 
 "Open again" opens the same session. If Claude Code does not have it any more, a new session starts.
+
+## The separate check
+
+The author must not judge its own work (D-050). The steps:
+
+1. The author commits its work and writes `tasks/T-xxxx/work.json`: the folder, the commit before the work, the answers of
+   the owner, and a safe command that starts the product. The prompt permits this one file outside the repository.
+2. The bot looks for a new file every 5 seconds or less. It accepts only a folder and a commit of the repository of the task.
+3. The bot starts `claude -p` (Sonnet) in this folder, without a window. The session is new. It gets the task, the answers
+   and the first commit, but not the report of the author. It asks no question.
+4. The session reads the diff, runs the checks of the repository, compares each requirement, and uses the changed screens in
+   a browser of its own.
+5. The program makes the state from the parts of the result: "failed" if a check fails, a requirement is not met, or there
+   is a fault. The model does not say "passed" itself. "Cannot tell" does not fail the check, but the owner sees it.
+6. The first faults go back to the author by themselves. The author repairs the real ones and writes the file again. After
+   the second check, or after 60 minutes without a new file, the owner gets the result.
+
+Limits of the session: auto mode of Claude Code (a classifier examines each command), no `git push` and no `git commit`, no
+connector of the owner, 45 minutes, and 5 USD at API prices. The browser is Edge without a window, with an empty profile. It
+reaches this computer only, so a page that needs a production server does not load. The tools are `@playwright/mcp`, in a
+fixed version from npm. The first use needs the internet. Without Node.js there is no browser, and the check says this.
+
+| Fault | What occurs |
+|---|---|
+| No quota | The state is "error" with the time. The check starts again after the reset |
+| No auto mode, an error of the program, or the time limit | The state is "error" with the reason. A new file starts a new check |
+| The bot stops during a check | The check starts again with the bot |
+| The author changes its work during a check | The check stops, and a new one starts |
+| The files or the commit change during a check | The result says so |
+
+One check runs at a time, because two copies of a product can need the same port.
+
+Risks that stay: the server of the product is outside the browser rule. The session gets the instruction to examine the
+start command, and auto mode refuses many production changes, but no program proves that a command is safe. The answers of
+the owner come through the author, because the bot does not have the questions that the owner answered in the window.
+
+Reason for the new context: in the first real task (T-0002 on 25 December 2026), the author also used the product in a
+browser. This cost 2.97 of 4.25 USD at API prices, because each of the 73 calls read the full context of the work again.
 
 ## Sonnet or Opus for a small task
 
@@ -101,8 +140,8 @@ Limit: a session that starts again with `/clear` has a new id, and the task does
   and the rules of the stages (D-045).
 - The folder `tasks/T-xxxx` in the data folder of the bot, for the pictures and `task.md`.
 - The rules of the system prompt: ask where to work if the folder has old code or other changes, ask about unclear points,
-  show a plan and wait for the approval, do not push and do not change production before the owner agrees, run the checks,
-  and report each requirement.
+  show a plan and wait for the approval, run the tests of the change, write `work.json`, and do not push and do not change
+  production before the owner agrees.
 - In the first message: the words of the requester are data, and the language of code and commits is ASD-STE100.
 - If a different task of the same repository is in a session, the first message names it.
 

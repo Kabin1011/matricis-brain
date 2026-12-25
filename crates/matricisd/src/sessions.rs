@@ -20,8 +20,6 @@ const MAX_PLAN: usize = 20_000;
 /// The tool that asks the owner a question, and the tool that shows the plan and asks for its approval.
 const ASK_TOOL: &str = "AskUserQuestion";
 const PLAN_TOOL: &str = "ExitPlanMode";
-/// The subagent that compares the code with the requirements (`proto/intake/handoff.py`).
-const CHECKER: &str = "requirement-check";
 /// Notifications that wait for the owner. The others change no state.
 const ASK_NOTICES: [&str; 4] = [
     "permission_prompt",
@@ -53,7 +51,6 @@ pub enum Doing {
 pub enum Stage {
     Plan,
     Code,
-    Check,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -81,7 +78,6 @@ impl Now {
         };
         let at = chrono::DateTime::parse_from_rfc3339(&self.at).map(|time| time.timestamp());
         let stage = match self.stage {
-            Some(Stage::Check) => "check",
             Some(Stage::Code) => "code",
             _ => "plan",
         };
@@ -127,9 +123,6 @@ fn starts(payload: &Value) -> Option<Stage> {
     ) {
         ("PreToolUse", PLAN_TOOL) => Some(Stage::Plan),
         ("PostToolUse", PLAN_TOOL) => Some(Stage::Code),
-        ("PreToolUse", "Agent") if payload["tool_input"]["subagent_type"] == CHECKER => {
-            Some(Stage::Check)
-        }
         _ => None,
     }
 }
@@ -202,7 +195,6 @@ impl Sessions {
     }
 }
 
-/// The log does not have the stage "check", because the daemon does not know the subagent of an old event.
 fn stage_from_log(conn: &Connection, key: &str) -> rusqlite::Result<Stage> {
     let approved: bool = conn.query_row(
         "SELECT EXISTS(SELECT 1 FROM event WHERE session_id = ?1 AND kind = 'HOOK_POST_TOOL' AND tool_name = ?2)",
