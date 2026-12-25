@@ -113,7 +113,13 @@ sessions do not have it.
 
 Tried on Linux with Claude Code 2.1.358 and a stand-in for the model: an answer from the page was in the session after
 0.5 s, and "Answer in Claude Code" showed the question after 0.4 s. When the daemon stopped, the session showed the
-question by itself. Not tried: Windows, the phone, and a real model.
+question by itself.
+
+Tried one time on Windows with a real model (2026-12-25). A script used the daemon, the bot and a Claude Code session,
+apart from the installed app. The question was in the daemon 6.7 s after the script started to wait. The answer was in the
+session, word for word, and the next question came 3.2 s later. After the hand back, the question left the daemon in
+0.4 s. Not tried on Windows: the buttons of the page, the look of the question in the window after the hand back, the
+return after 5 minutes, and the phone.
 
 Limits: a question that Claude writes as normal text has no form in the app. A session that was opened before this version
 gets the hook after "Open again". The filter for permissions knows three words only.
