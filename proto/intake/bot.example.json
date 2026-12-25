@@ -1,5 +1,6 @@
 {
   "form_url": "",
+  "limit_usd": 2.5,
   "repos": {
     "my-repository": {
       "repo": "",
@@ -8,8 +9,7 @@
       "setup": [],
       "generate": [],
       "check": [],
-      "when": {},
-      "browser": {}
+      "when": {}
     }
   }
 }

@@ -2,8 +2,10 @@
 
 The call uses the sign-in of Claude Code, so it draws from the plan limits. It needs no API key.
 The chat text and the pictures are untrusted. For this reason no call gets a tool that runs a command.
-The steps before the approval of a plan get no tools, or Read, Grep and Glob only. The build step also gets
-Edit and Write, in its own folder. A call for an errand can reach the web or Notion, but then it reads no files.
+Most calls get no tools, or Read, Grep and Glob only. The session of a task also has Edit and Write, in its own folder.
+Claude Code refuses these two until the owner approves the plan. The list of tools stays the same for the whole
+session, because a different list makes the prompt cache useless. A call for an errand can reach the web or Notion, but
+then it reads no files.
 """
 from __future__ import annotations
 
@@ -23,7 +25,16 @@ PICTURES = {b"\x89PNG": "image/png", b"\xff\xd8\xff": "image/jpeg", b"GIF8": "im
 
 
 class ClaudeError(Exception):
-    """The command failed or gave no usable result."""
+    """The command failed or gave no usable result. `cost_usd` is the cost of the session until then."""
+    cost_usd = 0.0
+
+
+class BudgetError(ClaudeError):
+    """The call reached its limit of cost."""
+
+
+class SessionLost(ClaudeError):
+    """Claude Code does not have the session any more, for example because it removes old ones."""
 
 
 class LimitError(ClaudeError):
@@ -42,6 +53,15 @@ class Reach:
     denied: tuple[str, ...] = ()  # The model does not see these tools.
     settings: dict = field(default_factory=dict)
     server: str = ""  # Connector of claude.ai that the call needs.
+
+
+@dataclass(frozen=True)
+class Turn:
+    """One turn of a session that stays open between the calls."""
+    session: str
+    resume: bool
+    budget_usd: float  # For this turn only. Claude Code does not count the turns before it.
+    unread: tuple[str, ...] = ()  # Paths that the session must not read, for example build output.
 
 
 WEB = Reach(tools="WebSearch,WebFetch", allowed=("WebSearch", "WebFetch"))
@@ -67,10 +87,13 @@ def user_message(text: str, pictures: list[bytes]) -> str:
 
 
 def command(exe: str, model: str, system_file: str, schema: dict, tools: str, reach: Reach | None = None,
-            settings_file: str = "") -> list[str]:
+            settings_file: str = "", turn: Turn | None = None, write: bool = False) -> list[str]:
     limits = ["--restricted", "--strict-mcp-config"]
-    if tools == WRITE_TOOLS:
-        limits += ["--permission-mode", "acceptEdits"]
+    keep = ["--no-session-persistence"]
+    if turn:
+        # Without "acceptEdits", nobody can permit a change of a file, so Claude Code refuses it.
+        limits += ["--settings", settings_file, *(["--permission-mode", "acceptEdits"] if write else [])]
+        keep = ["--resume" if turn.resume else "--session-id", turn.session, "--max-budget-usd", f"{turn.budget_usd:.2f}"]
     if reach:
         tools = reach.tools
         limits = ["--restricted", "--strict-mcp-config"] if not reach.server else []
@@ -79,8 +102,13 @@ def command(exe: str, model: str, system_file: str, schema: dict, tools: str, re
         limits += ["--allowedTools", ",".join(reach.allowed)] if reach.allowed else []
         limits += ["--disallowedTools", ",".join(reach.denied)] if reach.denied else []
     return [exe, "-p", "--model", model, "--system-prompt-file", system_file,
-            "--json-schema", json.dumps(schema), "--tools", tools, *limits, "--disable-slash-commands", "--no-session-persistence",
+            "--json-schema", json.dumps(schema), "--tools", tools, *limits, "--disable-slash-commands", *keep,
             "--input-format", "stream-json", "--output-format", "stream-json", "--verbose"]
+
+
+def _spent(error: ClaudeError, final: dict | None) -> ClaudeError:
+    error.cost_usd = (final or {}).get("total_cost_usd") or 0.0
+    return error
 
 
 def parse(output: str) -> tuple[dict, dict]:
@@ -96,15 +124,17 @@ def parse(output: str) -> tuple[dict, dict]:
         elif isinstance(event, dict) and event.get("type") == "rate_limit_event":
             info = event.get("rate_limit_info") or {}
             refused = info if info.get("status") == "rejected" else None
+    if final and final.get("subtype") == "error_max_budget_usd":
+        raise _spent(BudgetError("The session reached its limit of cost."), final)
     text = str((final or {}).get("result"))
     if (final is None or final.get("is_error")) and (refused or _LIMIT.search(text)):
         kind = str((refused or {}).get("rateLimitType", "")) + ("" if refused else text.lower())
         family = next((name for name in ("opus", "sonnet") if name in kind), "")
-        raise LimitError(text[:300] if final else "The plan has no quota.", (refused or {}).get("resetsAt"), family)
+        raise _spent(LimitError(text[:300] if final else "The plan has no quota.", (refused or {}).get("resetsAt"), family), final)
     if final is None:
         raise ClaudeError("The command gave no result line.")
     if final.get("is_error") or not isinstance(final.get("structured_output"), dict):
-        raise ClaudeError(f"The command gave no structured result: {str(final.get('result'))[:300]}")
+        raise _spent(ClaudeError(f"The command gave no structured result: {str(final.get('result'))[:300]}"), final)
     usage = final.get("usage", {})
     stats = {
         "cost_usd": final.get("total_cost_usd", 0), "turns": final.get("num_turns", 0),
@@ -162,23 +192,34 @@ def find_claude() -> str:
 
 
 def ask(system: str, text: str, pictures: list[bytes], schema: dict, *, model: str = "sonnet",
-        folder: Path | None = None, write: bool = False, timeout: int = 900, reach: Reach | None = None) -> tuple[dict, dict]:
+        folder: Path | None = None, write: bool = False, timeout: int = 900, reach: Reach | None = None,
+        turn: Turn | None = None) -> tuple[dict, dict]:
     """Run one call. With `folder`, the call can read the files in this folder. With `write`, it can change them.
+
+    With `turn`, the call is a part of a session. Its cost in the statistics is the cost of the full session until now.
 
     With `reach`, the call can use the web or a connector, and the statistics have its tool calls in "trace".
     """
     exe = find_claude()
-    tools = (WRITE_TOOLS if write else READ_TOOLS) if folder else ""
+    tools = (WRITE_TOOLS if turn else READ_TOOLS) if folder else ""
+    settings = reach.settings if reach else {}
+    env = None
+    if turn:
+        settings = {"permissions": {"deny": [f"Read(./{path.strip('/')}/**)" for path in turn.unread]}}
+        # The owner answers after some minutes or hours. One hour of cache costs 60 % more for each write, and the cache
+        # is cold most of the time in any case.
+        env = dict(os.environ, CLAUDE_CODE_PROMPT_CACHE_TTL="5m")
     with tempfile.TemporaryDirectory() as scratch:
         system_file = Path(scratch, "system.txt")
         system_file.write_text(system, encoding="utf-8")
         settings_file = Path(scratch, "settings.json")
-        settings_file.write_text(json.dumps(reach.settings if reach else {}), encoding="utf-8")
+        settings_file.write_text(json.dumps(settings), encoding="utf-8")
         # Without this variable, the call starts before the connector is ready, and the tools are then missing.
-        env = dict(os.environ, MCP_CONNECTION_NONBLOCKING="0") if reach and reach.server else None
+        if reach and reach.server:
+            env = dict(os.environ, MCP_CONNECTION_NONBLOCKING="0")
         try:
             done = subprocess.run(
-                command(exe, model, str(system_file), schema, tools, reach, str(settings_file)),
+                command(exe, model, str(system_file), schema, tools, reach, str(settings_file), turn, write),
                 input=user_message(text, pictures).encode("utf-8"), capture_output=True,
                 timeout=timeout, cwd=folder or scratch, env=env)
         except subprocess.TimeoutExpired as error:
@@ -188,8 +229,11 @@ def ask(system: str, text: str, pictures: list[bytes], schema: dict, *, model: s
         calls = trace(output, reach.server) if reach else []
         result, stats = parse(output)
         return result, dict(stats, trace=calls) if reach else stats
-    except LimitError:
+    except (LimitError, BudgetError):
         raise
     except ClaudeError as error:
         detail = done.stderr.decode("utf-8", errors="replace").strip()[:300]
-        raise ClaudeError(f"{error} {detail}".strip()) from error
+        lost = turn and "No conversation found" in f"{error} {detail}"
+        new = (SessionLost if lost else ClaudeError)(f"{error} {detail}".strip())
+        new.cost_usd = error.cost_usd
+        raise new from error

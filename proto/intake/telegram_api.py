@@ -40,14 +40,13 @@ class Api:
         reply = json.loads(self._open(f"bot{self._token}/{method}", json.dumps(values).encode(), http_timeout))
         return reply["result"]
 
-    def send_file(self, chat_id: int, name: str, data: bytes, kind: str = "document", caption: str = "") -> None:
+    def send_file(self, chat_id: int, name: str, data: bytes) -> None:
         mark = secrets.token_hex(16)
         head = (f'--{mark}\r\nContent-Disposition: form-data; name="chat_id"\r\n\r\n{chat_id}\r\n'
-                f'--{mark}\r\nContent-Disposition: form-data; name="caption"\r\n\r\n{caption}\r\n'
-                f'--{mark}\r\nContent-Disposition: form-data; name="{kind}"; filename="{name}"\r\n'
-                f'Content-Type: {"image/png" if kind == "photo" else "text/plain; charset=utf-8"}\r\n\r\n')
+                f'--{mark}\r\nContent-Disposition: form-data; name="document"; filename="{name}"\r\n'
+                'Content-Type: text/plain; charset=utf-8\r\n\r\n')
         body = head.encode() + data + f"\r\n--{mark}--\r\n".encode()
-        self._open(f"bot{self._token}/send{kind.capitalize()}", body, 60, f"multipart/form-data; boundary={mark}")
+        self._open(f"bot{self._token}/sendDocument", body, 60, f"multipart/form-data; boundary={mark}")
 
     def download(self, file_id: str) -> bytes:
         info = self.call("getFile", file_id=file_id)

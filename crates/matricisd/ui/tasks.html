@@ -74,7 +74,7 @@
 .facts span { display: inline-flex; align-items: center; gap: 6px; min-width: 0; }
 
 /* The way of a task: five stops on one line. The text below a stop tells who has the task now. */
-.steps { display: grid; grid-template-columns: repeat(5, minmax(min-content, 1fr)); margin: 32px 0 0; padding: 0; list-style: none; color: var(--muted); overflow-wrap: normal; }
+.steps { display: grid; grid-template-columns: repeat(4, minmax(min-content, 1fr)); margin: 32px 0 0; padding: 0; list-style: none; color: var(--muted); overflow-wrap: normal; }
 .steps li { position: relative; padding: 28px 12px 0 0; }
 .steps li::before { content: ""; position: absolute; top: 0; left: 0; width: 20px; height: 20px; border: 2px solid var(--control); border-radius: 50%; }
 .steps li:not(:last-child)::after { content: ""; position: absolute; top: 9px; left: 26px; right: 6px; height: 2px; border-radius: 1px; background: var(--raised); }
@@ -366,7 +366,7 @@ function ago(seconds) {
   const minutes = Math.max(0, Math.round(Date.now() / 60000 - seconds / 60));
   return minutes < 1 ? "less than 1 min" : minutes < 90 ? minutes + " min" : minutes < 48 * 60 ? Math.round(minutes / 60) + " h" : Math.round(minutes / 1440) + " days";
 }
-const DOING = { read: "Reads new messages", compare: "Looks for repeated tasks", revise: "Changes a task", research: "Reads the code", plan: "Writes a plan", review: "Looks for faults in a plan", build: "Changes the code", check: "Runs the checks", verify: "Compares the code with the requirements", browser: "Uses the changed part in a browser", report: "Writes the report", research_web: "Searches the web", notion: "Prepares changes for Notion", write: "Writes to Notion" };
+const DOING = { read: "Reads new messages", compare: "Looks for repeated tasks", revise: "Changes a task", plan: "Reads the code and writes a plan", build: "Changes the code", check: "Runs the checks", research_web: "Searches the web", notion: "Prepares changes for Notion", write: "Writes to Notion" };
 function botState(bot) {
   if (bot.state === "not_set_up") return ["attention", "The bot has no settings", "In the menu of the Matricis icon beside the clock, select Bot settings."];
   if (bot.state === "stopped") return ["problem", "Does not run", bot.error || "Start the bot in the menu of the Matricis icon beside the clock."];
@@ -447,9 +447,9 @@ const LOST_MS = 30000;
 const orders = new Map();   // Key of a task: the last order and its result.
 let answering = null;       // The open questions of the task stay the same element for the same reason.
 let composer = null;        // The text box stays the same element, so a redraw does not remove the text.
-// Work that has no quota. The bot keeps the finished steps, and the owner starts it again.
-const HELD_STEPS = { intake: "reading", research: "research", plan: "plan", review: "review of the plan", build: "implementation", verify: "verification", browser: "browser test" };
-const quota = held => held.until * 1000 > Date.now() ? "No agent has quota for the " + (HELD_STEPS[held.step] || held.step) + ". Expected again: " + when(held.until) + ". The finished steps stay." : "Quota can be back. Continue when you want.";
+// Work that has no quota, or a session at its limit. The bot keeps the work, and the owner starts it again.
+const HELD_STEPS = { intake: "reading", task: "session of the task" };
+const quota = held => held.spent ? "The session used " + held.spent.toFixed(2) + " USD at API prices and stopped at its limit. Its work stays. Continue permits " + held.limit.toFixed(2) + " USD more." : held.until * 1000 > Date.now() ? "No agent has quota for the " + (HELD_STEPS[held.step] || held.step) + ". Expected again: " + when(held.until) + ". The finished steps stay." : "Quota can be back. Continue when you want.";
 const orderKey = task => task ? task.id : "";
 const ASKED = ["build", "push", "pr", "write", "trust"];
 function give(task, action, number, { note = "", name = orderKey(task), repo = "", kind = "", answers = null, asked = null } = {}) {
@@ -509,7 +509,7 @@ function choices(task) {
   };
   const empty = many(draft.missing).length > 0;
   return {
-    number: task.number, next: go ? ["go", "Continue"] : empty ? null : ["plan", task.held ? "Continue the plan" : "Research and plan"], reject: ["reject", "Reject"],
+    number: task.number, next: go ? ["go", "Continue"] : empty ? null : ["plan", task.held ? "Continue the plan" : "Plan"], reject: ["reject", "Reject"],
     repo: true, more: [draft.same ? ["join", "Join to " + draft.same.id] : null, empty ? null : ["approve", "Save as a task file only"]].filter(Boolean),
     note: ["correct", empty ? "Fill in an empty field" : "Say what to change in this task", "Send", empty ? draft.missing[0] + ": ..." : ""],
   };
@@ -650,13 +650,13 @@ function drawAdd() {
 function stage(task) {
   const state = task.plan_state;
   const failed = !task.step && state === "waiting" && task.built;
-  const working = { research: 1, plan: 2, review: 2, build: 3, check: 3, verify: 3, browser: 3, report: 3 }[task.step];
-  const now = working ?? (failed ? 3 : { waiting: 2, running: 3, built: 4, pushed: 5, rejected: 3 }[state] ?? (task.column === "closed" ? 1 : 0));
+  const working = { plan: 1, build: 2, check: 2 }[task.step];
+  const now = working ?? (failed ? 2 : { waiting: 1, running: 2, built: 3, pushed: 4, rejected: 2 }[state] ?? (task.column === "closed" ? 1 : 0));
   return { now, failed, stopped: state === "rejected" || (!state && task.column === "closed") };
 }
 function stages(task, style) {
   const { now, failed, stopped } = stage(task);
-  const kinds = ["Intake", "Research", "Plan", "Implement", "Push"].map((name, index) =>
+  const kinds = ["Intake", "Plan", "Implement", "Push"].map((name, index) =>
     [name, index < now ? "done" : index > now || stopped ? "" : failed ? "failed" : task.column === "working" ? "works" : "now"]);
   if (style === "mini") return el("span", { class: "mini", "aria-hidden": "true" }, kinds.map(([, kind]) => el("i", { class: kind })));
   const words = { now: "Your turn", works: "The bot works", failed: "Did not pass" };
@@ -809,6 +809,7 @@ function result(data) {
       const line = [icon(check.passed ? "check" : "cross", check.passed ? "good" : "bad"), el("code", null, check.command), el("span", { class: check.passed ? "good" : "bad" }, check.passed ? "Pass" : "Fail")];
       return check.passed || !check.output ? el("div", { class: "card check" + (check.passed ? "" : " fail") }, el("div", null, line)) : el("details", { class: "card check fail" }, el("summary", null, line), el("pre", null, check.output));
     })) : null,
+    cards("Reported by the session. No other agent checked this", many(data.requirements).map(item => card(...VERIFIED[item.state] || VERIFIED.cannot_tell, item.id + ". " + item.evidence))),
     data.verification ? cards("Verified by a different agent", [
       ...many(data.verification.requirements).map(item => card(...VERIFIED[item.state] || VERIFIED.cannot_tell, item.id + ". " + item.evidence)),
       ...many(data.verification.problems).map(item => card("alert", item.effect === "minor" ? "maybe" : "fail", item.problem + " " + item.evidence))]) : null,
@@ -987,7 +988,7 @@ function drawQuestions(view) {
       button("Match", !botRuns || matching, () => { const words = replyBox.value.trim(); if (!words) { replyBox.focus(); return; } give({ id: "match" }, "match", 0, { note: words, name: "" }); orders.get("match").note = replyBox; }, "next")) : null,
     matching ? el("p", { class: "muted", role: "status" }, "The bot puts the reply below the questions.") : null, orderText(asked), result,
     form.box,
-    app ? el("div", { class: "row" }, button("Send " + plural(some, "answer") + " only", busy || !some, () => send("")), button("Send, then research and plan", busy || !some, () => send("plan"), "next")) : null,
+    app ? el("div", { class: "row" }, button("Send " + plural(some, "answer") + " only", busy || !some, () => send("")), button("Send, then plan", busy || !some, () => send("plan"), "next")) : null,
     sent.length ? null : orderText(order),
   ] : [el("h3", null, "All open questions"), sent.length ? sent : el("p", null, "No task has an open question."), sent.length ? null : orderText(order)]);
 }

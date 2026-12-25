@@ -11,7 +11,7 @@ from unittest import mock
 
 import test_errands as errand_base
 import test_intake as base
-from test_intake import BUG_FORM, draft, extraction, git, grounding, plan, research
+from test_intake import BUG_FORM, draft, extraction, git, grounding, plan
 
 import agents
 import board
@@ -167,7 +167,7 @@ class QuestionTests(TalkBase):
         self.assertEqual([key["callback_data"] for row in end["reply_markup"]["inline_keyboard"] for key in row], ["qplan:d1", "qsend:d1", "q:d1:1", "qreview:0"])
         self.assertEqual(self.ask.calls, [], "no model for the questions")
 
-        self.step("qplan:d1", grounding(0), research(), plan())
+        self.step("qplan:d1", grounding(0), plan())
         note = self.ask.calls[0]["text"]
         self.assertIn("Question: Bỏ trang cũ hay thay?\nAnswer: Thay bằng trang mới", note)
         self.assertIn("Question: Ai được xem?\nAnswer: You decide.", note)
@@ -219,7 +219,7 @@ class QuestionTests(TalkBase):
     def test_answers_to_a_plan_make_a_new_plan(self):
         self.task(draft(questions=[]))
         first = dict(plan(), questions=[question("Múi giờ nào?", "Sydney", "Hà Nội")])
-        self.step("plan:1", research(), first)
+        self.step("plan:1", first)
         self.assertEqual(self.keys()[:2], ["q:p1:0", "drop:1"])
         self.tap("qpick:p1:0:0")
         self.assertIn("qsend:p1", self.keys())
@@ -461,7 +461,7 @@ class AnswerTests(TalkBase):
         state = self.talk.calls[0]["input"]["state"]
         self.assertEqual(state["open"][0]["state"], talk.NEXT["answer"])
         self.assertEqual(state["open"][0]["buttons"], [
-            "Answer 2 questions", "Research and plan", "Save task only", "Reject", "Questions for requester", "Change repository"])
+            "Answer 2 questions", "Plan", "Save task only", "Reject", "Questions for requester", "Change repository"])
         self.assertEqual(state["open"][0]["details"]["open_questions"], [item["text"] for item in TWO])
         self.assertIsNone(self.talk.calls[0]["folder"])
 
@@ -562,7 +562,7 @@ class AnswerTests(TalkBase):
         self.task()
         self.task()
         self.send("so T-0001 với T-0002 giúp tôi được không?")
-        self.answer(reply("Bấm \"Research and plan\".", kind="request", tasks=["T-0001"]))
+        self.answer(reply("Bấm \"Plan\".", kind="request", tasks=["T-0001"]))
         self.assertEqual((self.store.waiting_count(), self.store.draft(1)["state"], self.keys()[0]), (0, "draft", "card:d1"))
 
     def test_owner_selects_the_repository(self):
@@ -650,8 +650,8 @@ class AnswerTests(TalkBase):
                     break
                 time.sleep(0.05)
             seen.put("Đang nghiên cứu." in self.texts())
-            return research()
-        self.ask.results = [slow, plan()]
+            return plan()
+        self.ask.results = [slow]
         self.talk.results = [reply("Đang nghiên cứu.")]
         self.run_until(lambda: self.store.plan(1) is not None)
         self.assertTrue(seen.get(timeout=1))

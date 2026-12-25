@@ -1,8 +1,8 @@
 """Run the local `codex exec` command with pictures and a JSON schema. Standard library only.
 
 The call uses the sign-in of Codex, so it draws from the plan limits. It needs no API key.
-Codex has no option that removes its shell. Its sandbox limits the shell: it can read files, it has no network, and
-it can write only in the folder of the build step. This is weaker than the tools of `claude_cli`.
+Codex has no option that removes its shell. Its sandbox limits the shell: it can read files, but it has no network and
+it cannot write. This is weaker than the tools of `claude_cli`.
 """
 from __future__ import annotations
 
@@ -38,10 +38,10 @@ def reset_time(text: str, now: float) -> float | None:
     return None
 
 
-def command(exe: str, model: str, folder: Path, schema: Path, answer: Path, pictures: list[Path], write: bool) -> list[str]:
+def command(exe: str, model: str, folder: Path, schema: Path, answer: Path, pictures: list[Path]) -> list[str]:
     return [exe, "exec", "--json", "--ephemeral", "--ignore-user-config", "--skip-git-repo-check",
             "-c", 'approval_policy="never"',
-            "--sandbox", "workspace-write" if write else "read-only", "-C", str(folder),
+            "--sandbox", "read-only", "-C", str(folder),
             "--output-schema", str(schema), "-o", str(answer), *(["-m", model] if model else []),
             *[part for picture in pictures for part in ("-i", str(picture))], "-"]
 
@@ -90,7 +90,7 @@ def find_codex() -> str:
 
 
 def ask(system: str, text: str, pictures: list[bytes], schema: dict, *, model: str = "",
-        folder: Path | None = None, write: bool = False, timeout: int = 900) -> tuple[dict, dict]:
+        folder: Path | None = None, timeout: int = 900) -> tuple[dict, dict]:
     """Run one call. The options are the same as in `claude_cli.ask`."""
     exe, start = find_codex(), time.time()
     with tempfile.TemporaryDirectory() as scratch:
@@ -101,7 +101,7 @@ def ask(system: str, text: str, pictures: list[bytes], schema: dict, *, model: s
         for number, data in enumerate(pictures):
             files.append(root / f"{number}.{media_type(data).partition('/')[2]}")
             files[-1].write_bytes(data)
-        call = command(exe, model, folder or root / "work", root / "schema.json", root / "answer.json", files, write)
+        call = command(exe, model, folder or root / "work", root / "schema.json", root / "answer.json", files)
         try:
             done = subprocess.run(call, input=f"{system}\n\n# Input\n\n{text}".encode(), capture_output=True,
                                   timeout=timeout, cwd=folder or root / "work")

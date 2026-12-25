@@ -1,7 +1,7 @@
 """One controlled language for all agents: ASD-STE100 Simplified Technical English. Standard library only.
 
-A task can start in Vietnamese. `translate` writes it in English one time, before the research. `enforce` examines the
-texts that a step wrote, and one call writes the faulty ones again.
+A task can start in Vietnamese. `translate` writes it in English one time, before the session of the task reads it. The
+session gets the same rules in its prompt. No second agent reads its texts, so no call writes them again.
 `faults` is a program check of a part of the standard: length of a sentence, verb forms and some words that are not
 approved. The full dictionary has a copyright and is not here, so a text without a fault can still break the standard.
 The meaning is more important than the words: a new text that lost a number, a name or a "not" is not used.
@@ -14,7 +14,6 @@ import re
 import unicodedata
 
 import model
-from claude_cli import ClaudeError
 
 RULES = """Write in ASD-STE100 Simplified Technical English:
 - One instruction in each sentence, 20 words or fewer. A sentence that describes something has 25 words or fewer.
@@ -41,11 +40,7 @@ SCHEMA = model._object({
     "unclear": model._TEXTS,
 })
 
-LONG, SHORT = 25, 20  # Words in a sentence that describes, and in an instruction.
-INSTRUCTIONS = ("title", "change", "check")
-# Not a sentence of an agent: a name, a path, a quote of the task, the output of a command, or a text for a person.
-SKIP = ("id", "path", "file", "files", "source", "command", "output", "state", "effect", "size", "type", "requirement",
-        "questions", "owner", "reply", "actions", "folder", "error")
+LONG = 25  # Words in a sentence that describes.
 # The program gives a hint, because the correct word depends on the meaning.
 WORDS = {
     "should": '"must" for a rule, or "can" for a possibility', "shall": '"must"', "would": '"will", or the present tense',
@@ -76,14 +71,14 @@ def is_foreign(text: str) -> bool:
     return any(letter.isalpha() and not letter.isascii() for letter in _QUOTED.sub(" ", text))
 
 
-def faults(text: str, longest: int = LONG) -> list[str]:
+def faults(text: str) -> list[str]:
     """Return the rules that the text breaks. Quotes and code do not count."""
     plain = _QUOTED.sub("X", unicodedata.normalize("NFC", text))
     found = ["It is not all in English, or a quote has no quotation marks."] if is_foreign(text) else []
     for sentence in re.split(r"[.!?:;](?:\s|$)|\n", plain):
         count = len(re.findall(r"\w[\w'’./-]*", sentence))
-        if count > longest:
-            found.append(f"A sentence has {count} words. The limit is {longest}. It starts with: {' '.join(sentence.split()[:5])}")
+        if count > LONG:
+            found.append(f"A sentence has {count} words. The limit is {LONG}. It starts with: {' '.join(sentence.split()[:5])}")
     found += [f"Not approved: {word}. Use {WORDS[word]}." for word in dict.fromkeys(_WORD.findall(plain))]
     found += [f"Contraction: {word}." for word in dict.fromkeys(_CONTRACTION.findall(plain))]
     found += [f"Not a simple tense: {match[0]}." for match in _PROGRESSIVE.finditer(plain)
@@ -120,9 +115,9 @@ def translate(task: dict, ask, typed: bool) -> tuple[dict, list[str], list[dict]
     `typed` is true when a person wrote a part of the task. The program cannot see if a text without accents is English.
     """
     places = list(_places(task))
-    if not typed and not any(faults(text) for _, text, _ in places):
+    if not typed and not any(faults(text) for _, text in places):
         return task, [], []
-    texts, done, unclear, stats = {number: text for number, (_, text, _) in enumerate(places)}, {}, [], []
+    texts, done, unclear, stats = {number: text for number, (_, text) in enumerate(places)}, {}, [], []
     open_ones = [{"id": number, "text": text, "longest_sentence": LONG, "faults": []} for number, text in texts.items()]
     for _ in range(2):
         new, doubts, used = _write(ask, open_ones)
@@ -138,7 +133,7 @@ def translate(task: dict, ask, typed: bool) -> tuple[dict, list[str], list[dict]
         if not open_ones:
             break
     result, warnings = copy.deepcopy(task), []
-    for number, (path, text, _) in enumerate(places):
+    for number, (path, text) in enumerate(places):
         _put(result, path, done.get(number, text))
         if number not in done or is_foreign(done[number]):
             warnings.append(f"This part of the task is not in English: {text[:120]}")
@@ -149,48 +144,18 @@ def translate(task: dict, ask, typed: bool) -> tuple[dict, list[str], list[dict]
     return result, warnings, stats
 
 
-def _places(value, path: tuple = (), longest: int = LONG):
-    """Return each text in a result: its place, the text and the limit for a sentence."""
+def _places(value, path: tuple = ()):
+    """Return each text in a task: its place and the text. A path and the type of the task are not sentences."""
     if isinstance(value, str):
         if value.strip():
-            yield path, value, longest
-    elif isinstance(value, dict):
-        for key, item in value.items():
-            if key not in SKIP:
-                yield from _places(item, (*path, key), SHORT if key in INSTRUCTIONS else LONG)
-    elif isinstance(value, list):
-        for index, item in enumerate(value):
-            yield from _places(item, (*path, index), longest)
+            yield path, value
+    elif isinstance(value, (dict, list)):
+        for key, item in value.items() if isinstance(value, dict) else enumerate(value):
+            if key not in ("path", "type"):
+                yield from _places(item, (*path, key))
 
 
 def _put(value, path: tuple, text: str) -> None:
     for key in path[:-1]:
         value = value[key]
     value[path[-1]] = text
-
-
-def enforce(value, ask) -> tuple[object, dict, list[dict]]:
-    """Examine all texts of a result, and write the faulty ones again with one call.
-
-    Return the result, the numbers of the check, and the statistics. A text that is still faulty stays as it was: a
-    fault in the style must not stop the work.
-    """
-    places = list(_places(value))
-    bad = {number: found for number, (_, text, longest) in enumerate(places) if (found := faults(text, longest))}
-    count = {"texts": len(places), "rewritten": 0, "open": len(bad)}
-    if not bad:
-        return value, count, []
-    try:
-        new, _, used = _write(ask, [{"id": number, "text": places[number][1], "longest_sentence": places[number][2],
-                                     "faults": found} for number, found in bad.items()])
-    except ClaudeError:
-        return value, count, []
-    result = copy.deepcopy(value)
-    for number, text in new.items():
-        path, before, longest = places[number]
-        left = faults(text, longest)
-        if len(left) < len(bad[number]) and not lost(before, text) and bool(_NOT.search(before)) <= bool(_NOT.search(text)):
-            _put(result, path, text)
-            count["rewritten"] += 1
-            count["open"] -= not left
-    return result, count, [used]
