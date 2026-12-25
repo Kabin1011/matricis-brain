@@ -7,6 +7,7 @@
 //!   For this reason, the page does not get the fields `request` and `before` of an errand.
 //! - The bot can be older than this program. A missing file or a missing `errand` table is not an error.
 
+use crate::sessions::{Doing, Now};
 use rusqlite::{Connection, OpenFlags, OptionalExtension};
 use serde_json::{json, Value};
 use std::path::Path;
@@ -20,6 +21,9 @@ const MAX_TALKS: usize = 30;
 const BUSY_MS: u64 = 500;
 /// The bot writes the time each 15 s. After this time without a new value, the bot does not run.
 const ALIVE_S: f64 = 60.0;
+
+/// Find what a session does now, by its id.
+pub type Look<'a> = dyn Fn(&str) -> Option<Now> + 'a;
 
 struct Draft {
     number: i64,
@@ -336,7 +340,7 @@ fn count(number: usize, one: &str, many: &str) -> String {
 }
 
 /// Return the column of the board and one line that says what the task waits for.
-fn place(draft: &Draft) -> (&'static str, String) {
+fn place(draft: &Draft, now: Option<&Now>) -> (&'static str, String) {
     let (empty, open) = (
         items(&draft.body["missing"]).len(),
         items(&draft.body["questions"]).len(),
@@ -351,8 +355,19 @@ fn place(draft: &Draft) -> (&'static str, String) {
             count(open, "question for you", "questions for you"),
         ),
         "draft" => ("waiting", "Ready for Claude Code.".into()),
-        // The bot does not see the session. The owner says when the task is done.
-        "working" => ("working", "In a Claude Code session.".into()),
+        // The owner says when the task is done. A session that waits needs the owner.
+        "working" => match now.map(|now| now.doing) {
+            None => ("working", "In a Claude Code session.".into()),
+            Some(Doing::Works) => ("working", "Claude Code works.".into()),
+            Some(Doing::Waits) => ("waiting", "Claude Code waits for your answer.".into()),
+            Some(Doing::Asks) => (
+                "waiting",
+                "Claude Code asks a question or asks for permission.".into(),
+            ),
+            Some(Doing::Limit) => ("waiting", "Claude Code is at the usage limit.".into()),
+            Some(Doing::Failed) => ("waiting", "Claude Code stopped with an error.".into()),
+            Some(Doing::Closed) => ("waiting", "The Claude Code window is closed.".into()),
+        },
         "done" => ("closed", "Done".into()),
         "rejected" => ("closed", "Rejected".into()),
         "approved" => ("closed", "Closed in an older version.".into()),
@@ -360,12 +375,16 @@ fn place(draft: &Draft) -> (&'static str, String) {
     }
 }
 
-fn summary(id: &str, draft: &Draft, bot: &Value) -> Value {
+fn summary(id: &str, draft: &Draft, bot: &Value, look: &Look) -> Value {
+    let now = (draft.state == "working")
+        .then_some(&draft.body["session"])
+        .and_then(Value::as_str)
+        .and_then(look);
     let work = &bot["work"];
     let step = work["step"].as_str().filter(|_| work["id"] == json!(id));
     let (column, note) = match step {
         Some(step) => ("working", step_text(step).to_owned()),
-        None => place(draft),
+        None => place(draft, now.as_ref()),
     };
     json!({
         "number": draft.number,
@@ -378,12 +397,13 @@ fn summary(id: &str, draft: &Draft, bot: &Value) -> Value {
         "held": items(&bot["held"]).iter().find(|entry| entry["task"] == json!(id)),
         "note": note,
         "state": draft.state,
+        "session": now.map(|now| now.view()),
         "changed": draft.changed,
     })
 }
 
 /// Return the tasks for the board, newest first. `available` is false if the bot has no data yet.
-pub fn list(folder: &Path) -> Result<Value, String> {
+pub fn list(folder: &Path, look: &Look) -> Result<Value, String> {
     let Some(conn) = open(folder)? else {
         return Ok(
             json!({"available": false, "tasks": [], "errands": [], "talks": [], "questions": [], "bot": bot(folder, None)?}),
@@ -392,7 +412,7 @@ pub fn list(folder: &Path) -> Result<Value, String> {
     let bot = bot(folder, Some(&conn))?;
     let mut tasks = Vec::new();
     for draft in drafts(&conn, None)? {
-        tasks.push(summary(&task_id(&conn, draft.number)?, &draft, &bot));
+        tasks.push(summary(&task_id(&conn, draft.number)?, &draft, &bot, look));
     }
     let errands = if has_table(&conn, "errand")? {
         errands(&conn, &bot)?
@@ -410,7 +430,7 @@ pub fn list(folder: &Path) -> Result<Value, String> {
 }
 
 /// Return one task with all its fields. Return `None` if the task does not exist or has a new version.
-pub fn detail(folder: &Path, number: i64) -> Result<Option<Value>, String> {
+pub fn detail(folder: &Path, number: i64, look: &Look) -> Result<Option<Value>, String> {
     let Some(conn) = open(folder)? else {
         return Ok(None);
     };
@@ -418,7 +438,7 @@ pub fn detail(folder: &Path, number: i64) -> Result<Option<Value>, String> {
         return Ok(None);
     };
     let id = task_id(&conn, number)?;
-    let mut view = summary(&id, &draft, &bot(folder, Some(&conn))?);
+    let mut view = summary(&id, &draft, &bot(folder, Some(&conn))?, look);
     view["draft"] = draft.body;
     if let Some(first) = view["draft"]["same"]["number"].as_i64() {
         view["draft"]["same"]["id"] = json!(task_id(&conn, first)?);

@@ -489,7 +489,14 @@ pub fn handle(
     let mut shell: Option<ShellStep> = None;
     let reply = match event_name.as_str() {
         "SessionStart" => {
-            db.push(event(&at, &key, "HOOK_SESSION_START", None, None, None));
+            db.push(event(
+                &at,
+                &key,
+                "HOOK_SESSION_START",
+                None,
+                None,
+                word(payload, "source").map(|why| json!({"reason": why})),
+            ));
             session_start_reply(engine, &key, now)
         }
         "PreToolUse" => {
@@ -570,14 +577,16 @@ pub fn handle(
                 .filter(|c| c.is_ascii_alphanumeric())
                 .take(40)
                 .collect();
-            db.push(event(
-                &at,
-                &key,
-                "HOOK_OTHER",
-                None,
-                None,
-                Some(json!({"hook_event": name})),
-            ));
+            let why = match other {
+                "StopFailure" => word(payload, "error"),
+                "Notification" => word(payload, "notification_type"),
+                _ => None,
+            };
+            let mut detail = json!({"hook_event": name});
+            if let Some(why) = why {
+                detail["reason"] = json!(why);
+            }
+            db.push(event(&at, &key, "HOOK_OTHER", None, None, Some(detail)));
             HookReply::none()
         }
     };
@@ -589,6 +598,12 @@ pub fn handle(
         at,
     });
     Ok(Plan { reply, db, shell })
+}
+
+/// Return a field that has one word of a fixed list, for the event log. A text does not go to the log.
+fn word<'a>(payload: &'a Value, name: &str) -> Option<&'a str> {
+    str_field(payload, name)
+        .filter(|word| word.len() <= 40 && word.chars().all(|c| c.is_ascii_lowercase() || c == '_'))
 }
 
 /// Find the repositories outside `worktree` where this tool wrote a file, or where the session is now.

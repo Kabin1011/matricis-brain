@@ -16,9 +16,24 @@ session of Claude Code does the code.
    open questions, repeated requests, and the paths of the pictures.
 3. The owner works in the window, or in the Claude app on the phone. Remote Control is on, and the session has the id and
    the title of the task as its name.
-4. The owner selects "Done". The bot does not see the session.
+4. The task shows what the session does, and its last words (D-044). The owner answers in the session, and not in Matricis.
+5. The owner selects "Done".
 
 "Open again" opens the same session. If Claude Code does not have it any more, a new session starts.
+
+## What the task shows
+
+| Hook event | State on the task | Column |
+|---|---|---|
+| UserPromptSubmit, PreToolUse, PostToolUse | Works | In progress |
+| Stop, Interrupt, SessionStart | Waits for an answer | Waits for you |
+| PreToolUse of a question or a plan, Notification of a permission | Asks | Waits for you |
+| StopFailure with `rate_limit` | At the usage limit, with the time of the reset in the words of Claude Code | Waits for you |
+| StopFailure with a different error | Stopped with an error | Waits for you |
+| SessionEnd | The window is closed | Waits for you |
+
+Limits: a window that Windows closes by force sends no event, so the task keeps the last state. The page shows the time of
+the last event for this reason. A session that starts again with `/clear` has a new id, and the task does not follow it.
 
 ## What the session gets
 
