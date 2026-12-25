@@ -135,7 +135,7 @@ pub fn start(target: &Target, daemon_exe: Option<PathBuf>) -> i32 {
     start_with_key(target, daemon_exe, None)
 }
 
-/// Start the daemon. `order_key` signs the orders of the owner (D-050). It goes through a pipe, so no other program sees it.
+/// Start the daemon. `order_key` signs the orders of the owner (D-051). It goes through a pipe, so no other program sees it.
 pub fn start_with_key(
     target: &Target,
     daemon_exe: Option<PathBuf>,

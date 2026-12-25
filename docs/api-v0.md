@@ -20,9 +20,9 @@ The daemon `matricisd` is one process for each user (D-005). It listens on `127.
 
 | Method and path | Body | Response |
 |---|---|---|
-| `GET /v0/health` | none | `{"protocol_version":0,"status":"ok","version":"0.1.0","hooks_in_flight":0,"hooks_stuck":[]}`. `status` is `stuck` when a hook handler runs longer than 10 s. Each `hooks_stuck` item has `event`, `stage` and `age_s` only. |
+| `GET /v0/health` | none | `{"protocol_version":0,"status":"ok","version":"0.1.0","hooks_in_flight":0,"hooks_stuck":[]}`. `order_key` is a short fingerprint of the key for the orders. `status` is `stuck` when a hook handler runs longer than 10 s. Each `hooks_stuck` item has `event`, `stage` and `age_s` only. |
 | `POST /v0/hook` | `{"tool":"claude_code"|"codex","payload":<raw hook JSON>,"route_inject"?:bool}` | `HookReply` |
-| `POST /v0/ask` | the body of `/v0/hook`, for PreToolUse of `AskUserQuestion` | `{"action":"wait"}` (ask again), `{"action":"answer","answers":{question: text}}`, or `{"action":"none"}`: Claude Code shows the question (D-048). The route takes no answer |
+| `POST /v0/ask` | the body of `/v0/hook` for PermissionRequest, Stop, StopFailure or SessionStart, and `matricis_id`: an id that the hook makes | `action`: `wait` (ask again), `answer` with `answers` (question: text), `allow`, `deny` with `message`, `wake` (a message of the owner waits), or `none` (D-051). The route takes no decision |
 | `POST /v0/route` | `{"query":string,"repo_id"?:string,"cwd"?:string,"k"?:1..10}` | RouteResult (spec/schemas/route_result.v0). Without `repo_id`, `cwd` gives the repo (a worktree maps to its main repo). |
 | `POST /v0/index` | `{"repo_root":string}` | index results with `indexed` and `skipped` path rows; a single repo also has `repo_id` and `units` |
 | `GET /v0/status` | none | live sessions, claims, open overlaps |
@@ -35,6 +35,7 @@ The daemon `matricisd` is one process for each user (D-005). It listens on `127.
 | `GET /v0/ui/state` | none | `recording` (`missing`, `last_event`, `last_session`), `hook_errors_24h` (events that did not reach the daemon), `sessions`, `overlaps`; `missing` is true when a Claude Code session file is more than 15 minutes newer than the last hook event |
 | `GET /v0/ui/tasks` | none | `available`, `bot` (`state`: `running`, `stopped` or `not_set_up`; `error`; `work`; `telegram`: false if the owner did not connect it; `repos`: names of the repositories that the owner can select; `repo_info`: all repositories with `name`, `path`, `found` (not from `bot.json`) and `hidden` (D-026); `inbox`: number of messages for which the bot does not know the repository; `held`: work that waits for quota: `id`, `task`, `step`, `until` (Unix seconds); `replies`: the results of the last 20 orders of the app: `id`, `result`, `detail`, `number`, `errand`) and the newest 200 tasks: `number`, `id`, `title`, `type`, `repo`, `held` (or null), `state` (`draft`, `working` in a session of Claude Code, `done`, `rejected`, or `approved` from an older version), `column` (`waiting`, `working`, `closed`), `note`, `changed` (Unix seconds), `step` (only for the task that the bot works on), `size` (`small`, `medium`, `large`, or null for a session from before D-045), `verify` (null, or the separate check (D-050): `state` (`runs`, `passed`, `failed` or `error`), `summary`, `items` (`text`, `result`, `proof`), `commit`, `at`, `session` and `cost_usd`), `session` (null, or what the session of a `working` task does now (D-044): `state` (`works`, `waits`, `asks`, `plan` (the plan waits for the owner), `limit`, `failed` or `closed`), `stage` (`plan` or `code`, D-045), `plan` (the text of the plan, or null), `ask` (null, or the question that the owner can answer in the app (D-048): `id`, `questions` as Claude Code gave them, and `until` (Unix seconds)), `at` (Unix seconds) and `text` (the last words of Claude or its question, or null)). `errands`: the newest 50 errands (D-030, D-031): `number`, `id`, `kind` (`research` or `notion`), `state`, `column`, `step`, `held`, `note`, `title`, `changed` and `body` (the result without the words of the request). `talks`: the last 30 questions of the owner to Claude (D-034), oldest first: `number`, `state` (`waiting`, `done`, `failed`), `question`, `answer`, `look`, `repo`, `commit`, `old`, `places`, `tasks`, `error`, `until`, `ask_repo`, `order` (the `id` of the order), `changed`, and for a reply to the open questions `answers`, `matched` and `not_used` (then `question` is null). `questions`: the open questions of all tasks (D-037): `n` (the number of the question), `key` (`d2` is draft 2), `index`, `id`, `title`, `form`, `text`, `why`, `options`, `blocking`, and `given` (the answer that waits for the owner: `kind` and `text`, or null) |
 | `GET /v0/ui/tasks/{number}` | none | one task: the fields above, `repeats` (later requests that the bot joined to it: `id`, `adds`), and `draft` (all its fields); 404 if the task does not exist |
+| `GET /v0/ui/asks` | none | `asks`: each open task with an item that waits for the owner, or with a message that its session did not take: `number`, `id`, `title`, `repo`, `verify` and `session`. The bot reads it for Telegram |
 | `POST /v0/shutdown` | none | `{"protocol_version":0,"stopping":true}`; starts graceful stop |
 
 The dashboard routes require a local `Host` header. The value must be `127.0.0.1:<port>` or
@@ -49,15 +50,21 @@ user profile, or `intake_dir = 'folder'` in `config.toml`. If the bot holds the 
 does not keep or log this text. The `text` of a `session` comes from the hook events. The daemon keeps it in memory until
 the next event, and never writes it to a file. After a new start of the daemon, `state` comes from the event log and `text` is null.
 
-The page in the window of the app asks for `/v0/ui/tasks?app=true`. This tells the daemon that the owner can answer there.
-It adds `writes=ID` while the owner writes an answer, so the question stays longer.
+`session.ask` is what waits for the owner: `id`, `kind` (`question`, `plan`, `permission` or `report`), `questions`, `tool`,
+`about`, `text`, `cut` (number of characters that `text` does not have) and `more` (number of items after it).
+`session.message` is a message of the owner that the session did not take yet: `text`, and `lost` when it did not arrive.
+
+An order of the owner for a session is in the setting `session_orders` of `intake.db`: `id` of the item, `order` (JSON text)
+and `mac`, the HMAC-SHA256 of `id`, a line feed and `order`. The app makes the key at each start. It gives the key to the
+daemon (`--order-key`, first line of the standard input) and to the bot (first order, `link`). The key is in no file. The
+daemon refuses an order with a wrong `mac`, and refuses all orders when it has no key.
 
 The daemon has no route that starts, approves or rejects a task, and none that takes an answer (D-022). In the window of the app, the page
 gives an order to the app process with `window.ipc`. The app process checks the order, asks the owner in a Windows dialog
 before a session of Claude Code and a change in Notion, and writes one line of JSON to the standard input of the bot:
-`{"id","do","number","task","note","repo","kind","answers"}`. `answers` is null, or it holds the answers for `correct`: the number of each question from 0, and a text. An empty text means that the agent decides. `do` is `add` or `read` (messages of the inbox, for one `repo`), `move` (a draft to a different `repo`), `go` (work of `held`; `note` is its `id`), `open` (a session of Claude Code; the size of the task selects the model, D-049), `done`, `reject`, `join`, `split`, `correct` (a draft),
+`{"id","do","number","task","note","repo","kind","answers","ask"}`. `answers` is null, or it holds the answers for `correct`: the number of each question from 0, and a text. An empty text means that the agent decides. `do` is `add` or `read` (messages of the inbox, for one `repo`), `move` (a draft to a different `repo`), `go` (work of `held`; `note` is its `id`), `open` (a session of Claude Code; the size of the task selects the model, D-049), `done`, `reject`, `join`, `split`, `correct` (a draft),
 `errand` (try again), `write`, `refuse`, `again`, `totask` or
-`tonotion` (an errand), `clear` (remove the messages of the inbox), or `ask` (a question to Claude in `note`; the bot answers it also during other work, and the answer is in `talks`), `match` (a reply in `note`; the bot puts its parts in `given` of `questions`), `reply` (the answers to a question of a session; `note` is the `id` of `ask`), `hand_back` (show this question in Claude Code), or `answer_all` (`answers` has the number `n` of each question and a text, and `""` means "you decide"). `add` and `read` with the `kind` `research` or `notion` start an errand. `result` is `done`, `closed`, `missing`, `in_session`, `questions_changed`,
+`tonotion` (an errand), `clear` (remove the messages of the inbox), or `ask` (a question to Claude in `note`; the bot answers it also during other work, and the answer is in `talks`), `match` (a reply in `note`; the bot puts its parts in `given` of `questions`), `reply` (`answers` to a question of a session), `allow`, `deny` (`note`: the reason or the change) or `say` (`note`: the next message), where `ask` is the `id` of the item, or `answer_all` (`answers` has the number `n` of each question and a text, and `""` means "you decide"). `add` and `read` with the `kind` `research` or `notion` start an errand. `result` is `done`, `closed`, `missing`, `in_session`, `questions_changed`,
 `join_closed`, `nothing`, `no_repo`, `held` or `error`.
 
 Each event row created by a hook stores `dur_us` in its metadata detail. The value is the server-side
@@ -98,9 +105,10 @@ read the working tree and does not use a model.
 ## Hook client (`matricis-hook <claude_code|codex>`)
 
 - Reads the hook JSON from stdin. Sends `POST /v0/hook`. Total timeout 300 ms.
-- `matricis-hook claude_code ask` sends `POST /v0/ask` two times each second, until the reply is not `wait`. It gives the
-  answers to Claude Code as `updatedInput` with `permissionDecision` `allow`. After each error it writes nothing, and
-  Claude Code shows the question. Only the sessions that Matricis opens have this hook (D-048).
+- `matricis-hook claude_code ask` sends `POST /v0/ask` two times each second, until the reply is not `wait`. It writes the
+  decision for PermissionRequest. For the other events it runs in the background (`asyncRewake`), and exit code 2 starts a
+  new turn of the session. If the daemon does not answer for 5 minutes, it writes nothing, and the dialog in Claude Code
+  stays. Only the sessions that Matricis opens have this hook (D-051).
 - If the daemon is off, slow, or returns an error: exit 0 and write nothing (fail open).
 - `action: deny` on PreToolUse: write
   `{"hookSpecificOutput":{"hookEventName":"PreToolUse","permissionDecision":"deny","permissionDecisionReason":<reason>}}`

@@ -375,7 +375,7 @@ fn send(
     Ok(Some(response.body))
 }
 
-/// Wait until the owner decides about an item of the session in the app or in Telegram (D-048, D-050).
+/// Wait until the owner decides about an item of the session in the app or in Telegram (D-048, D-051).
 /// `id` is different for each call. With `None`, the owner answers in Claude Code, as without this hook.
 pub fn wait_for_owner(
     tool: Option<&str>,

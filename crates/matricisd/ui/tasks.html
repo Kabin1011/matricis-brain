@@ -91,7 +91,7 @@
 .card { position: relative; display: grid; grid-template-columns: 16px minmax(0, 1fr); gap: 0 12px; padding: 10px 14px; }
 .card + .card::before { content: ""; position: absolute; top: 0; right: 0; left: 42px; height: 1px; background: var(--line); }
 .card .icon { margin-top: 2px; color: var(--muted); }
-.card small { grid-column: 2; color: var(--muted); font-size: 12px; line-height: 16px; }
+.card small { grid-column: 2; white-space: pre-line; color: var(--muted); font-size: 12px; line-height: 16px; }
 .card.warning .icon { color: var(--warn); }
 .card.fail > .icon { color: var(--bad); }
 .card.stops { padding-block: 14px; font-size: 17px; line-height: 24px; }
@@ -393,7 +393,7 @@ function give(task, action, number, { note = "", name = orderKey(task), repo = "
   const id = crypto.randomUUID();
   // For these orders, the time starts after the answer in the dialog. The owner can read the task first.
   const asks = ASKED.includes(action);
-  orders.set(orderKey(task), { id, action, at: asks ? Infinity : Date.now(), text: asks ? "Answer the question in the dialog." : "Sent to the bot.", waits: true, answers, asked, words, note: box });
+  orders.set(orderKey(task), { id, action, at: asks ? Infinity : Date.now(), text: asks ? "Answer the question in the dialog." : "Sent to the bot.", waits: true, answers, asked, words, note: box, task: name });
   app.postMessage(JSON.stringify({ id, do: action, number, task: name, note, repo, kind, answers, asked, ask }));
   redraw();
   setTimeout(poll, 700);
@@ -412,7 +412,13 @@ function readReplies(data) {
     const reply = replies.get(order.id);
     // A session takes a decision in one second. Then its item is not in the data any more.
     if (key.startsWith("ask:")) {
-      if (!data.tasks.some(task => task.session && task.session.ask && "ask:" + task.session.ask.id === key)) { orders.delete(key); changed = true; }
+      if (!data.tasks.some(task => task.session && task.session.ask && "ask:" + task.session.ask.id === key)) {
+        const task = data.tasks.find(task => task.id === order.task), closed = order.waits && order.action !== "say" && task && task.session && task.session.state === "closed";
+        orders.delete(key);
+        // A window that closed did not get the decision. After the next start, Claude Code asks again.
+        if (closed) unsent.set(task.id, order.words || { reply: "your answer", allow: "your approval", deny: "your refusal" }[order.action]);
+        changed = true;
+      }
       else if (order.waits && Date.now() - order.at > LATE_MS) { changed = true; Object.assign(order, { waits: false, text: "This did not arrive at Claude Code. Send it again." }); }
       continue;
     }
@@ -617,6 +623,7 @@ function session(task) {
   const plan = now && now.plan && !(now.ask && now.ask.kind === "plan");
   return el("div", { class: "session" },
     message ? message.lost ? el("p", { class: "warn", role: "status" }, "Claude Code did not take your message: \"" + words + "\". Select Open again. Then it gets the message.") : sentWords("Sent to Claude Code", [["You", words]], "Claude Code starts with it in some seconds.") : null,
+    now && now.state === "closed" && !message && unsent.has(task.id) ? el("p", { class: "warn", role: "status" }, "The window closed before Claude Code got this: \"" + unsent.get(task.id) + "\". Select Open again. Then Claude Code asks again.") : null,
     item, now && !item && !message ? el("p", { class: "muted" }, "Last sign of the session: " + when(now.at) + ".") : null,
     now && now.text && !item ? [el("strong", null, "Claude Code says"), el("p", { class: "said" }, now.text)] : null,
     plan ? now.state === "plan" && !item ? [el("strong", null, "Plan"), el("p", { class: "said" }, now.plan)] : el("details", null, el("summary", null, "Plan"), el("p", { class: "said" }, now.plan)) : null,
@@ -715,8 +722,9 @@ function answerForm(task, missing) {
   ready();
   return answering.box;
 }
-// What a session waits for (D-048, D-050): an answer, the approval of a plan, a permission, or the next message. The same
+// What a session waits for (D-048, D-051): an answer, the approval of a plan, a permission, or the next message. The same
 // dialog is in the window of Claude Code, and the first answer counts.
+const unsent = new Map();   // Id of a task: the decision that its session did not get before its window closed.
 const asks = new Map();   // Id of an item: its fields. They stay the same elements, so a redraw does not remove the text.
 const ITEMS = { question: "Claude Code asks", plan: "The plan waits for you", permission: "Claude Code asks for a permission", report: "Report of Claude Code" };
 const CHECKS = { runs: ["clock", "", "The independent check runs. A push waits for its result."], passed: ["check", "good", "The independent check passed."], failed: ["alert", "fail", "The independent check found faults."], error: ["alert", "warning", "The independent check did not end correctly."] };
@@ -992,6 +1000,7 @@ async function poll() {
     if (JSON.stringify(many(data.bot.repos)) !== JSON.stringify(repos)) { repos = many(data.bot.repos); drawRepos(); lastDetail = ""; }
     if (readReplies(data) || ran !== botRuns || [...orders.values()].some(order => order.waits)) lastDetail = "";
     const holding = app ? data.tasks.filter(task => task.session && task.session.ask) : [], asking = holding.filter(task => task.session.ask.kind !== "report");
+    for (const id of unsent.keys()) if (!data.tasks.some(task => task.id === id && task.session && task.session.state === "closed")) unsent.delete(id);
     shownTasks = new Map(holding.map(task => [task.id, task]));
     for (const id of asks.keys()) if (!holding.some(task => task.session.ask.id === id)) asks.delete(id);
     const items = allItems(data), talks = selected === "ask" ? { id: "ask", talks: many(data.talks).filter(talk => !talk.answers) } : selected === "questions" ? { id: "questions", questions: many(data.questions), sessions: asking, work: data.bot.work, talks: many(data.talks).filter(talk => talk.answers) } : null, found = talks ? null : items.find(item => keyOf(item) === selected) || COLUMNS.map(([key]) => items.find(item => item.column === key)).find(Boolean);

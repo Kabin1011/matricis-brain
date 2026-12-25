@@ -1,6 +1,6 @@
 # I5: A normal session writes the code
 
-Date: 25 December 2026. Decisions: D-043, D-044, D-045, D-047, D-048, D-049, D-050. Code: `proto/intake/handoff.py`,
+Date: 25 December 2026. Decisions: D-043, D-044, D-045, D-047, D-048, D-049, D-050, D-051. Code: `proto/intake/handoff.py`,
 `proto/intake/verify.py`.
 
 ## Reason
@@ -18,8 +18,8 @@ session of Claude Code does the code.
    open questions, repeated requests, and the paths of the pictures.
 3. The owner works in the window, or in the Claude app on the phone. Remote Control is on, and the session has the id and
    the title of the task as its name.
-4. The task shows what the session does, and its last words (D-044). The owner answers
-   a question in the app or in the session. The approval of the plan and of a push is in the session only.
+4. The task shows what the session does, and its last words (D-044). The owner decides in the app, in Telegram or in the
+   session (D-051).
 5. The owner selects "Done".
 
 ## Stages of the session
@@ -149,38 +149,49 @@ less than 1 % of one processor core for the two pages together. These are not ti
 
 Limit: a session that starts again with `/clear` has a new id, and the task does not follow it.
 
-## Questions of the session in the app
+## The owner decides in the app or in Telegram
 
-When the session asks with its question tool, the question is on the page of the task and in "All questions" (D-048). The
-answer of the owner goes directly into the session. No model reads it before.
+These items come to the page of the task and to Telegram. The first three are also in "All questions".
 
-While the question waits in the app, the window of Claude Code and the phone do not show it. The window of Claude Code says
-"Claude asks a question. Answer it in Matricis". The question goes to Claude Code when one of these is true:
+| Item | What the owner can do |
+|---|---|
+| Question of the session | Select or write an answer for each question |
+| Plan | Approve, or say what to change. The approval turns on auto mode, so the session does not ask about each file |
+| Permission | Allow the command, or refuse it with a reason |
+| Report at the end of a turn | Send the next message, or "Push" |
 
-- The owner selects "Answer in Claude Code".
-- There is no answer for 5 minutes. While the owner writes, the question stays up to 20 minutes.
-- The window of the app is closed. The daemon sees this after 70 seconds or less. If the window was closed before the
-  question, the question goes to Claude Code at once or after the same time.
-- The bot or the daemon does not run, or the task is closed.
-- The question has the word "push", "deploy" or "production". The owner gives such a permission in the session.
+The dialog of Claude Code stays open at the same time, also on the phone. The first answer counts, and the other places close.
 
-The way of an answer: page, process of the app, standard input of the bot, `intake.db`, daemon, hook, Claude Code. The
-daemon has no route for an answer, because an agent can read its token (D-022). The bot takes an answer also during other
-work. The hook is in a settings file of the task (`--settings`), so the settings of the owner do not change, and other
-sessions do not have it.
+A push needs two decisions: "Push" after the report, and "Allow" for the exact command. The rules of the session file
+(`permissions.ask`) make Claude Code ask before each `git push` and `gh pr merge`, also in auto mode. The owner sees the
+result of the separate check first. While this check runs, Matricis does not let the owner allow a push. A different spelling
+of the command can miss the rule. Then only the text rules and auto mode of Claude Code protect the push.
 
-Tried on Linux with Claude Code 2.1.358 and a stand-in for the model: an answer from the page was in the session after
-0.5 s, and "Answer in Claude Code" showed the question after 0.4 s. When the daemon stopped, the session showed the
-question by itself.
+An answer shows as sent at once. When it does not arrive, the form comes back with the same words: after 8 seconds in the app,
+and after 20 seconds in Telegram. A message for a window that closed stays. The page and Telegram show it, and the session
+gets it after "Open again".
 
-Tried one time on Windows with a real model (2026-12-25). A script used the daemon, the bot and a Claude Code session,
-apart from the installed app. The question was in the daemon 6.7 s after the script started to wait. The answer was in the
-session, word for word, and the next question came 3.2 s later. After the hand back, the question left the daemon in
-0.4 s. Not tried on Windows: the buttons of the page, the look of the question in the window after the hand back, the
-return after 5 minutes, and the phone.
+How a message comes into an idle session: a hook that waits in the background ends with code 2, and this starts a new turn.
+Claude Code marks this text as not from the user. So the text only tells the session to ask "Which message waits for me in
+Matricis?" with its question tool, and the hook answers this question with the words of the owner.
 
-Limits: a question that Claude writes as normal text has no form in the app. A session that was opened before this version
-gets the hook after "Open again". The filter for permissions knows three words only.
+Who can decide: the way of an order is page or Telegram, process of the app, bot, `intake.db`, daemon, hook. An agent can
+read the token of the daemon and can write `intake.db`. So the bot signs each order with a key that the app makes at each
+start. The key is in no file. This does not stop a program that clicks in the window of the app, or that reads the memory of
+a process, because all programs run in one Windows account.
+
+Tried on Linux with Claude Code 2.1.358, a stand-in for the model and a stand-in for Telegram: answer, change and approval
+of a plan, report, push, refusal, an answer in the window first, an error of the API, and a message at the moment when the window
+closes. Each decision was in the session in less than 1 s. Two orders with a false signature had no effect. The first version of
+the answers (D-048) worked one time on Windows with a real model.
+
+Limits:
+
+- When Claude Code cannot reach the safety check of auto mode, it asks in its window only. No hook runs for this dialog.
+- A question that Claude writes as normal text is in the report. The owner answers it with the next message.
+- A session that was opened before this version gets the hooks after "Open again".
+- The plan, the commands and the report go through the servers of Telegram when the owner connected it.
+- After a new start of the app, an order that did not arrive yet does not count, because the key is new.
 
 ## What the session gets
 
