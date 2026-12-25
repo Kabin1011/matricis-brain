@@ -74,9 +74,8 @@ def matricis():
     ask = agents.Agents(store)
     say = lambda step: print("...", step, flush=True)
     if not store.drafts():
-        files = pictures()
-        store.add_item(text(), files[0].read_bytes() if files else None)
-        for path in files[1:]:
+        store.add_item(text(), None)  # A text in the item of a picture is a note of the owner, and not the request.
+        for path in pictures():
             store.add_item("", path.read_bytes())
         print("Reads the request...", flush=True)
         pipeline.run(store, config(), ask)
@@ -115,7 +114,8 @@ def normal():
     prompt = text().strip() + "\n"
     if pictures():
         prompt += "\nPictures of the request:\n" + "\n".join(map(str, pictures())) + "\n"
-    prompt += "\nThese commands must pass:\n" + "\n".join([*own["generate"], *own["check"]]) + "\nCommit the result on this branch. Do not push."
+    prompt += "\nThese commands must pass:\n" + "\n".join([*own["generate"], *own["check"], *(
+        f"{command} (only when {pattern} changes)" for pattern, commands in own["when"].items() for command in commands)]) + "\nCommit the result on this branch. Do not push."
     exists = bool(transcripts(own["session"]))
     session = ["--resume", own["session"]] if exists else ["--session-id", own["session"], prompt]
     subprocess.run([claude_cli.find_claude(), "--model", "opus", *session], cwd=folder)
