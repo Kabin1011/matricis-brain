@@ -38,6 +38,9 @@ Then write "drafts". Make one draft for each separate problem or request.
 - "what": the observed state and the wanted state. "why": the reason that the chat gives.
   Write "Not stated." when the chat gives no reason.
 - "done_when": results that a person can check. Use only results that follow from the chat.
+- "important": true when a fault in this work can lose data, show private data, or break the payment, the sign-in, the
+  permissions or the database, when people cannot work now,
+  or when the owner says that it is important. Otherwise false.
 - "evidence": the ids of the messages that support this draft.
 - "assumptions": each point that you decided and the chat did not say.
 - "questions": each point where two meanings give different work. When a phrase can have two meanings,
@@ -165,12 +168,16 @@ def revise(store: Store, config: Config, number: int, note: str, ask, pictures=(
     if note.startswith(ANSWER_NOTE):
         said = said + [note.removeprefix(ANSWER_NOTE)]  # The task keeps the exact words of the answer.
     text = json.dumps({"draft": row["draft"], "messages": row["quotes"]}, ensure_ascii=False)
-    text += f"\n\nThe owner read the draft and wants this change. Return one draft. Obey the owner:\n{note}"
+    text += ("\n\nThe owner read the draft and wants this change. Return one draft. Obey the owner. "
+             "An instruction about the way of work, for example a branch, a folder or a command, is not a result to check. "
+             f"Do not put it in the draft: the engineer also gets these words.\n{note}")
     result, _ = ask(EXTRACT_PROMPT, text, list(shown), model.EXTRACT_SCHEMA, step="intake")
     if not result["drafts"]:
         raise ClaudeError("The new version has no draft.")
     kept = {key: row["draft"][key] for key in ("evidence", "same", "not_same", "repo", "earlier", "notes") if key in row["draft"]}
     draft = {**result["drafts"][0], **kept}
+    if not note.startswith(ANSWER_NOTE):
+        draft["notes"] = draft.get("notes", []) + [note]  # The session also gets the exact words of the owner.
     return store.replace(number, _with_pictures(draft, pictures), said)
 
 

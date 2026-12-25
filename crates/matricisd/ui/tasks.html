@@ -91,7 +91,7 @@
 .card { position: relative; display: grid; grid-template-columns: 16px minmax(0, 1fr); gap: 0 12px; padding: 10px 14px; }
 .card + .card::before { content: ""; position: absolute; top: 0; right: 0; left: 42px; height: 1px; background: var(--line); }
 .card .icon { margin-top: 2px; color: var(--muted); }
-.card small { grid-column: 2; color: var(--muted); font-size: 12px; line-height: 16px; }
+.card small { grid-column: 2; white-space: pre-line; color: var(--muted); font-size: 12px; line-height: 16px; }
 .card.warning .icon { color: var(--warn); }
 .card.fail > .icon { color: var(--bad); }
 .card.stops { padding-block: 14px; font-size: 17px; line-height: 24px; }
@@ -116,10 +116,18 @@
 .ask .choices { display: flex; flex-wrap: wrap; gap: 8px; margin: 12px 0 8px; }
 .ask .choices .button { height: auto; min-height: 32px; text-align: left; white-space: normal; }
 .ask .choices .button[aria-pressed="true"] { box-shadow: inset 0 0 0 2px var(--accent); }
-.ask input { width: 100%; }
+.ask :is(input, textarea) { width: 100%; }
+.ask .cards { background: none; }
+.ask .choices small { display: block; color: var(--muted); font-size: 12px; font-weight: 400; line-height: 16px; }
+.sheet > .session .ask { margin-top: 0; }
+.ask > h4:first-child { margin-top: 12px; }
+.ask + p { margin-top: 28px; }
+.ask > .row .muted { flex: 1 1 200px; }
 .sheet > .row, .note + p { margin-top: 12px; }
 .sheet > .session { display: grid; gap: 8px; max-width: 70ch; margin-top: 20px; }
+.said.code { font-family: "Cascadia Mono", Consolas, monospace; font-size: 13px; }
 .said { max-height: 16em; overflow: auto; padding: 12px; border: 1px solid var(--line); border-radius: 8px; white-space: pre-wrap; }
+.said.long { max-height: 60vh; margin-bottom: 12px; }
 .ask > .row { justify-content: flex-end; margin-top: 16px; }
 /* Questions to Claude, newest first. */
 .talk { max-width: 76ch; padding: 20px 0; border-bottom: 1px solid var(--line); }
@@ -247,12 +255,12 @@ let repos = [], lastInbox = "";
 let lastStates = "", botRuns = false, botBusy = false;
 let changedByOwner = false;
 // A task has a number. An errand (web research, or a change in Notion) has an id with a letter.
-const asked = new URLSearchParams(location.search).get("task") || "";
+const wanted = new URLSearchParams(location.search).get("task") || "";
 const keyOf = item => item.kind ? item.id : item.number;
 const allItems = data => [...data.tasks, ...many(data.errands)];
 // The number is for one version of a task. The id stays when an answer makes a new version.
 let ids = new Map();
-let selected = /^([RN]-\d+|ask|questions)$/.test(asked) ? asked : Number(asked) || null, showAll = false, lastList = "", lastDetail = "";
+let selected = /^([RN]-\d+|ask|questions)$/.test(wanted) ? wanted : Number(wanted) || null, showAll = false, lastList = "", lastDetail = "";
 
 // All text goes to the page as a text node. The task text comes from other people.
 function el(name, attributes, ...children) {
@@ -270,6 +278,7 @@ const ICONS = {
   question: "M5.3 6A2.7 2.7 0 1 1 9.2 8.4C8.3 8.9 8 9.3 8 10.2M8 13v.1", alert: "M8 2.5l6 11H2zM8 6.5v3.3M8 11.6v.1", stop: "M5.2 2h5.6L14 5.2v5.6L10.8 14H5.2L2 10.8V5.2zM8 4.8v3.8M8 11v.1",
   bot: "M3 6h10v7.5H3zM8 6V2.5M6 9v1M10 9v1", pulse: "M1.5 8.5h3l2-5.5 3 10 2-4.5h3", overlap: "M2.5 2.5h7v7h-7zM6.5 6.5h7v7h-7z",
   web: "M8 14A6 6 0 1 0 8 2a6 6 0 0 0 0 12zM2 8h12M8 2c2.4 2.4 2.4 9.6 0 12M8 2c-2.4 2.4-2.4 9.6 0 12", note: "M3.5 2.5h9v11h-9zM6 5.5h4M6 8h4M6 10.5h2",
+  chip: "M4 4h8v8H4zM6 1.5V4M10 1.5V4M6 12v2.5M10 12v2.5M1.5 6H4M1.5 10H4M12 6h2.5M12 10h2.5",
   clock: "M8 14A6 6 0 1 0 8 2a6 6 0 0 0 0 12zM8 4.8V8l2.2 1.5", file: "M4 2h5l3 3v9H4zM9 2v3h3",
 };
 function svg(name, attributes) {
@@ -371,7 +380,7 @@ const RESULTS = {
   no_repo: "The bot has no repository with this name.",
   nothing: "The bot found no task in this text.", error: "The bot could not do this: ",
 };
-const LOST_MS = 30000;
+const LOST_MS = 30000, LATE_MS = 8000;
 const orders = new Map();   // Key of a task: the last order and its result.
 let answering = null;       // The open questions of the task stay the same element for the same reason.
 let composer = null;        // The text box stays the same element, so a redraw does not remove the text.
@@ -380,17 +389,17 @@ const HELD_STEPS = { intake: "reading", english: "translation" };
 const quota = held => held.until * 1000 > Date.now() ? "No agent has quota for the " + (HELD_STEPS[held.step] || held.step) + ". Expected again: " + when(held.until) + ". The finished steps stay." : "Quota can be back. Continue when you want.";
 const orderKey = task => task ? task.id : "";
 const ASKED = ["open", "write"];
-function give(task, action, number, { note = "", name = orderKey(task), repo = "", kind = "", answers = null, asked = null } = {}) {
+function give(task, action, number, { note = "", name = orderKey(task), repo = "", kind = "", answers = null, asked = null, ask = "", words = note, box = null } = {}) {
   const id = crypto.randomUUID();
   // For these orders, the time starts after the answer in the dialog. The owner can read the task first.
   const asks = ASKED.includes(action);
-  orders.set(orderKey(task), { id, action, at: asks ? Infinity : Date.now(), text: asks ? "Answer the question in the dialog." : "Sent to the bot.", waits: true, answers, asked });
-  app.postMessage(JSON.stringify({ id, do: action, number, task: name, note, repo, kind, answers, asked }));
+  orders.set(orderKey(task), { id, action, at: asks ? Infinity : Date.now(), text: asks ? "Answer the question in the dialog." : "Sent to the bot.", waits: true, answers, asked, words, note: box, task: name });
+  app.postMessage(JSON.stringify({ id, do: action, number, task: name, note, repo, kind, answers, asked, ask }));
   redraw();
   setTimeout(poll, 700);
 }
-// The app calls this function when the owner answers "No", or when the bot is paused.
-window.orderStopped = id => { for (const [key, order] of orders) if (order.id === id) orders.delete(key); redraw(); };
+// The app calls this function when the owner answers "No", or when the bot is paused. An order that the app does not know has no id.
+window.orderStopped = id => { for (const [key, order] of orders) if (id ? order.id === id : order.at === Infinity) orders.delete(key); redraw(); };
 // The app calls this function when the bot has the order.
 window.orderSent = id => { for (const order of orders.values()) if (order.id === id && order.waits) Object.assign(order, { at: Date.now(), text: "Sent to the bot." }); redraw(); };
 // Read the results of the bot. Select the new task or the new version.
@@ -401,6 +410,18 @@ function readReplies(data) {
   let changed = false;
   for (const [key, order] of orders) {
     const reply = replies.get(order.id);
+    // A session takes a decision in one second. Then its item is not in the data any more.
+    if (key.startsWith("ask:")) {
+      if (!data.tasks.some(task => task.session && task.session.ask && "ask:" + task.session.ask.id === key)) {
+        const task = data.tasks.find(task => task.id === order.task), closed = order.waits && order.action !== "say" && task && task.session && task.session.state === "closed";
+        orders.delete(key);
+        // A window that closed did not get the decision. After the next start, Claude Code asks again.
+        if (closed) unsent.set(task.id, order.words || { reply: "your answer", allow: "your approval", deny: "your refusal" }[order.action]);
+        changed = true;
+      }
+      else if (order.waits && Date.now() - order.at > LATE_MS) { changed = true; Object.assign(order, { waits: false, text: "This did not arrive at Claude Code. Send it again." }); }
+      continue;
+    }
     if (!order.waits) continue;
     if (!reply) {
       // The bot can stop before it does the order. Then the owner must decide again.
@@ -431,7 +452,7 @@ function choices(task) {
   const empty = many(draft.missing).length > 0;
   return {
     number, next: /^(correct|move):/.test(held) ? ["go", "Continue"] : empty ? null : ["open", held ? "Continue" : "Open in Claude Code"], reject,
-    repo: true, size: !empty && !held, more: draft.same ? [["join", "Join to " + draft.same.id]] : [],
+    repo: true, more: draft.same ? [["join", "Join to " + draft.same.id]] : [],
     note: ["correct", empty ? "Fill in an empty field" : "Say what to change in this task", "Send", empty ? draft.missing[0] + ": ..." : ""],
   };
 }
@@ -452,8 +473,7 @@ function actions(task) {
   const button = ([action, text], style, note) => {
     const item = el("button", { class: "button " + style, type: "button", onclick: () => {
       if (note && !note.value.trim()) { note.focus(); return; }
-      give(task, action, list.number, { kind: action === "open" && list.size ? picked.size : "", note: action === "go" ? task.held.id : note ? note.value.trim() : "" });
-      if (note) orders.get(orderKey(task)).note = note;
+      give(task, action, list.number, { note: action === "go" ? task.held.id : note ? note.value.trim() : "", box: note || null });
     } }, text);
     item.disabled = waits;
     return item;
@@ -463,11 +483,13 @@ function actions(task) {
     const key = list.note[0] + list.number;
     if (!composer || composer.key !== key) composer = { key, box: el("textarea", { id: "note", rows: "2", maxlength: "20000" }) };
     composer.box.placeholder = list.note[3] || "";
-    note = el("div", { class: "note" }, el("label", { for: "note" }, list.note[1]), composer.box, button([list.note[0], list.note[2]], list.next ? "" : "next", composer.box));
+    // The page shows the words as sent at once. After an error, the box comes back with the same words.
+    note = order && order.waits && order.words && order.note === composer.box ? sentWords("Sent to the bot", [["You", order.words]])
+      : el("div", { class: "note" }, el("label", { for: "note" }, list.note[1]), composer.box, button([list.note[0], list.note[2]], list.next ? "" : "next", composer.box));
   }
   return {
     note, status: [task.held && !order ? el("p", { class: "warn" }, quota(task.held)) : null, orderText(order), botRuns ? null : el("p", { class: "warn" }, "The bot does not run, so it cannot take an order now.")],
-    buttons: [list.reject ? button(list.reject, "") : null, list.repo ? moveChoice(task, waits) : null, list.toTask ? repoChoiceFor(task, waits, "Make a task in code", "totask", repos) : null, many(list.more).map(item => button(item, "")), list.size ? sizeChoice(task, waits) : null, list.next ? button(list.next, "next") : null],
+    buttons: [list.reject ? button(list.reject, "") : null, list.repo ? moveChoice(task, waits) : null, list.toTask ? repoChoiceFor(task, waits, "Make a task in code", "totask", repos) : null, many(list.more).map(item => button(item, "")), list.next ? button(list.next, "next") : null],
   };
 }
 function moveChoice(task, waits) {
@@ -479,18 +501,8 @@ function repoChoiceFor(task, waits, text, action, names) {
   item.addEventListener("change", () => { if (item.selectedIndex) give(task, action, task.number, { repo: item.value }); });
   return item;
 }
-const SIZES = { small: "Small: Sonnet", medium: "Medium: Opus", large: "Large: Opus and two reviews" };
-let picked = {};
-// The owner can change the size before the session starts. The bot selects one from the number of results to check.
-function sizeChoice(task, waits) {
-  const size = picked.task === orderKey(task) ? picked.size : (task.draft || {}).size || "small";
-  const item = el("select", { class: "button", "aria-label": "Size and model" }, Object.entries(SIZES).map(([value, text]) => el("option", { value }, text)));
-  item.value = size;
-  item.disabled = waits;
-  picked = { task: orderKey(task), size };
-  item.addEventListener("change", () => { picked.size = item.value; });
-  return item;
-}
+// The bot selects the model from the size and the importance of the task (D-049).
+const SIZES = { small: "Sonnet", medium: "Opus, because the task is important", large: "Opus with a review of the plan, because the task is large" };
 function repeated(task) {
   return many(task.repeats).map(item => {
     const text = item.id + ": " + (many(item.adds).join("; ") || "no new facts");
@@ -581,12 +593,12 @@ function drawAdd() {
 // The stages of a task. The owner says when the task is done.
 function stages(task, style) {
   // A task from an older version has no size, and its session has no stages.
-  const names = !task.size ? ["Intake", "Claude Code", "Done"] : ["Intake", "Plan", "Code", task.size === "large" ? "Check" : "", "Done"].filter(Boolean);
-  const inSession = task.size && task.session ? names.indexOf({ plan: "Plan", code: "Code", check: "Check" }[task.session.stage]) : 1;
-  const now = { working: inSession < 0 ? 2 : inSession, done: names.length }[task.state] ?? 0, stopped = task.column === "closed";
+  const names = !task.size ? ["Intake", "Claude Code", "Done"] : ["Intake", "Plan", "Code", "Check", "Done"];
+  const inSession = !task.size ? 1 : task.verify ? 3 : task.session && task.session.stage === "code" ? 2 : 1;
+  const now = { working: inSession, done: names.length }[task.state] ?? 0, stopped = task.column === "closed";
   const kinds = names.map((name, index) => [name, index < now ? "done" : index > now || stopped ? "" : task.column === "working" ? "works" : "now"]);
   if (style === "mini") return el("span", { class: "mini", "aria-hidden": "true" }, kinds.map(([, kind]) => el("i", { class: kind })));
-  const words = { now: task.session && task.session.state === "limit" ? "Usage limit" : "Your turn", works: task.step ? "The bot works" : task.session ? "Claude Code works" : "Session is open" };
+  const words = { now: task.session && task.session.state === "limit" ? "Usage limit" : "Your turn", works: task.step ? "The bot works" : checkRuns(task) ? "A separate session" : task.session ? "Claude Code works" : "Session is open" };
   return el("ol", { class: "steps" }, kinds.map(([name, kind]) => el("li", words[kind] ? { class: kind, "aria-current": "step" } : { class: kind },
     kind === "done" ? icon("check") : null, name, words[kind] ? el("small", null, words[kind]) : null)));
 }
@@ -601,16 +613,22 @@ function closedMark(task) {
   mark.append(title);
   return mark;
 }
-// What the session does now, and its last words. The owner answers in the session, and not here.
-function session(now) {
+// What the session does now, and its last words. The owner answers it here.
+function session(task) {
+  const now = task.session, item = sessionItem(task), message = now && now.message;
+  const words = message && message.text.replace(/^The owner says: /, "");
   const place = "The session is in a window on this computer. On the phone, open Code in the Claude app. ";
   const next = { works: "", waits: "Answer there, or select Done when the task is done.", asks: "Answer there.", plan: "Read the plan below, then approve it or say what to change there.", failed: "Look there for the error.", closed: "Select Open again to continue, or Done.",
     limit: "While the window stays open, Claude Code continues by itself after the reset. If it does not, write \"continue\" there." };
+  const plan = now && now.plan && !(now.ask && now.ask.kind === "plan");
   return el("div", { class: "session" },
-    now ? el("p", { class: "muted" }, "Last sign of the session: " + when(now.at) + ".") : null,
-    now && now.text ? [el("strong", null, "Claude Code says"), el("p", { class: "said" }, now.text)] : null,
-    now && now.plan ? now.state === "plan" ? [el("strong", null, "Plan"), el("p", { class: "said" }, now.plan)] : el("details", null, el("summary", null, "Plan"), el("p", { class: "said" }, now.plan)) : null,
-    el("p", null, now && now.state === "closed" ? next.closed : place + (now ? next[now.state] : "Select Done when the task is done.")));
+    message ? message.lost ? el("p", { class: "warn", role: "status" }, "Claude Code did not take your message: \"" + words + "\". Select Open again. Then it gets the message.") : sentWords("Sent to Claude Code", [["You", words]], "Claude Code starts with it in some seconds.") : null,
+    now && now.state === "closed" && !message && unsent.has(task.id) ? el("p", { class: "warn", role: "status" }, "The window closed before Claude Code got this: \"" + unsent.get(task.id) + "\". Select Open again. Then Claude Code asks again.") : null,
+    item, now && !item && !message ? el("p", { class: "muted" }, "Last sign of the session: " + when(now.at) + ".") : null,
+    now && now.text && !item ? [el("strong", null, "Claude Code says"), el("p", { class: "said" }, now.text)] : null,
+    plan ? now.state === "plan" && !item ? [el("strong", null, "Plan"), el("p", { class: "said" }, now.plan)] : el("details", null, el("summary", null, "Plan"), el("p", { class: "said" }, now.plan)) : null,
+    task.verify && !(item && (now.ask.kind === "report" || isPush(now.ask))) ? checkOf(task) : null,
+    item ? null : el("p", null, now && now.state === "closed" ? next.closed : place + (now ? next[now.state] : "Select Done when the task is done.")));
 }
 const plural = (number, one) => number + " " + one + (number === 1 ? "" : "s");
 
@@ -655,9 +673,16 @@ function needs(task) {
   const missing = many(task.draft && task.draft.missing);
   const questions = many(task.draft && task.draft.questions).slice(missing.length);
   if (task.column !== "waiting" || !(missing.length || questions.length)) return null;
+  const order = orders.get(orderKey(task));
+  if (order && order.waits && order.answers) return sentWords("Answers sent", Object.entries(order.answers).map(([index, text]) => [task.draft.questions[index].text, text || "You decide"]), "The bot puts them in the task" + (botBusy ? " after its current step." : " now."));
   if (app && !task.step && !task.held) return answerForm(task, missing);
   const row = item => item.blocking ? card("stop", "stops", item.text, "Important") : card("question", "", item.text);
   return cards("Needs an answer", [...questions].sort((a, b) => Boolean(b.blocking) - Boolean(a.blocking)).map(row).concat(missing.map(label => card("box", "", label, "Empty field"))));
+}
+// What the owner sent, until the result comes. The page shows it at once and does not wait for the bot.
+function sentWords(title, rows, text) {
+  return el("section", { class: "ask", "aria-label": title }, el("h4", null, title), text ? el("p", { role: "status" }, text) : null,
+    el("dl", { class: "form" }, rows.map(([name, words]) => [el("dt", null, name), el("dd", { class: "text" }, words)])));
 }
 // The owner selects or writes an answer for each question, then sends all of them one time.
 // One question with its ready answers and a field for other words. `change` gets the answer, "" for "You decide", or null.
@@ -665,11 +690,17 @@ function answerRow(item, title, field, change) {
   const own = el("input", { type: "text", maxlength: "4000", "aria-label": "Your answer", placeholder: field ? "Text of this field" : "Or write a different answer" });
   const ready = [...many(item.options).map(text => [text, text]), ...field ? [] : [["You decide", ""]]];
   const press = chosen => buttons.forEach(other => other.setAttribute("aria-pressed", String(other === chosen)));
-  const buttons = ready.map(([name, text]) => el("button", { class: "button", type: "button", "aria-pressed": "false", onclick: event => {
+  // With `item.many`, the owner can select more than one ready answer and also write words.
+  const all = () => [...ready.filter(([, text], at) => text && buttons[at].getAttribute("aria-pressed") === "true").map(([, text]) => text), own.value.trim()].filter(Boolean).join(", ") || null;
+  const buttons = ready.map(([name, text], at) => el("button", { class: "button", type: "button", "aria-pressed": "false", onclick: event => {
     const button = event.currentTarget, off = button.getAttribute("aria-pressed") === "true";
+    if (item.many && text) { button.setAttribute("aria-pressed", String(!off)); ready.forEach(([, other], place) => { if (!other) buttons[place].setAttribute("aria-pressed", "false"); }); change(all()); return; }
     own.value = ""; press(off ? null : button); change(off ? null : text);
-  } }, name));
-  own.addEventListener("input", () => { press(null); change(own.value.trim() || null); });
+  } }, name, many(item.about)[at] ? el("small", null, item.about[at]) : null));
+  own.addEventListener("input", () => {
+    if (!item.many) press(null); else ready.forEach(([, text], at) => { if (!text) buttons[at].setAttribute("aria-pressed", "false"); });
+    change(item.many ? all() : own.value.trim() || null);
+  });
   const set = text => { const at = text === null ? -1 : ready.findIndex(([, value]) => value === text); press(buttons[at]); own.value = at < 0 && text ? text : ""; };
   return { set, box: el("fieldset", null, el("legend", null, title),
     el("p", { class: "muted" }, [item.why, item.blocking && !field ? "This answer changes the work." : ""].filter(Boolean).join(" ")),
@@ -690,6 +721,68 @@ function answerForm(task, missing) {
   const ready = () => { const order = orders.get(orderKey(task)); answering.send.disabled = !answering.count || !botRuns || Boolean(order && order.waits); };
   ready();
   return answering.box;
+}
+// What a session waits for (D-048, D-051): an answer, the approval of a plan, a permission, or the next message. The same
+// dialog is in the window of Claude Code, and the first answer counts.
+const unsent = new Map();   // Id of a task: the decision that its session did not get before its window closed.
+const asks = new Map();   // Id of an item: its fields. They stay the same elements, so a redraw does not remove the text.
+const ITEMS = { question: "Claude Code asks", plan: "The plan waits for you", permission: "Claude Code asks for a permission", report: "Report of Claude Code" };
+const CHECKS = { runs: ["clock", "", "The independent check runs. A push waits for its result."], passed: ["check", "good", "The independent check passed."], failed: ["alert", "fail", "The independent check found faults."], error: ["alert", "warning", "The independent check did not end correctly."] };
+const RESULT_MARKS = { met: ["check", "good", "Met"], "not met": ["cross", "fail", "Not met"], "cannot tell": ["question", "maybe", "Cannot tell"] };
+const checkRuns = task => Boolean(task.verify && task.verify.state === "runs");
+const isPush = ask => ask.kind === "permission" && /\bgit\b[\s\S]*\bpush\b|\bgh\s+pr\s+merge\b/.test(ask.text);
+// The result of the independent check. The owner sees it before a push.
+function checkOf(task) {
+  const check = task.verify, [mark, style, text] = check && CHECKS[check.state] || ["question", "maybe", "Not checked by an independent session."];
+  return el("div", { class: "cards" }, card(mark, style, text, check && check.summary), many(check && check.items).map(item => {
+    const [sign, look, word] = RESULT_MARKS[item.result] || RESULT_MARKS["cannot tell"];
+    return card(sign, look, item.text, word + (item.proof ? ": " + item.proof : ""));
+  }));
+}
+function askFields(task, ask) {
+  const own = el("textarea", { rows: "2", maxlength: "20000", "aria-label": "Your words" }), picked = {}, sendable = [];
+  const send = (action, words, more = {}) => give({ id: "ask:" + ask.id }, action, 0, { note: action === "reply" ? "" : words, words, name: task.id, ask: ask.id, ...more });
+  const button = (text, style, action, ready = () => true) => {
+    const item = el("button", { class: "button " + style, type: "button", onclick: action }, text);
+    sendable.push([item, ready]);
+    return item;
+  };
+  const words = () => own.value.trim(), text = ask.text ? el("p", { class: "said long" }, ask.text, ask.cut ? "\n\n" + ask.cut + " more characters are only in the window of Claude Code." : "") : null;
+  own.addEventListener("input", () => redraw());
+  let rows, buttons;
+  if (ask.kind === "question") {
+    const questions = many(ask.questions);
+    rows = questions.map((item, index) => answerRow({ options: many(item.options).map(option => option.label), about: many(item.options).map(option => option.description), many: item.multiSelect,
+      why: item.multiSelect ? "You can select more than one." : "" }, item.question, false, answer => { if (answer === null) delete picked[index]; else picked[index] = answer; redraw(); }).box);
+    buttons = [button("Send answer", "next", () => send("reply", questions.map((item, index) => picked[index] || "You decide").join("; "), { answers: { ...picked } }), () => Object.keys(picked).length === questions.length)];
+  } else if (ask.kind === "plan") {
+    own.placeholder = "Say what to change in the plan";
+    rows = [text, own];
+    buttons = [button("Change the plan", "", () => send("deny", words()), () => Boolean(words())), button("Approve", "next", () => send("allow", ""), () => !words())];
+  } else if (ask.kind === "permission") {
+    own.placeholder = "Say why not, or what to do in place of it";
+    rows = [el("p", { class: "muted" }, [ask.tool, ask.about].filter(Boolean).join(": ")), el("p", { class: "said long code" }, ask.text), own];
+    buttons = [button("Do not allow", "", () => send("deny", words())), button("Allow", "next", () => send("allow", ""), () => !words() && !(isPush(ask) && checkRuns(shownFor(task))))];
+  } else {
+    own.placeholder = "Write the next message to Claude Code";
+    rows = [text, own];
+    buttons = [task.session.stage === "plan" ? null : button("Push", "", () => send("say", "Push the work now. This is a new decision, also if I refused a push before."), () => !words() && !checkRuns(shownFor(task))), button("Send message", "next", () => send("say", words()), () => Boolean(words()))];
+  }
+  return { rows, buttons, sendable, own };
+}
+let shownTasks = new Map();   // The newest data of each task with a session.
+const shownFor = task => shownTasks.get(task.id) || task;
+function sessionItem(task) {
+  const ask = app && task.session && task.session.ask;
+  if (!ask) return null;
+  if (!asks.has(ask.id)) { const fields = askFields(task, ask); asks.set(ask.id, { ...fields, box: el("div", null, fields.rows) }); }
+  const form = asks.get(ask.id), order = orders.get("ask:" + ask.id);
+  if (order && order.waits) return sentWords("Sent to Claude Code", [["You", order.words || { allow: ask.kind === "plan" ? "Approved" : "Allowed", deny: "Not allowed" }[order.action]]]);
+  form.sendable.forEach(([button, ready]) => { button.disabled = !botRuns || !ready(); });
+  const more = ask.more ? plural(ask.more, "more item") + " after this one. " : "", auto = ask.kind === "plan" ? "The approval also turns on auto mode. A push still asks you." : "";
+  return el("section", { class: "ask", "aria-label": ITEMS[ask.kind] }, el("h4", null, ITEMS[ask.kind]), form.box,
+    ask.kind === "report" && task.session.stage !== "plan" || isPush(ask) ? checkOf(task) : null,
+    el("div", { class: "row" }, el("p", { class: order ? "warn" : "muted", role: "status" }, order ? order.text : more + auto), form.buttons));
 }
 // Questions to Claude. An answer changes nothing. The buttons below it open a task, or start work.
 const talkBox = el("textarea", { id: "talk-text", rows: "3", maxlength: "4000", placeholder: "For example: What stops T-0002? Which task is the most important one? Where does the app keep the settings?" });
@@ -764,8 +857,10 @@ function drawQuestions(view) {
   const result = !last || matching ? null : last.state === "failed" ? el("p", { class: "warn", role: "status" }, last.error === "quota" ? "No agent has quota now." : "No result: " + last.error)
     : [el("p", { role: "status" }, many(last.matched).length ? "The last reply answered " + (last.matched.length > 1 ? "questions " : "question ") + last.matched.join(", ") + ". Examine the fields below." : "The last reply has no clear answer to a question."),
       last.not_used ? lines("Not used from the last reply", last.not_used) : null];
+  // A session waits for these answers now, so they are the first ones.
+  const now = view.sessions.map(task => [el("h4", null, task.id + ": " + task.title), sessionItem(task)]);
   drawPanel(view, () => list.length ? [
-    el("h3", null, "All open questions"), sent, el("p", null, "Ask other people outside of this app, then put their reply here. No task changes before you send the answers."),
+    el("h3", null, "All open questions"), now, sent, el("p", null, "Ask other people outside of this app, then put their reply here. No task changes before you send the answers."),
     el("div", { class: "row" }, copy),
     app ? el("div", { class: "note" }, el("label", { for: "reply-text" }, "One reply for all questions"), replyBox,
       button("Match", !botRuns || matching, () => { const words = replyBox.value.trim(); if (!words) { replyBox.focus(); return; } give({ id: "match" }, "match", 0, { note: words, name: "" }); orders.get("match").note = replyBox; }, "next")) : null,
@@ -773,7 +868,7 @@ function drawQuestions(view) {
     form.box,
     app ? el("div", { class: "row" }, button(some ? "Send " + plural(some, "answer") : "Send answers", busy || !some, send, "next")) : null,
     sent.length ? null : orderText(order),
-  ] : [el("h3", null, "All open questions"), sent.length ? sent : el("p", null, "No task has an open question."), sent.length ? null : orderText(order)]);
+  ] : [el("h3", null, "All open questions"), now, sent.length ? sent : now.length ? null : el("p", null, "No task has an open question."), sent.length ? null : orderText(order)]);
 }
 function drawDetail(task) {
   if (task.questions) { drawQuestions(task); return; }
@@ -781,12 +876,13 @@ function drawDetail(task) {
   if (task.kind) { drawErrand(task); return; }
   const draft = task.draft || {};
   const facts = [[TYPE_ICONS[task.type] || "box", TYPES[task.type] || "Unknown"], ["clock", "Changed " + when(task.changed)]];
+  if (SIZES[task.size] && (task.state === "draft" || task.state === "working")) facts.push(["chip", SIZES[task.size]]);
   drawPanel(task, note => [
     el("h3", null, task.title),
     el("p", null, task.note),
     el("div", { class: "facts muted" }, facts.map(([mark, text]) => el("span", null, icon(mark), text))),
     stages(task, "full"),
-    task.state === "working" && !task.step ? session(task.session) : null,
+    task.state === "working" && !task.step ? session(task) : null,
     needs(task), note,
     cards("Warnings", many(draft.warnings).map(text => card("alert", "warning", text))),
     cards("Causes", many(draft.suspects).map(text => card("question", "maybe", text, "Possible. Check it before a repair."))),
@@ -859,7 +955,7 @@ function drawErrand(errand) {
 // Draw the toolbar and the text of a task or of an errand. Keep the focus, the open parts and the position.
 function drawPanel(task, content) {
   const open = new Set([...panel.querySelectorAll("details[open] > summary")].map(item => item.textContent));
-  const active = document.activeElement, typing = active === talkBox || active === replyBox || Boolean(together && together.box.contains(active)) || Boolean(composer && active === composer.box) || Boolean(answering && answering.box.contains(active));
+  const active = document.activeElement, typing = active === talkBox || active === replyBox || Boolean(together && together.box.contains(active)) || Boolean(composer && active === composer.box) || Boolean(answering && answering.box.contains(active)) || [...asks.values()].some(form => form.box.contains(active));
   const focused = panel.contains(active) ? [...panel.querySelectorAll("button, summary")].indexOf(active) : -1;
   const { status, buttons, note } = task.talks || task.questions ? {} : actions(task);
   panel.replaceChildren(el("div", { class: "toolbar glass" }, el("p", { class: "where" }, el("strong", null, task.questions ? "Questions" : task.talks ? "Ask Claude" : task.id), task.repo ? el("span", { class: "muted" }, task.repo) : null),
@@ -883,7 +979,15 @@ questionsButton.addEventListener("click", () => choose("questions"));
 let soon = 0, turn = 0, shownTask = null, fresh = "";
 const empty = document.getElementById("empty");
 empty.lastChild.textContent = app ? "Select New request, then paste a chat text or a filled form." : "Send a request in the Matricis app or in Telegram.";
-function redraw() { drawAdd(); drawRepoList(); if (shownTask) drawDetail(shownTask); }
+// The number of open questions. An answer that the owner sent does not count, also before the bot has it.
+let openItems = { questions: [], sessions: [] };
+function drawCount() {
+  const all = orders.get("all"), sent = item => item.sent || Boolean(all && all.waits && all.asked[item.n] === item.text) || Boolean(orders.get(item.id) && orders.get(item.id).waits && orders.get(item.id).answers);
+  const sessions = openItems.sessions.filter(task => { const order = orders.get("ask:" + task.session.ask.id); return !(order && order.waits); });
+  questionsButton.hidden = !openItems.questions.length && !openItems.sessions.length && selected !== "questions";
+  questionsButton.textContent = "All questions (" + (openItems.questions.filter(item => !sent(item)).length + sessions.reduce((sum, task) => sum + Math.max(1, many(task.session.ask.questions).length), 0)) + ")";
+}
+function redraw() { drawCount(); drawAdd(); drawRepoList(); if (shownTask) drawDetail(shownTask); }
 async function poll() {
   const mine = ++turn;
   try {
@@ -895,7 +999,11 @@ async function poll() {
     ids = new Map(allItems(data).map(item => [keyOf(item), item.id]));
     if (JSON.stringify(many(data.bot.repos)) !== JSON.stringify(repos)) { repos = many(data.bot.repos); drawRepos(); lastDetail = ""; }
     if (readReplies(data) || ran !== botRuns || [...orders.values()].some(order => order.waits)) lastDetail = "";
-    const items = allItems(data), talks = selected === "ask" ? { id: "ask", talks: many(data.talks).filter(talk => !talk.answers) } : selected === "questions" ? { id: "questions", questions: many(data.questions), work: data.bot.work, talks: many(data.talks).filter(talk => talk.answers) } : null, found = talks ? null : items.find(item => keyOf(item) === selected) || COLUMNS.map(([key]) => items.find(item => item.column === key)).find(Boolean);
+    const holding = app ? data.tasks.filter(task => task.session && task.session.ask) : [], asking = holding.filter(task => task.session.ask.kind !== "report");
+    for (const id of unsent.keys()) if (!data.tasks.some(task => task.id === id && task.session && task.session.state === "closed")) unsent.delete(id);
+    shownTasks = new Map(holding.map(task => [task.id, task]));
+    for (const id of asks.keys()) if (!holding.some(task => task.session.ask.id === id)) asks.delete(id);
+    const items = allItems(data), talks = selected === "ask" ? { id: "ask", talks: many(data.talks).filter(talk => !talk.answers) } : selected === "questions" ? { id: "questions", questions: many(data.questions), sessions: asking, work: data.bot.work, talks: many(data.talks).filter(talk => talk.answers) } : null, found = talks ? null : items.find(item => keyOf(item) === selected) || COLUMNS.map(([key]) => items.find(item => item.column === key)).find(Boolean);
     selected = talks ? talks.id : found ? keyOf(found) : null;
     const task = found && !found.kind ? await get("/v0/ui/tasks/" + selected) : talks || found || null;
     if (mine !== turn) return;
@@ -911,8 +1019,8 @@ async function poll() {
     message.hidden = true;
     empty.hidden = items.length > 0 || Boolean(talks);
     askButton.setAttribute("aria-pressed", String(selected === "ask"));
-    questionsButton.hidden = !many(data.questions).length && selected !== "questions";
-    questionsButton.textContent = "All questions (" + many(data.questions).filter(item => !item.sent).length + ")";
+    openItems = { questions: many(data.questions), sessions: asking };
+    drawCount();
     questionsButton.setAttribute("aria-pressed", String(selected === "questions"));
     clearTimeout(soon);
     // An open session or an order can change the page at each moment.

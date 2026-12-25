@@ -30,8 +30,8 @@ HELP = ("Gửi hoặc chia sẻ tin của sếp vào đây: chữ, ảnh chụp,
         "Muốn sửa một thẻ: trả lời (reply) vào thẻ, nói cần sửa gì.\n"
         "Tin bắt đầu bằng \"nhớ:\" rồi chọn Update Notion: tôi nhớ ghi chú đó cho mọi lần cập nhật Notion.\n"
         "Ẩn hoặc hiện repo: trong app trên máy tính.\n\n"
-        "Tôi không đọc và không sửa code để làm task. Nút Open in Claude Code mở một phiên Claude Code thường trên máy tính, "
-        "đúng repo, với yêu cầu đã rõ. Bạn làm tiếp trong app Claude trên điện thoại hoặc trên máy. Xong thì bấm Done.\n"
+        "Nút Open in Claude Code mở một phiên Claude Code trên máy tính, đúng repo, với yêu cầu đã rõ. Khi phiên hỏi, đưa kế hoạch, "
+        "xin phép hoặc báo cáo, tôi gửi thẻ vào đây: bấm nút, hoặc reply vào thẻ. Xong thì bấm Done.\n"
         "Tôi chỉ ghi vào Notion sau khi bạn duyệt thay đổi.")
 # The menu of Telegram. The owner wants no more commands: a typed text does the other work (D-038).
 COMMANDS = (("tasks", "Show the open tasks"), ("help", "Show the instructions"))
@@ -39,11 +39,10 @@ NO_COMMAND = "Tôi chỉ còn hai lệnh: /tasks và /help. Việc khác thì g�
 SHOW_TASKS, ASK = "Tasks", "Ask Claude"
 # The button that stays below the text box of Telegram.
 KEYBOARD = {"keyboard": [[{"text": SHOW_TASKS}]], "resize_keyboard": True, "is_persistent": True}
-NEWS = ("Bản mới:\n\n"
-        "• Tôi không còn tự lập plan và sửa code. Task được làm trong một phiên Claude Code thường, vì trong lần so sánh, cách đó rẻ và nhanh hơn.\n"
-        "• Nút Open in Claude Code mở phiên đó trên máy tính, đúng repo, với yêu cầu đã rõ. Bạn điều khiển nó trong app Claude trên điện thoại.\n"
-        "• Làm xong thì bấm Done trên thẻ task.\n\n"
-        "Task đã có plan từ bản cũ thì mở lại, giữ các câu trả lời của bạn.")
+NEWS = ("Bản mới: làm trọn một task ngay ở đây, không cần mở Claude Code.\n\n"
+        "• Phiên Claude Code hỏi, đưa kế hoạch, xin phép hoặc báo cáo: tôi gửi thẻ, bạn bấm nút hoặc reply.\n"
+        "• Phiên phải xin phép bạn trước khi git push.\n"
+        "• Trả lời ở đây, trong app hay trong Claude Code đều được. Câu trả lời đầu tiên được dùng.")
 ERRANDS_OF_INBOX = {"web": "research", "notion": "notion"}
 REMEMBERED = "Đã nhớ cho mọi lần cập nhật Notion sau này:\n{note}\n\nĐể xoá: gõ \"nhớ:\" không kèm gì, rồi chọn Update Notion."
 FORGOTTEN = "Đã xoá ghi chú về Notion."
@@ -79,9 +78,9 @@ HELD = ("{name}: tạm dừng ở bước {step} vì các agent của bước n�
 QUOTA_BACK = "{name}: có thể đã có hạn mức lại. Bấm Continue để chạy tiếp từ bước đang dở."
 FAILED_STEP = "{id}: chưa xong vì lỗi: {error}\nBấm lại nút trên thẻ để thử lại."
 OPENED = ("{id}: đã mở phiên Claude Code trong {repo} trên máy tính.\n"
-          "Trên điện thoại: mở app Claude, mục Code, chọn phiên \"{name}\". Không thấy thì gõ /remote-control trong cửa sổ đó.\n"
+          "Khi phiên cần bạn, tôi gửi thẻ vào đây. Muốn xem toàn bộ phiên: app Claude, mục Code, phiên \"{name}\".\n"
           "Làm xong thì bấm Done.")
-IN_SESSION = "Task này đang mở trong Claude Code. Bạn nói thẳng trong phiên đó."
+IN_SESSION = "Task này đang mở trong Claude Code. Reply vào thẻ mới nhất của phiên, hoặc nói thẳng trong phiên đó."
 OLD_BUTTON = "Nút này của bản cũ, không dùng nữa. Bấm Tasks để xem task."
 READING = "Đang đọc {n} tin. Thường mất dưới một phút."
 FAILED = "Chưa đọc được: {error}\nTin vẫn còn trong hộp."
@@ -581,3 +580,125 @@ def errand_buttons(row: dict) -> dict:
     elif row["state"] == "done":
         keys = open_buttons(row)
     return {"inline_keyboard": keys}
+
+
+# What a session of Claude Code waits for (sessions.py). The buttons are in English, as on the other cards.
+SESSION_KIND = {"question": "Claude Code hỏi", "plan": "Kế hoạch chờ bạn duyệt", "permission": "Claude Code xin phép", "report": "Claude Code báo cáo"}
+SAID = {("plan", "allow"): "Approve", ("plan", "deny"): "Reject", ("permission", "allow"): "Allow", ("permission", "deny"): "Do not allow"}
+SESSION_CLOSED = "Mục này đã được xử lý, hoặc chưa làm được lúc này. Bấm Tasks để xem task."
+SESSION_LATE = "Lần gửi trước chưa tới Claude Code. Bạn gửi lại nhé."
+SESSION_HOW = {"question": "Muốn trả lời bằng lời của bạn: reply vào tin này.", "plan": "Muốn sửa kế hoạch: reply vào tin này, nói cần đổi gì. Approve cũng bật auto mode cho phiên.",
+               "permission": "Muốn từ chối và nói lý do: reply vào tin này.", "report": "Muốn nói tiếp với phiên: reply vào tin này."}
+CHECK_STATE = {"runs": "Phiên kiểm tra độc lập đang chạy. Chưa push được cho tới khi nó xong.", "passed": "Kiểm tra độc lập: ĐẠT.",
+               "failed": "Kiểm tra độc lập: CÓ LỖI.", "error": "Kiểm tra độc lập: không chạy được."}
+NOT_CHECKED = "Chưa có kiểm tra độc lập."
+CHECK_RESULT = {"met": "đạt", "not met": "KHÔNG đạt", "cannot tell": "không rõ"}
+LONGEST_SHOWN = 3000  # A longer text also comes as a file.
+IS_PUSH = re.compile(r"\bgit\b.*\bpush\b|\bgh\s+pr\s+merge\b", re.DOTALL)
+
+
+def _ask_of(item: dict) -> dict:
+    return item["session"]["ask"]
+
+
+def check_runs(item: dict) -> bool:
+    return (item.get("verify") or {}).get("state") == "runs"
+
+
+def is_push(item: dict) -> bool:
+    ask = _ask_of(item)
+    return ask["kind"] == "permission" and bool(IS_PUSH.search(ask["text"]))
+
+
+def push_waits(item: dict) -> bool:
+    """True for a push while the independent check runs. The owner decides after its result."""
+    return is_push(item) and check_runs(item)
+
+
+def session_is_news(item: dict) -> bool:
+    """False for an idle session that has nothing to say: after a new start, or while the independent check runs."""
+    ask = _ask_of(item)
+    return ask["kind"] != "report" or (bool(ask["text"].strip()) and not check_runs(item))
+
+
+def session_file(item: dict) -> bool:
+    return len(_ask_of(item)["text"]) > LONGEST_SHOWN
+
+
+def session_question(item: dict, given: dict) -> dict:
+    """Return the question that the owner answers now."""
+    return _ask_of(item)["questions"][len(given)]
+
+
+def _check_lines(item: dict, scale: float) -> list[str]:
+    """Return the result of the independent check. The owner sees it before a push."""
+    result = item.get("verify")
+    if not (is_push(item) or (_ask_of(item)["kind"] == "report" and item["session"].get("stage") != "plan")):
+        return []
+    if not result:
+        return ["", f"<b>{NOT_CHECKED}</b>"]
+    lines = ["", f"<b>{CHECK_STATE.get(result.get('state'), NOT_CHECKED)}</b>", escape(_cut(result.get("summary") or "", int(1500 * scale)))]
+    open_items = [one for one in result.get("items") or [] if one.get("result") != "met"]
+    lines += [f"• {CHECK_RESULT.get(one.get('result'), '?')}: {escape(_cut(one.get('text', ''), 160))}" for one in open_items[:6]]
+    return [line for line in lines if line or line == lines[0]]
+
+
+def _session_head(item: dict) -> list[str]:
+    return [f"<b>{item['id']} · {SESSION_KIND[_ask_of(item)['kind']]}{_repo(item)}</b>", escape(_cut(item.get("title") or "", 120))]
+
+
+def session_card(item: dict, given: dict, picked: list, late: bool = False) -> str:
+    """Return the HTML of the card for one item that a session waits for."""
+    ask = _ask_of(item)
+
+    def make(scale: float) -> str:
+        lines = _session_head(item) + [""]
+        if ask["kind"] == "question":
+            question, count = session_question(item, given), len(ask["questions"])
+            lines.append(f"<b>{f'{len(given) + 1}/{count}. ' if count > 1 else ''}{escape(_cut(question['question'], int(1500 * scale)))}</b>")
+            for option in question.get("options") or []:
+                lines.append(f"• <b>{escape(_cut(option['label'], 100))}</b>: {escape(_cut(option.get('description') or '', int(300 * scale)))}")
+            if question.get("multiSelect"):
+                lines.append("Chọn được nhiều mục, rồi bấm OK.")
+        elif ask["kind"] == "permission":
+            text = _cut(ask["text"], int(LONGEST_SHOWN * scale))
+            lines += [f"{escape(ask.get('tool') or '')}: {escape(_cut(ask.get('about') or '', 200))}", f"<pre>{escape(text)}</pre>"]
+        else:
+            lines.append(escape(_cut(ask["text"], int(LONGEST_SHOWN * scale))))
+        if session_file(item):
+            lines.append("(Bản đầy đủ trong file ở trên.)" + (f" File thiếu {ask['cut']} ký tự cuối." if ask.get("cut") else ""))
+        lines += _check_lines(item, scale) + (["", f"<b>{SESSION_LATE}</b>"] if late else []) + ["", SESSION_HOW[ask["kind"]]]
+        return "\n".join(lines)
+
+    return _fit(make)
+
+
+def session_buttons(name: str, item: dict, given: dict, picked: list) -> dict:
+    """Return the buttons. `name` is the id of the item."""
+    def key(text: str, data: str) -> dict:
+        return {"text": text, "callback_data": f"s:{name}:{data}"}
+
+    ask = _ask_of(item)
+    if ask["kind"] == "plan":
+        rows = [[key("Approve", "allow"), key("Change", "type")]]
+    elif ask["kind"] == "permission":
+        rows = [[key("Do not allow", "deny")] + ([] if push_waits(item) else [key("Allow", "allow")])]
+    elif ask["kind"] == "report":
+        push = [] if check_runs(item) or item["session"].get("stage") == "plan" else [key("Push", "push")]
+        rows = [[key("Answer", "type"), *push], [{"text": "Done", "callback_data": f"done:{item['number']}"}]]
+    else:
+        question = session_question(item, given)
+        many = question.get("multiSelect")
+        rows = [[key(("[x] " if at in picked else "") + _cut(option["label"], 60), f"o:{at}")] for at, option in enumerate(question.get("options") or [])]
+        rows.append([key("You decide", "decide"), key("Write", "type"), *([key("OK", "ok")] if many and picked else [])])
+    return {"inline_keyboard": rows}
+
+
+def session_closed(item: dict, words: str) -> str:
+    """Return the card of an item that ended. `words` is what the owner said here."""
+    return "\n".join(_session_head(item) + ["", f"Đã gửi: {escape(_cut(words, 1500))}" if words else "Đã xử lý."])
+
+
+def session_lost(item: dict, text: str) -> str:
+    return "\n".join([f"<b>{item['id']}: Claude Code chưa nhận tin của bạn.</b>", escape(_cut(text.removeprefix("The owner says: "), 1500)), "",
+                      "Phiên có thể đã đóng. Mở lại phiên từ thẻ task, rồi tin này tự tới."])

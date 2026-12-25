@@ -27,7 +27,9 @@ import notion
 import pipeline
 import questions
 import repeats
+import sessions
 import talk
+import verify
 from agents import Agents, NoQuota
 from claude_cli import ClaudeError
 from desk import Desk, content
@@ -42,7 +44,7 @@ FIRST_DELAY = 5  # Seconds to the next try after an error of the connection.
 LOOK_SECONDS = 30  # Time between two looks for new repositories.
 KEPT_REPLIES = 20
 TALKER_SECONDS = 10  # Time to wait for the end of the thread that answers questions.
-NEWS = "3-sessions"  # The name of the last message about new functions.
+NEWS = "4-docked"  # The name of the last message about new functions.
 QUIET = {"disable_notification": True}  # Only a message that needs the owner makes a sound.
 SLOW = ("open", "errand", "write")
 DRAFT_ORDERS = ("open", "done", "reject", "join", "split", "correct", "move")
@@ -65,7 +67,8 @@ class Bot:
         self.configs = {config.name: config for config in configs}  # One for each repository.
         self._clock, self._say = clock, say
         self._form_url, self._ask = form_url, ask or Agents(store)
-        self.desk = Desk(api, store, owner, clock)
+        self.phone = sessions.Phone(api, owner, store.folder, clock) if api else None
+        self.desk = Desk(api, store, owner, clock, self.phone)
         self._next_compare = 0.0
         if configs[0].name:
             store.name_repo(configs[0].name)
@@ -159,7 +162,10 @@ class Bot:
 
     def _config(self, draft: int) -> pipeline.Config:
         """Return the settings of the repository of a draft."""
-        name = self.store.draft(draft)["draft"].get("repo", "")
+        return self._repo(self.store.draft(draft))
+
+    def _repo(self, row: dict) -> pipeline.Config:
+        name = row["draft"].get("repo", "")
         config = self.configs.get(name) or (self._finder and self._finder.get(name))
         if config is None:
             raise RepoError(f"There is no repository with the name {name}. Its folder can be at a different place now.")
@@ -737,8 +743,6 @@ class Bot:
         elif action in ("correct", "move", "again"):
             refused = self._note(action, number, repo if action == "move" else note)
         else:
-            if action == "open" and kind in handoff.MODELS:
-                self.store.set_size(number, kind)
             refused = self._start(action, number) if action in SLOW else self._act(action, number)
         reply = {"id": key, "result": refused or "done", "detail": self._error if refused == "error" else "",
                  "number": self._made, "errand": self._made_errand}
@@ -845,7 +849,7 @@ class Bot:
 
     def _listen(self, events: queue.Queue) -> None:
         """Wait for Telegram in a thread. The front desk answers, and the updates go to the store for the other thread."""
-        desk, delay = Desk(self.api, Store(self.store.folder), self.owner, self._clock), FIRST_DELAY
+        desk, delay = Desk(self.api, Store(self.store.folder), self.owner, self._clock, self.phone), FIRST_DELAY
         while not self._ended.is_set():
             try:
                 desk.take(self._updates(int(desk.store.get("offset", "0")), POLL_SECONDS))
@@ -859,17 +863,34 @@ class Bot:
                 delay = FIRST_DELAY
         desk.store.close()
 
+    def _check(self) -> None:
+        """Start the checks of finished work in a thread, because the other work of the bot can take minutes."""
+        store = Store(self.store.folder)
+        checker = verify.Checker(store, lambda row: self._repo(row).repo, handoff.read_rule,
+                                 lambda number, text: sessions.to_session(store, number, text), clock=self._clock)
+        while not self._ended.wait(verify.LOOK_SECONDS):
+            try:
+                checker.look()
+            except Exception as error:  # One bad task must not end the checks of the others.
+                self._say(f"The check of a work has an error. {type(error).__name__}: {error}")
+                self._ended.wait(LOOK_SECONDS)
+        checker.stop()  # The next start of the bot begins this check again.
+        store.close()
+
     def forever(self, events: queue.Queue | None = None, until=lambda: False) -> None:
         """Do the work of Telegram and of the app until `until` is true. The app puts ("order", line) in `events`."""
         events = events or queue.Queue()
         self.store.set("work", "")
         self.recover()
+        self._ended.clear()
+        checker = threading.Thread(target=self._check, daemon=True)
+        checker.start()
         if self.api is not None:
             with contextlib.suppress(TelegramError):
                 self.api.call("setMyCommands", commands=[{"command": name, "description": text} for name, text in cards.COMMANDS])
-            self._ended.clear()
             self.listener = threading.Thread(target=self._listen, args=(events,), daemon=True)
             self.listener.start()
+            threading.Thread(target=self.phone.run, args=(self._ended,), daemon=True).start()
             self._tell_news()
         self.talker = talk.Talker(lambda: Desk(self.api, Store(self.store.folder), self.owner, self._clock), lambda: self.configs,
                                   getattr(self._ask, "steps", None), make_agents=self._talker_agents, help_text=cards.HELP,
@@ -898,6 +919,7 @@ class Bot:
             self._idle()
         self._ended.set()
         self.talker.stop()
+        checker.join(TALKER_SECONDS)
         self.talker.join(TALKER_SECONDS)  # The next bot has a thread of its own, and one question needs one answer.
 
     def _tell_news(self) -> None:

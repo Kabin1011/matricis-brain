@@ -340,6 +340,7 @@ class PipelineTests(Base):
         self.assertIn("chỉ sửa trên mobile", ask.calls[0]["text"])
         self.assertEqual(self.store.draft(numbers[0])["state"], "replaced")
         self.assertEqual(self.store.draft(new)["quotes"], ["đồng hồ bị trễ"])
+        self.assertEqual(self.store.draft(new)["draft"]["notes"], ["chỉ sửa trên mobile"], "the session gets the exact words")
         self.assertFalse(self.store.decide(numbers[0], "rejected"))
 
     def test_questions_skip_rejected_drafts(self):
@@ -419,9 +420,10 @@ class HandoffTests(Base):
         self.assertTrue(self.open())
         [(command, place)] = self.started
         folder = self.store.folder / "tasks" / "T-0001"
-        self.assertEqual(command[:5], ["claude", "--allowedTools", handoff._read_rule(folder), "--remote-control", "T-0001 Đồng hồ bị trễ"])
+        self.assertEqual(command[:5], ["claude", "--allowedTools", f"{handoff.read_rule(folder)},Edit({handoff._place(folder / 'work.json')})",
+                                       "--remote-control", "T-0001 Đồng hồ bị trễ"])
         row, text = self.store.draft(1), command[-1]
-        self.assertEqual((command[5:-1], place), ([*handoff._stages("small"), "--permission-mode", "plan", "--session-id", row["draft"]["session"]], self.config.repo))
+        self.assertEqual((command[5:-1], place), ([*handoff._stages("small", folder), "--permission-mode", "plan", "--session-id", row["draft"]["session"]], self.config.repo))
         self.assertEqual((row["state"], (folder / "task.md").read_text(encoding="utf-8")), ("working", text))
         for part in ("# The clock is late", "- The new time", "> Tóm tắt: Đồng hồ bị trễ", "The task before the translation"):
             self.assertIn(part, text)
@@ -430,9 +432,10 @@ class HandoffTests(Base):
         self.assertEqual(self.ask.calls, [], "only the translation uses a model")
 
     def test_the_size_selects_the_model_and_the_subagents(self):
-        small, large = handoff._stages("small"), handoff._stages("large")
+        folder = Path("/tasks/T-0001")
+        small, large = handoff._stages("small", folder), handoff._stages("large", folder)
         self.assertEqual((small[1], large[1], "--agents" in small), ("sonnet", "opus", False))
-        self.assertEqual(handoff._stages("medium"), ["--model", "opus", *small[2:]])
+        self.assertEqual(handoff._stages("medium", folder), ["--model", "opus", *small[2:]])
         agents = json.loads(large[large.index("--agents") + 1])
         for name in agents:
             self.assertIn(f"`{name}`", large[-1])
@@ -441,21 +444,33 @@ class HandoffTests(Base):
             self.assertNotRegex(rules, r"[{}]")
             self.assertIn("Change no file before I approve it", rules)
             self.assertIn("Do not push, and do not change production or its data, before I agree", rules)
-        # The daemon finds the stage "check" by this name.
-        self.assertIn("requirement-check", agents)
+            self.assertIn(str(folder / "work.json"), rules)
         self.assertEqual([model.size({"done_when": ["x"] * n}) for n in (0, model.LARGE - 1, model.LARGE)], ["small", "small", "large"])
+        self.assertEqual([model.size({"done_when": ["x"] * n, "important": True}) for n in (1, model.LARGE)], ["medium", "large"])
 
-    def test_the_owner_changes_the_size_and_an_old_session_keeps_its_model(self):
+    def test_the_answers_of_a_form_make_a_task_important(self):
+        self.add()
+        self.add(BUG_FORM.replace("Mức độ: Lỗi nhỏ", "Mức độ: Không dùng được"))
+        self.assertEqual([row["draft"]["size"] for row in self.store.open_drafts()], ["small", "medium"])
+        # A note makes a new version, and the model reads the importance again.
+        number = self.add("chat", None, extraction())
+        note = "Việc này quan trọng"
+        new = pipeline.revise(self.store, self.config, number, note, FakeClaude(revised(important=True)))
+        self.assertEqual(self.store.draft(new)["draft"]["size"], "medium")
+
+    def set_size(self, size):
+        with self.store.db:
+            self.store.db.execute("UPDATE draft SET body=json_set(body,'$.size',?) WHERE id=1", (size,))
+
+    def test_a_session_keeps_its_model(self):
         self.add()
         self.assertEqual(self.store.draft(1)["draft"]["size"], "small")
-        self.store.set_size(1, "large")
+        self.set_size("large")
         self.open()
         self.open()
         for command, _ in self.started:
             self.assertEqual(command[command.index("--model") + 1], "opus")
         self.assertNotIn("--permission-mode", self.started[1][0], "the owner can have approved the plan already")
-        self.store.set_size(1, "small")
-        self.assertEqual(self.store.draft(1)["draft"]["size"], "large", "the session is open")
         with self.store.db:
             self.store.db.execute("UPDATE draft SET body=json_remove(body,'$.size')")
         self.open()
@@ -468,10 +483,31 @@ class HandoffTests(Base):
         again = Store(self.store.folder)
         self.addCleanup(again.close)
         self.assertEqual(again.draft(1)["draft"]["size"], "large")
+        for size, kept in (("S", "large"), ("medium", "medium")):  # "S" is a size of the plans before D-043.
+            self.set_size(size)
+            Store(self.store.folder).close()
+            self.assertEqual(again.draft(1)["draft"]["size"], kept)
+
+    def test_owner_can_answer_the_session_in_the_app(self):
+        self.add()
+        hook = self.store.folder / "matricis-hook.exe"
+        hook.write_bytes(b"")
+        with mock.patch.object(handoff, "HOOK", hook):
+            self.open()
+            self.open()
+        path = self.store.folder / "tasks" / "T-0001" / "settings.json"
+        for command, _ in self.started:  # A new session, and the same session again.
+            self.assertEqual(command[5:7], ["--settings", str(path)])
+        settings = json.loads(path.read_text(encoding="utf-8"))
+        [group] = settings["hooks"]["PermissionRequest"]
+        self.assertEqual((group["matcher"], group["hooks"][0]["command"]), ("*", f'"{hook.as_posix()}" claude_code ask'))
+        for event in ("Stop", "StopFailure", "SessionStart"):  # An idle session must stay usable in its window.
+            self.assertTrue(settings["hooks"][event][0]["hooks"][0]["asyncRewake"])
+        self.assertIn("Bash(git push *)", settings["permissions"]["ask"])
 
     def test_the_rule_to_read_the_files_has_the_form_of_claude_code(self):
-        self.assertEqual(handoff._read_rule(PurePosixPath("/home/me/T-0001")), "Read(//home/me/T-0001/**)")
-        self.assertEqual(handoff._read_rule(PureWindowsPath(r"C:\Users\me\T-0001")), "Read(//c/Users/me/T-0001/**)")
+        self.assertEqual(handoff.read_rule(PurePosixPath("/home/me/T-0001")), "Read(//home/me/T-0001/**)")
+        self.assertEqual(handoff.read_rule(PureWindowsPath(r"C:\Users\me\T-0001")), "Read(//c/Users/me/T-0001/**)")
 
     def test_answers_open_questions_and_repeats_are_in_the_text(self):
         number = self.add("chat", None, {**extraction(), "drafts": [
