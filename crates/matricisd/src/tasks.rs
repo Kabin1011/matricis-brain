@@ -229,11 +229,13 @@ fn talks(conn: &Connection) -> Result<Vec<Value>, String> {
 }
 
 /// Return the open questions of all tasks with their numbers. `given` is the answer that waits for the owner, or null.
+/// `sent` is true while an answer is on its way to the task. A bot that does not run has no such answers.
 /// The bot writes the list (`proto/intake/gather.py`).
-fn questions(conn: &Connection) -> Result<Value, String> {
-    let (mut found, answers) = (
+fn questions(conn: &Connection, running: bool) -> Result<Value, String> {
+    let (mut found, answers, sent) = (
         parse(setting(conn, "listed")?),
         parse(setting(conn, "answers")?),
+        parse(setting(conn, "sent")?),
     );
     for item in found.as_array_mut().into_iter().flatten() {
         let (key, index) = (
@@ -241,6 +243,11 @@ fn questions(conn: &Connection) -> Result<Value, String> {
             item["index"].to_string(),
         );
         item["given"] = answers[key]["given"][&index].clone();
+        let on_its_way = running
+            && items(&sent)
+                .iter()
+                .any(|one| one["key"] == item["key"] && one["index"] == item["index"]);
+        item["sent"] = json!(on_its_way);
     }
     Ok(if found.is_array() { found } else { json!([]) })
 }
@@ -470,7 +477,7 @@ pub fn list(folder: &Path) -> Result<Value, String> {
         Vec::new()
     };
     Ok(
-        json!({"available": true, "tasks": tasks, "errands": errands, "talks": talks, "questions": questions(&conn)?, "bot": bot}),
+        json!({"available": true, "tasks": tasks, "errands": errands, "talks": talks, "questions": questions(&conn, bot["state"] == "running")?, "bot": bot}),
     )
 }
 

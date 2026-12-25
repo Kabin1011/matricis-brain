@@ -383,12 +383,46 @@ class ListTests(TalkBase):
         self.bot._idle()
         self.assertEqual([item["n"] for item in json.loads(self.store.get("listed"))], [1, 2, 3])
         self.ask.results += [{"drafts": [grounding(0)["drafts"][0]]}, {"drafts": [grounding(0)["drafts"][0]]}]
-        self.bot.order(json.dumps({"id": "s", "do": "answer_all", "note": "", "answers": {"1": "Bỏ hẳn", "2": "", "3": "Production"}}))
+        asked = {item["n"]: item["text"] for item in json.loads(self.store.get("listed"))}
+        self.bot.order(json.dumps({"id": "s", "do": "answer_all", "note": "", "answers": {"1": "Bỏ hẳn", "2": "", "3": "Production"}, "asked": asked}))
         self.assertIn("Answer: You decide", self.ask.calls[0]["text"])
         self.assertEqual(json.loads(self.store.get("replies"))[-1]["result"], "done")
         self.assertEqual(self.store.get("answers"), "{}")
         self.bot.order(json.dumps({"id": "t", "do": "answer_all", "answers": {"7": "x"}}))
         self.assertEqual(json.loads(self.store.get("replies"))[-1]["result"], "closed")
+
+    def test_answer_does_not_go_to_a_new_question_with_the_same_number(self):
+        """The owner sends the answers two times. The first order closes all questions, so number 1 is free again."""
+        self.bot._idle()
+        line = json.dumps({"id": "s", "do": "answer_all", "answers": {"1": "Bỏ hẳn"}, "asked": {"1": "Bỏ trang cũ hay thay?"}})
+        self.store.decide(1, "rejected")
+        self.store.decide(2, "rejected")
+        self.bot._idle()
+        self.task(draft(questions=[question("Mới?")]))
+        self.assertEqual([item["n"] for item in gather.listed(self.store)], [1])
+        self.bot.order(line)
+        self.assertEqual(json.loads(self.store.get("replies"))[-1]["result"], "questions_changed")
+        self.assertEqual((self.ask.calls, self.store.get("answers")), ([], ""))
+
+    def test_sent_answers_have_a_mark_until_the_order_ends(self):
+        """The app must not offer the same questions again during the work on their answers."""
+        self.bot._idle()
+        asked = {item["n"]: item["text"] for item in json.loads(self.store.get("listed"))}
+        line = json.dumps({"id": "s", "do": "answer_all", "answers": {"1": "Bỏ hẳn", "2": ""}, "asked": asked})
+        gather.order_sent(self.store, line)
+        places = [(item["key"], item["index"]) for item in questions.sent(self.store)]
+        self.assertEqual(places, [("d1", 0), ("d1", 1)])
+        self.ask.results.append({"drafts": [grounding(0)["drafts"][0]]})
+        self.bot.order(line)
+        self.assertEqual(questions.sent(self.store), [])
+        self.assertNotIn("d1", [item["key"] for item in json.loads(self.store.get("listed"))])
+        for other in ("x", '{"id": "s", "do": "build", "number": 1}', '{"id": "s", "do": "answer_all", "answers": {"x": "y"}}'):
+            gather.order_sent(self.store, other)
+        self.assertEqual(questions.sent(self.store), [])
+        gather.order_sent(self.store, '{"id": "u", "do": "answer", "number": 4, "answers": {"1": "y"}}')
+        self.assertEqual(questions.sent(self.store), [{"order": "u", "key": "p4", "index": 1}])
+        questions.end_sent(self.store)
+        self.assertEqual(questions.sent(self.store), [])
 
 
 class AnswerTests(TalkBase):

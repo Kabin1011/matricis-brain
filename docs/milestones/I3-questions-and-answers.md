@@ -101,7 +101,15 @@ it" answered nothing. Sonnet took 4 to 8 s and 0.014 to 0.021 USD for each reply
 added words to two answers, so Sonnet stays first. Limit: "the rest is up to you" answered only the questions of the same task. The
 card shows the numbers of the questions that have no answer.
 
+## Sent answers (D-039)
+
+The bot does one job at a time, and a new plan can take some minutes. During this time the app shows the answers as sent.
+`questions.py` keeps the marks in the setting `sent`. The thread that reads the orders of the app makes them, so an order that
+waits also has its mark. A new start of the bot removes the marks, because the orders that waited are lost.
+
 ## Limits
+
+- When an answer waits for quota, the app shows its question as open again. Use "Continue" on the task. Do not send the answer again.
 
 - A message of the requester that the owner pastes as typed text can look like a question. Step 1 decides, and it can be wrong.
 - The answer about code is about the newest commit of one branch. The bot gets it into a repository of its own

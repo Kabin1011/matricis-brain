@@ -166,6 +166,8 @@ pub fn page_order(text: &str) -> Option<PageOrder> {
         || (about_repo && repo.is_empty())
         || (action == "trust" && (note.is_empty() || note.len() > LONGEST_COMMANDS))
         || !good_answers(&order["answers"])
+        // The text of each question that the owner answered. The bot compares it with the present question.
+        || !good_answers(&order["asked"])
         || repo.len() > 30
         || !repo
             .bytes()
@@ -173,7 +175,7 @@ pub fn page_order(text: &str) -> Option<PageOrder> {
     {
         return None;
     }
-    let line = json!({"id": id, "do": action, "number": number, "task": task, "note": note, "repo": repo, "kind": kind, "answers": order["answers"]});
+    let line = json!({"id": id, "do": action, "number": number, "task": task, "note": note, "repo": repo, "kind": kind, "answers": order["answers"], "asked": order["asked"]});
     Some(PageOrder {
         id: id.to_owned(),
         line: line.to_string(),
@@ -746,6 +748,10 @@ mod tests {
         };
         assert_eq!(page("answer_all", "plan", json!({"3": "Yes"})), Some(None));
         assert_eq!(page("answer_all", "", json!({})), None);
+        let order = json!({"id": "a", "do": "answer_all", "answers": {"3": "Yes"}, "asked": {"3": "Is it new?"}});
+        let line = page_order(&order.to_string()).unwrap().line;
+        let seen: Value = serde_json::from_str(&line).unwrap();
+        assert_eq!(seen["asked"], json!({"3": "Is it new?"}));
         assert_eq!(page("match", "1a, 2b", Value::Null), Some(None));
         assert_eq!(page("match", " ", Value::Null), None);
         for wrong in [

@@ -74,6 +74,23 @@ def forget(store: Store, key: str) -> None:
             _save(store, flows)
 
 
+def mark_sent(store: Store, order: str, places: list[tuple[str, int]]) -> None:
+    """Remember the answers that are on their way to a task. The app shows them as sent, also after a new load of the page."""
+    with _LOCK:
+        others = [item for item in sent(store) if item["order"] != order]
+        store.set("sent", json.dumps(others + [{"order": order, "key": key, "index": index} for key, index in places]))
+
+
+def sent(store: Store) -> list[dict]:
+    return json.loads(store.get("sent") or "[]")
+
+
+def end_sent(store: Store, order: str = "") -> None:
+    """Remove the marks of an order that ended. Without an order, remove all marks."""
+    with _LOCK:
+        store.set("sent", json.dumps([item for item in sent(store) if order and item["order"] != order]))
+
+
 def to_requester(row: dict, answers: dict[int, dict]) -> list[str]:
     """Return the questions that the owner leaves for the requester, in the tone of the chat."""
     return [words(item) for index, item in enumerate(board.questions(row)) if answers.get(index, {}).get("kind") == REQUESTER]

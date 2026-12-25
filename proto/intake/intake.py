@@ -50,8 +50,10 @@ import browser  # noqa: E402
 import cards  # noqa: E402
 import discover  # noqa: E402
 import forms  # noqa: E402
+import gather  # noqa: E402
 import model  # noqa: E402
 import pipeline  # noqa: E402
+import questions  # noqa: E402
 import rpi  # noqa: E402
 import talk  # noqa: E402
 import telegram  # noqa: E402
@@ -230,6 +232,7 @@ def app_orders(folder: Path) -> queue.Queue:
         for line in iter(lines.readline, b""):
             text = line.decode("utf-8", errors="replace")
             if not talk.from_app(store, text):
+                gather.order_sent(store, text)
                 events.put(("order", text))
         store.close()
 
@@ -248,6 +251,7 @@ def service(store: Store, folder: Path, events: queue.Queue | None = None) -> in
     ask = agents.Agents(store, steps)
     finder = discover.Finder(store, folder / "bot.json", lambda: read_settings(folder / "bot.json")[0])
     store.set("error", "")
+    questions.end_sent(store)  # An order that waited for the last bot is lost, so the owner can send its answers again.
     store.set("alive", str(time.time()))
     threading.Thread(target=_beat, args=(folder,), daemon=True).start()
     paired = (folder / "telegram.json").is_file
