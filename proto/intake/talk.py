@@ -185,7 +185,7 @@ def overview(store: Store, named: list[str], repos: list[str], help_text: str) -
 
 def _closed(store: Store, name: str) -> dict | None:
     """Return a closed task or errand that the owner named."""
-    number = int(name[2:])
+    number = (store.draft_of if name[0] == "T" else store.errand_of)(int(name[2:])) or 0
     row = store.draft(number) if name[0] == "T" else store.errand(number)
     if row is None or row["id"] != name:
         return None
@@ -193,9 +193,15 @@ def _closed(store: Store, name: str) -> dict | None:
     return {"id": name, "state": (plan or row)["state"], "details": _details(store, f"p{plan['number']}" if plan else ("d" if name[0] == "T" else "n") + str(number))}
 
 
-def named(text: str) -> list[str]:
-    """Return the ids of the tasks in a text, also when the owner writes "t2"."""
-    return list(dict.fromkeys(f"{letter.upper()}-{int(number):04d}" for letter, number in _TASK.findall(text)))
+def named(text: str, store: Store | None = None) -> list[str]:
+    """Return the ids of the tasks in a text, also when the owner writes "t2".
+
+    With `store`, a number that no task has can be the number of a version. Cards from before D-040 have such numbers.
+    """
+    def name(letter: str, number: int) -> str:
+        old = store and letter == "T" and not store.draft_of(number) and store.draft(number)
+        return old["id"] if old else f"{letter}-{number:04d}"
+    return list(dict.fromkeys(name(letter.upper(), int(number)) for letter, number in _TASK.findall(text)))
 
 
 def _talk_before(store: Store, row: dict) -> list[dict]:
@@ -233,7 +239,7 @@ def _read_code(store: Store, config, row: dict, first: dict, state: dict, ask) -
     except repository.RepoError:
         old = True  # No connection. The local copy can be old, and the answer says this.
     commit, folder = repository.export(place, ref, store.folder / "source", config.skip)
-    task = [item for item in state["open"] if item["id"] in {*first["tasks"], *named(row["question"])}]
+    task = [item for item in state["open"] if item["id"] in {*first["tasks"], *named(row["question"], store)}]
     text = json.dumps({"question": first["question"], "message_of_the_owner": row["question"], "repository": config.name,
                        "commit": f"{config.ref} at {commit[:8]}", "tasks": task, "git": git_facts(config, place, ref)}, ensure_ascii=False, indent=1)
     result, stats = ask(CODE_PROMPT, text, [], CODE_SCHEMA, step="look", folder=folder, timeout=LOOK_SECONDS)
@@ -249,7 +255,7 @@ def _read_code(store: Store, config, row: dict, first: dict, state: dict, ask) -
 def answer(store: Store, row: dict, configs: dict, ask, help_text: str = "", tell=lambda repo: None) -> dict:
     """Answer one question. Return the fields for its row. `request` is true when the message is work and not a question."""
     names = list(configs)
-    mentioned = [*([row["about"]] if row.get("about") else []), *named(row["question"])]
+    mentioned = [*([row["about"]] if row.get("about") else []), *named(row["question"], store)]
     state = overview(store, mentioned, names, help_text)
     talk = _talk_before(store, row)
     text = json.dumps({"state": state, "talk": talk, "message_is_about": row.get("about", ""), "message": row["question"]},

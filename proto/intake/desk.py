@@ -146,7 +146,7 @@ class Desk:
 
     def _named_task(self, text: str) -> dict | None:
         """Return the open task that a text names, if it is only one."""
-        names = talk.named(text)
+        names = talk.named(text, self.store)
         found = [item for item in board.open_work(self.store) if item["id"] in names]
         return found[0] if len(names) == len(found) == 1 else None
 

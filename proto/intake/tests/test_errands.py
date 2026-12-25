@@ -20,6 +20,7 @@ import notion
 import pipeline
 import repo
 import rpi
+import talk
 import telegram
 
 PAGE = "0123456789abcdef0123456789abcdef"
@@ -579,6 +580,12 @@ class NotionTests(ErrandBase):
         self.ask.results = [proposal(change())]
         self.bot.step()
         self.assertEqual((self.store.errand(1)["state"], self.store.errand(2)["state"]), ("replaced", "waiting"))
+        self.assertEqual(self.store.errand(2)["id"], "N-0001", "a correction keeps the id")
+        self.assertEqual(talk._closed(self.store, "N-0001")["state"], "waiting")
+        # A second correction also keeps it, and the next new errand gets the next number.
+        third = errands.follow(self.store, self.store.errand(2), "Đổi nữa")
+        new = self.store.add_errand("research", {"request": "x", "title": "x", "pictures": []})
+        self.assertEqual([self.store.errand(number)["id"] for number in (third, new)], ["N-0001", "R-0002"])
         self.assertIn("Trang nào: A hay B?", self.ask.calls[-1]["text"])
 
     def test_note_of_the_owner_goes_to_each_later_request(self):

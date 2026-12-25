@@ -110,7 +110,20 @@ fn plans(conn: &Connection, draft: i64) -> Result<Vec<Plan>, String> {
     rows.collect::<Result<_, _>>().map_err(text_error)
 }
 
-/// Return the later requests that the bot joined to a task: the id and the new facts.
+/// Return the id of a task. Each answer of the owner makes a new version of a draft. All versions have the id of the first
+/// one, and a new version uses no number. The bot has the same rule (`Store.task_id`).
+fn task_id(conn: &Connection, number: i64) -> Result<String, String> {
+    conn.prepare_cached(
+        "WITH RECURSIVE old(id, before) AS (SELECT id, replaces FROM draft WHERE id = ?1 UNION \
+         SELECT draft.id, draft.replaces FROM draft JOIN old ON draft.id = old.before) \
+         SELECT count(*) FROM draft WHERE replaces IS NULL AND id <= (SELECT coalesce(min(id), ?1) FROM old)",
+    )
+    .and_then(|mut stmt| stmt.query_row([number], |row| row.get::<_, i64>(0)))
+    .map(|place| format!("T-{place:04}"))
+    .map_err(text_error)
+}
+
+/// Return the later requests that the bot joined to a task: the number, the id and the new facts.
 fn repeats(conn: &Connection, draft: i64) -> Result<Vec<Value>, String> {
     let mut stmt = conn
         .prepare("SELECT id, body FROM draft WHERE state = 'duplicate' ORDER BY id")
@@ -122,7 +135,7 @@ fn repeats(conn: &Connection, draft: i64) -> Result<Vec<Value>, String> {
     for row in rows {
         let (number, body) = row.map_err(text_error)?;
         if body["same"]["number"].as_i64() == Some(draft) {
-            found.push(json!({"id": format!("T-{number:04}"), "adds": body["same"]["adds"]}));
+            found.push(json!({"number": number, "id": task_id(conn, number)?, "adds": body["same"]["adds"]}));
         }
     }
     Ok(found)
@@ -135,7 +148,11 @@ const PRIVATE_ERRAND: [&str; 3] = ["request", "before", "pictures"];
 fn errands(conn: &Connection, bot: &Value) -> Result<Vec<Value>, String> {
     let mut stmt = conn
         .prepare(
-            "SELECT id, kind, state, body, changed FROM errand WHERE state <> 'replaced' ORDER BY id DESC LIMIT ?1",
+            // A correction has the number of the first version in `first`, and keeps the id of that version.
+            "SELECT id, kind, state, body, changed, (SELECT count(*) FROM errand AS old \
+             WHERE json_extract(iif(json_valid(old.body), old.body, '{}'), '$.first') IS NULL \
+             AND old.id <= coalesce(json_extract(iif(json_valid(errand.body), errand.body, '{}'), '$.first'), errand.id)) \
+             FROM errand WHERE state <> 'replaced' ORDER BY id DESC LIMIT ?1",
         )
         .map_err(text_error)?;
     let rows = stmt
@@ -146,14 +163,15 @@ fn errands(conn: &Connection, bot: &Value) -> Result<Vec<Value>, String> {
                 row.get::<_, String>(2)?,
                 parse(row.get(3)?),
                 row.get::<_, f64>(4)?,
+                row.get::<_, i64>(5)?,
             ))
         })
         .map_err(text_error)?;
     let mut found = Vec::new();
     for row in rows {
-        let (number, kind, state, mut body, changed) = row.map_err(text_error)?;
+        let (number, kind, state, mut body, changed, place) = row.map_err(text_error)?;
         let letter = if kind == "notion" { "N" } else { "R" };
-        let id = format!("{letter}-{number:04}");
+        let id = format!("{letter}-{place:04}");
         let held = items(&bot["held"])
             .iter()
             .find(|entry| entry["task"] == json!(id));
@@ -422,9 +440,8 @@ fn place(draft: &Draft, plan: Option<&Plan>) -> (&'static str, String) {
     }
 }
 
-fn summary(draft: &Draft, plans: &[Plan], bot: &Value) -> Value {
+fn summary(id: &str, draft: &Draft, plans: &[Plan], bot: &Value) -> Value {
     let plan = plans.last();
-    let id = format!("T-{:04}", draft.number);
     let work = &bot["work"];
     let step = work["step"].as_str().filter(|_| work["id"] == json!(id));
     let (column, note) = match step {
@@ -464,7 +481,12 @@ pub fn list(folder: &Path) -> Result<Value, String> {
         } else {
             Vec::new()
         };
-        tasks.push(summary(&draft, &plans, &bot));
+        tasks.push(summary(
+            &task_id(&conn, draft.number)?,
+            &draft,
+            &plans,
+            &bot,
+        ));
     }
     let errands = if has_table(&conn, "errand")? {
         errands(&conn, &bot)?
@@ -498,8 +520,12 @@ pub fn detail(folder: &Path, number: i64) -> Result<Option<Value>, String> {
         .iter()
         .map(|p| json!({"number": p.number, "state": p.state, "changed": p.changed}))
         .collect();
-    let mut view = summary(&draft, &plans, &bot(folder, Some(&conn))?);
+    let id = task_id(&conn, number)?;
+    let mut view = summary(&id, &draft, &plans, &bot(folder, Some(&conn))?);
     view["draft"] = draft.body;
+    if let Some(first) = view["draft"]["same"]["number"].as_i64() {
+        view["draft"]["same"]["id"] = json!(task_id(&conn, first)?);
+    }
     view["repeats"] = json!(repeats(&conn, number)?);
     view["versions"] = json!(versions);
     view["plan"] = plans.into_iter().last().map_or(Value::Null, |p| p.body);

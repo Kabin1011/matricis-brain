@@ -1866,13 +1866,13 @@ class AppOrderTests(BotPlanTests):
         self.assertEqual(self.order("add", note=BUG_FORM), ("done", 1))
         self.assertEqual(self.order("correct", 1, note="Chỉ sửa web"), ("done", 2))
         self.assertEqual(self.order("plan", 1), ("closed", 0))
-        self.assertEqual(self.order("plan", 2, "T-0002", research(), plan(blocking=True))[0], "done")
-        self.assertEqual(self.order("build", 1, "T-0002")[0], "answer_first")
-        self.assertEqual(self.order("answer", 1, "T-0002", plan(), note="UTC+7")[0], "done")
+        self.assertEqual(self.order("plan", 2, "T-0001", research(), plan(blocking=True))[0], "done")
+        self.assertEqual(self.order("build", 1, "T-0001")[0], "answer_first")
+        self.assertEqual(self.order("answer", 1, "T-0001", plan(), note="UTC+7")[0], "done")
         self.assertFalse(any(call["write"] for call in self.ask.calls))
-        self.assertEqual(self.order("build", 2, "T-0002", edit())[0], "done")
+        self.assertEqual(self.order("build", 2, "T-0001", edit())[0], "done")
         self.assertEqual(self.store.plan(2)["state"], "built")
-        self.assertEqual(self.order("push", 2, "T-0002")[0], "done")
+        self.assertEqual(self.order("push", 2, "T-0001")[0], "done")
         self.assertEqual(self.store.plan(2)["state"], "pushed")
 
     def test_order_changes_the_card_on_the_phone(self):
