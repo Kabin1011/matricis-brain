@@ -37,6 +37,7 @@ fn add_draft(conn: &Connection, number: i64, state: &str, body: Value) {
 }
 
 struct App {
+    state: matricisd::api::AppState,
     home: TempDir,
     router: axum::Router,
     token: String,
@@ -48,7 +49,8 @@ fn app() -> App {
     state.set_intake_dir(home.path.clone());
     let token = std::fs::read_to_string(home.path.join("token")).unwrap();
     App {
-        router: matricisd::api::app(state),
+        router: matricisd::api::app(state.clone()),
+        state,
         token: token.trim().to_owned(),
         home,
     }
@@ -743,57 +745,53 @@ async fn a_session_without_a_sign_does_not_show_as_work() {
 }
 
 #[tokio::test]
-async fn the_owner_answers_a_question_of_the_session_in_the_app() {
+async fn the_owner_answers_the_session_in_the_app() {
     let app = app();
     let conn = bot_db(&app.home.path);
-    let body = json!({"title": "Clock", "session": "u"});
-    add_draft(&conn, 1, "working", body);
-    let set = |name: &str, value: &str| {
-        conn.execute(
-            "INSERT OR REPLACE INTO setting(name, value) VALUES(?1, ?2)",
-            [name, value],
-        )
-        .unwrap();
-    };
-    let question = |id: &str| json!({"tool_name": "AskUserQuestion", "tool_use_id": id, "tool_input": {"questions": [{"question": "SECRET zone?"}]}});
-    let (first, none) = (question("t1"), json!({"action": "none"}));
-    let ask = |more: &Value| post(&app, "/v0/ask", "PreToolUse", more.clone());
+    add_draft(
+        &conn,
+        1,
+        "working",
+        json!({"title": "Clock", "session": "u"}),
+    );
+    let question = |id: &str| json!({"tool_name": "AskUserQuestion", "matricis_id": id, "tool_input": {"questions": [{"question": "SECRET zone?"}]}});
+    let none = json!({"action": "none"});
+    let ask = |more: Value| post(&app, "/v0/ask", "PermissionRequest", more);
 
-    hook(&app, "PreToolUse", first.clone()).await;
-    app.get("/v0/ui/tasks?app=true").await;
-    assert_eq!(ask(&first).await, none, "the bot does not run");
-    let now = std::time::UNIX_EPOCH.elapsed().unwrap().as_secs_f64();
-    set("alive", &now.to_string());
-    assert_eq!(ask(&first).await["action"], "wait");
+    hook(&app, "PreToolUse", question("t1")).await;
+    assert_eq!(ask(question("t1")).await["action"], "wait");
     let task = app.get("/v0/ui/tasks/1").await;
     assert_eq!(task["session"]["ask"]["id"], "t1");
-    assert_eq!(
-        task["note"],
-        "Claude Code asks a question. You can answer it here."
-    );
-    let left = task["session"]["ask"]["until"].as_i64().unwrap() - now as i64;
-    assert!((265..=335).contains(&left), "{left}");
-    app.get("/v0/ui/tasks?app=true&writes=t1").await;
+    assert_eq!(task["note"], "Claude Code asks a question.");
+    let asks = app.get("/v0/ui/asks").await;
+    assert_eq!(asks["asks"][0]["id"], "T-0001");
+    assert_eq!(asks["asks"][0]["session"]["ask"]["kind"], "question");
 
-    set(
-        "session_answers",
-        r#"[{"id":"t0","answers":{"0":"no"}},{"id":"t1","answers":{"0":"UTC"}},{"id":"t2","answers":null}]"#,
-    );
+    // The entry for t2 has the signature of a different one.
+    let orders = r#"[{"id": "t0", "order": "{\"do\":\"reply\",\"answers\":{\"0\":\"UTC\"}}", "mac": "fba0c9486aadf94327103a22da66c04ff537fd627ede39a6f4220ece3913852d"}, {"id": "t1", "order": "{\"do\":\"reply\",\"answers\":{\"0\":\"UTC\"}}", "mac": "ed868e1efca8559e52b94972bbd3aed228d0b13d4e9179c189834288fccf13dd"}, {"id": "t2", "order": "{\"do\":\"reply\",\"answers\":{\"0\":\"UTC\"}}", "mac": "ed868e1efca8559e52b94972bbd3aed228d0b13d4e9179c189834288fccf13dd"}]"#;
+    conn.execute(
+        "INSERT INTO setting(name, value) VALUES('session_orders', ?1)",
+        [orders],
+    )
+    .unwrap();
+    assert_eq!(ask(question("t1")).await["action"], "wait", "no key");
+    app.state.set_order_key("key\n");
     let answer = json!({"action": "answer", "answers": {"SECRET zone?": "UTC"}});
-    assert_eq!(ask(&first).await, answer);
+    assert_eq!(ask(question("t1")).await, answer);
     let task = app.get("/v0/ui/tasks/1").await;
     assert_eq!(task["session"]["ask"], Value::Null);
-    assert_eq!(
-        ask(&question("t2")).await,
-        none,
-        "the owner answers in Claude Code"
-    );
-    assert_eq!(ask(&question("t3")).await["action"], "wait");
-    let mut other = question("t4");
-    other["session_id"] = json!("not a task");
-    assert_eq!(ask(&other).await, none);
+    assert_eq!(ask(question("t2")).await["action"], "wait");
+
+    // The owner answers in Claude Code.
+    hook(&app, "PostToolUse", question("t2")).await;
+    assert_eq!(ask(question("t2")).await, none);
+
+    let plan = json!({"tool_name": "ExitPlanMode", "matricis_id": "p", "tool_input": {"plan": "SECRET plan"}});
+    ask(plan).await;
+    let task = app.get("/v0/ui/tasks/1").await;
+    assert_eq!(task["note"], "The plan waits for your approval.");
     conn.execute("UPDATE draft SET state = 'done'", []).unwrap();
-    assert_eq!(ask(&question("t3")).await, none, "the task is closed");
+    assert_eq!(app.get("/v0/ui/asks").await["asks"], json!([]));
     let log = std::fs::read(app.home.path.join("matricis.db")).unwrap();
     assert!(!String::from_utf8_lossy(&log).contains("SECRET "));
 }

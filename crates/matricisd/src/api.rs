@@ -103,8 +103,10 @@ pub(crate) struct Shared {
     next_hook_id: AtomicU64,
     /// What each session does now. Only short locks use it.
     pub(crate) sessions: Sessions,
-    /// Questions that wait for an answer in the app. Only short locks use it.
+    /// Questions, plans, permissions and reports that wait for the owner. Only short locks use it.
     pub(crate) asks: Asks,
+    /// The app gives this key to the bot and to the daemon. Without it, no order of the owner counts (D-050).
+    order_key: Mutex<Vec<u8>>,
     /// Signal for a graceful daemon stop.
     shutdown: Notify,
 }
@@ -144,6 +146,7 @@ impl AppState {
             next_hook_id: AtomicU64::new(1),
             sessions: Sessions::default(),
             asks: Asks::default(),
+            order_key: Mutex::new(Vec::new()),
             shutdown: Notify::new(),
         }))
     }
@@ -291,6 +294,11 @@ impl AppState {
         self.0.port.store(port as u64, Ordering::Relaxed);
     }
 
+    /// Set the key that signs the orders of the owner.
+    pub fn set_order_key(&self, key: &str) {
+        *lock(&self.0.order_key) = key.trim().as_bytes().to_vec();
+    }
+
     pub fn token_fingerprint(&self) -> String {
         crate::config::token_fingerprint(&self.0.token)
     }
@@ -317,6 +325,7 @@ impl AppState {
             hooks::handle(&mut engine, tool, payload, Utc::now())?
         };
         self.0.sessions.note(&plan.db, payload);
+        self.0.asks.event(payload);
         // The git calls run outside of the engine lock. Other hooks do not wait for them.
         if let Some(step) = plan.shell.take() {
             track.stage("shell");
@@ -508,6 +517,7 @@ async fn health(State(state): State<AppState>) -> Json<Value> {
         "status": status,
         "version": matricis_core::VERSION,
         "token_fingerprint": crate::config::token_fingerprint(&state.0.token),
+        "order_key": crate::config::token_fingerprint(&String::from_utf8_lossy(&lock(&state.0.order_key))),
         "config_dir": state.0.config_dir,
         "hooks_in_flight": state.hooks_in_flight(),
         "hooks_stuck": stuck,
@@ -604,26 +614,39 @@ async fn hook(State(state): State<AppState>, body: Bytes) -> Response {
     }
 }
 
-/// Tell the hook of a question what it does next. Each error gives the question back to the session.
-/// This route takes no answer (D-022): the answer comes from the database of the bot.
+/// Tell the hook of an item that waits for the owner what it does next. Each error ends the hook, and the owner answers in
+/// Claude Code. This route takes no answer (D-022): the answer comes from the database of the bot, with a signature.
 async fn ask(State(state): State<AppState>, body: Bytes) -> Response {
     let Ok(request) = serde_json::from_slice::<HookRequest>(&body) else {
         return invalid("", "Body is not a valid hook request.");
     };
     let work = move || {
-        let folder = lock(&state.0.intake_dir).clone();
-        let known = crate::asks::parts(&request.payload)
-            .filter(|_| request.tool == "claude_code")
-            .and_then(|(session, id, _)| tasks::reply_to(&folder, session, id).ok().flatten());
-        match known {
-            Some(reply) => state.0.asks.next(&request.payload, reply, Instant::now()),
-            None => AskNext::HandBack,
-        }
+        let found = crate::asks::session_of(&request.payload);
+        let Some((session, id)) = found.filter(|_| request.tool == "claude_code") else {
+            return AskNext::End;
+        };
+        let (folder, key) = (
+            lock(&state.0.intake_dir).clone(),
+            lock(&state.0.order_key).clone(),
+        );
+        // The bot writes to the database at this moment, for example. The next request comes soon.
+        let Ok(found) = tasks::order_for(&folder, &key, session, id) else {
+            return AskNext::Wait;
+        };
+        let known = found.is_some();
+        let order = found.flatten();
+        state
+            .0
+            .asks
+            .next(&request.payload, known, order, Instant::now())
     };
     let reply = match tokio::task::spawn_blocking(work).await {
         Ok(AskNext::Wait) => json!({"action": "wait"}),
         Ok(AskNext::Answer(answers)) => json!({"action": "answer", "answers": answers}),
-        Ok(AskNext::HandBack) | Err(_) => json!({"action": "none"}),
+        Ok(AskNext::Allow) => json!({"action": "allow"}),
+        Ok(AskNext::Deny(words)) => json!({"action": "deny", "words": words}),
+        Ok(AskNext::Wake) => json!({"action": "wake"}),
+        Ok(AskNext::End) | Err(_) => json!({"action": "none"}),
     };
     Json(reply).into_response()
 }

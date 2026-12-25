@@ -7,7 +7,7 @@
 //!   For this reason, the page does not get the fields `request` and `before` of an errand.
 //! - The bot can be older than this program. A missing file or a missing `errand` table is not an error.
 
-use crate::asks::Reply;
+use crate::asks::Order;
 use crate::sessions::{Doing, Now};
 use rusqlite::{Connection, OpenFlags, OptionalExtension};
 use serde_json::{json, Value};
@@ -277,9 +277,14 @@ fn errand_place(kind: &str, state: &str, body: &Value, held: bool) -> (&'static 
     }
 }
 
-/// Return what the owner did with a question of a session: `Some(None)` if there is no answer yet. Return `None` if the
-/// owner cannot answer it in the app: no open task has this session, or the bot does not run.
-pub fn reply_to(folder: &Path, session: &str, id: &str) -> Result<Option<Option<Reply>>, String> {
+/// Return the order of the owner for one item of a session: `Some(None)` if there is no order yet. Return `None` if no open
+/// task has this session.
+pub fn order_for(
+    folder: &Path,
+    key: &[u8],
+    session: &str,
+    id: &str,
+) -> Result<Option<Option<Order>>, String> {
     let Some(conn) = open(folder)? else {
         return Ok(None);
     };
@@ -291,15 +296,37 @@ pub fn reply_to(folder: &Path, session: &str, id: &str) -> Result<Option<Option<
             |row| row.get(0),
         )
         .map_err(text_error)?;
-    if !known || !bot_runs(&setting(&conn, "alive")?) {
+    if !known {
         return Ok(None);
     }
-    let replies = parse(setting(&conn, "session_answers")?);
-    let reply = items(&replies).iter().find(|reply| reply["id"] == id);
-    Ok(Some(reply.map(|reply| match &reply["answers"] {
-        Value::Null => Reply::HandBack,
-        answers => Reply::Answers(answers.clone()),
-    })))
+    let orders = parse(setting(&conn, "session_orders")?);
+    // The newest order counts.
+    let order = items(&orders).iter().rev().find(|order| order["id"] == id);
+    Ok(Some(order.and_then(|order| Order::read(key, order))))
+}
+
+/// Return all that waits for the owner in the sessions of the open tasks, for the bot.
+pub fn waiting(folder: &Path, look: &Look) -> Result<Value, String> {
+    let Some(conn) = open(folder)? else {
+        return Ok(json!([]));
+    };
+    let mut found = Vec::new();
+    for draft in drafts(&conn, None)? {
+        let session = (draft.state == "working").then(|| draft.body["session"].as_str());
+        let Some(now) = session.flatten().and_then(look) else {
+            continue;
+        };
+        // The owner must also know that a session did not take a message.
+        let lost = now
+            .message
+            .as_ref()
+            .is_some_and(|message| message["lost"] == true);
+        if now.ask.is_some() || lost {
+            found.push(json!({"number": draft.number, "id": task_id(&conn, draft.number)?, "title": draft.body["title"],
+                "repo": draft.body["repo"], "verify": draft.body["verify"], "session": now.view()}));
+        }
+    }
+    Ok(json!(found))
 }
 
 fn bot_runs(alive: &str) -> bool {
@@ -402,13 +429,14 @@ fn place(draft: &Draft, now: Option<&Now>) -> (&'static str, String) {
             None => ("working", "In a Claude Code session.".into()),
             Some(Doing::Works) => ("working", "Claude Code works.".into()),
             Some(Doing::Waits) => ("waiting", "Claude Code waits for your answer.".into()),
-            Some(Doing::Asks) if now.is_some_and(|now| now.ask.is_some()) => (
-                "waiting",
-                "Claude Code asks a question. You can answer it here.".into(),
-            ),
             Some(Doing::Asks) => (
                 "waiting",
-                "Claude Code asks a question or asks for permission.".into(),
+                match now.and_then(|now| now.ask.as_ref()) {
+                    Some(ask) if ask["kind"] == "question" => "Claude Code asks a question.",
+                    Some(_) => "Claude Code asks for a permission.",
+                    None => "Claude Code asks a question or asks for permission.",
+                }
+                .into(),
             ),
             Some(Doing::Plan) => ("waiting", "The plan waits for your approval.".into()),
             Some(Doing::Limit) => ("waiting", "Claude Code is at the usage limit.".into()),
@@ -454,6 +482,7 @@ fn summary(id: &str, draft: &Draft, bot: &Value, look: &Look) -> Value {
         "state": draft.state,
         "size": draft.body["size"],
         "session": now.map(|now| now.view()),
+        "verify": draft.body["verify"],
         "changed": draft.changed,
     })
 }

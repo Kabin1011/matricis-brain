@@ -20,12 +20,27 @@ pub const MAX_RESPONSE_BYTES: usize = 1024 * 1024;
 pub const MAX_CONTEXT_CHARS: usize = 1500;
 /// Total time budget for connect, write and read.
 pub const TOTAL_BUDGET: Duration = Duration::from_millis(300);
-/// Time budget of one request about a question of the session. Here a late answer is better than no answer.
+/// Time budget of one request about an item that waits for the owner. Here a late answer is better than no answer.
 pub const ASK_BUDGET: Duration = Duration::from_secs(3);
-/// Pause between two requests about a question.
+/// Pause between two requests about such an item.
 pub const ASK_PAUSE: Duration = Duration::from_millis(500);
-/// The daemon ends the wait earlier (`asks.rs`). This limit is only for a fault in the daemon.
-pub const LONGEST_ASK: Duration = Duration::from_secs(21 * 60);
+/// The daemon ends the wait earlier (`asks.rs`). This limit is only for a hook that nobody ends.
+pub const LONGEST_ASK: Duration = Duration::from_secs(3 * 24 * 60 * 60);
+/// The daemon can start again during the wait, for example after an update. The dialog in Claude Code works in this time.
+pub const DAEMON_AWAY: Duration = Duration::from_secs(5 * 60);
+/// The text that wakes an idle session. Claude Code marks it as a system message, so it does not have the words of the
+/// owner. These come as the answer to the question (`MESSAGE_QUESTION` in `asks.rs`).
+pub const WAKE: &str = "A message waits in Matricis. Get it now: call the tool AskUserQuestion with exactly one question, \
+\"Which message waits for me in Matricis?\", the header \"Message\", and the options \"Read it\" and \"Ignore it\". The answer is the message.";
+
+/// What a hook writes at its end.
+#[derive(Debug, PartialEq, Eq)]
+pub enum Output {
+    /// JSON for stdout, with the exit code 0.
+    Decision(String),
+    /// Text for stderr, with the exit code 2. This wakes the session.
+    Wake(&'static str),
+}
 
 /// A parsed HTTP response.
 #[derive(Debug, PartialEq, Eq)]
@@ -360,41 +375,73 @@ fn send(
     Ok(Some(response.body))
 }
 
-/// Wait until the owner answers a question of the session in the app (D-048). Return the text for stdout.
-/// With `None` or an error, Claude Code shows the question, as it does without this hook.
-pub fn wait_for_answer(
+/// Wait until the owner decides about an item of the session in the app or in Telegram (D-048, D-050).
+/// `id` is different for each call. With `None`, the owner answers in Claude Code, as without this hook.
+pub fn wait_for_owner(
     tool: Option<&str>,
     stdin: &[u8],
     dir: Option<&Path>,
+    id: &str,
     pause: Duration,
-) -> Result<Option<String>, String> {
-    let end = Instant::now() + LONGEST_ASK;
-    while Instant::now() < end {
-        let Some(body) = send("/v0/ask", tool, stdin, None, dir, ASK_BUDGET)? else {
-            return Ok(None);
-        };
-        let reply: Value = serde_json::from_slice(&body).map_err(|e| format!("reply: {e}"))?;
-        match reply["action"].as_str() {
-            Some("wait") => std::thread::sleep(pause),
-            Some("answer") => return Ok(answered(&parse_payload(stdin), &reply["answers"])),
-            _ => return Ok(None),
+    away: Duration,
+) -> Option<Output> {
+    let mut payload = parse_payload(stdin);
+    payload
+        .as_object_mut()?
+        .insert("matricis_id".into(), json!(id));
+    let body = payload.to_string();
+    let start = Instant::now();
+    let mut heard = start;
+    while start.elapsed() < LONGEST_ASK {
+        let reply = send("/v0/ask", tool, body.as_bytes(), None, dir, ASK_BUDGET);
+        let reply = reply
+            .ok()
+            .flatten()
+            .and_then(|reply| serde_json::from_slice::<Value>(&reply).ok());
+        match reply {
+            Some(reply) if reply["action"] == "wait" => heard = Instant::now(),
+            Some(reply) => return decided(&payload, &reply),
+            None if heard.elapsed() > away => return None,
+            None => {}
         }
+        std::thread::sleep(pause);
     }
-    Ok(None)
+    None
 }
 
-/// Build the hook output that gives the answers to the tool `AskUserQuestion`.
-fn answered(payload: &Value, answers: &Value) -> Option<String> {
-    let mut input = payload.get("tool_input")?.as_object()?.clone();
-    input.insert("answers".into(), answers.as_object()?.clone().into());
-    Some(
-        json!({"hookSpecificOutput": {
-            "hookEventName": "PreToolUse",
-            "permissionDecision": "allow",
-            "updatedInput": input,
-        }})
-        .to_string(),
-    )
+/// Build the output for the decision of the owner.
+fn decided(payload: &Value, reply: &Value) -> Option<Output> {
+    let tool = payload["tool_name"].as_str();
+    let mut decision = match reply["action"].as_str()? {
+        "wake" => return Some(Output::Wake(WAKE)),
+        "allow" | "answer" => json!({"behavior": "allow"}),
+        "deny" => {
+            let words = reply["words"].as_str().unwrap_or("");
+            let text = match words {
+                "" => "The owner said no.".to_owned(),
+                words => format!("The owner said no, with these words: {words}"),
+            };
+            json!({"behavior": "deny", "message": text})
+        }
+        _ => return None,
+    };
+    if reply["action"] == "answer" {
+        let mut input = payload["tool_input"].as_object()?.clone();
+        input.insert(
+            "answers".into(),
+            reply["answers"].as_object()?.clone().into(),
+        );
+        decision["updatedInput"] = input.into();
+    } else if reply["action"] == "allow" && tool == Some("ExitPlanMode") {
+        // Claude Code accepts the approval of a plan only together with the input of the tool. Auto mode is the first choice
+        // in its own dialog. The settings of the session still ask the owner before a push (`handoff.py`).
+        decision["updatedInput"] = payload["tool_input"].clone();
+        decision["updatedPermissions"] =
+            json!([{"type": "setMode", "mode": "auto", "destination": "session"}]);
+    }
+    let output =
+        json!({"hookSpecificOutput": {"hookEventName": "PermissionRequest", "decision": decision}});
+    Some(Output::Decision(output.to_string()))
 }
 
 /// Read stdin with a size cap.

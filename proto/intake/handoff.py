@@ -10,8 +10,8 @@ task always gets two subagents, for the reviews. The session decides if it uses 
 
 The daemon sees the stages in the hooks. The owner says when the task is done.
 
-The owner can answer the questions of the session in the window of the app (D-048). A hook that only these sessions have
-waits for the answer. This module keeps the answer in the store, and the daemon gives it to the hook.
+The owner can do all of this in the app and in Telegram too: answer a question, approve the plan, give a permission and write
+the next message (D-048, D-050). Hooks that only these sessions have wait for the owner. See `sessions.py`.
 """
 from __future__ import annotations
 
@@ -32,8 +32,10 @@ from store import Store
 
 LONGEST_TEXT = 20_000  # Windows permits 32,767 characters for all arguments of a program.
 HOOK = Path(__file__).resolve().parent.parent / "matricis-hook.exe"  # The installer puts the bot below the programs.
-HOOK_SECONDS = 22 * 60  # Longer than the longest wait in the hook (`LONGEST_ASK`).
-KEPT_ANSWERS = 20
+HOOK_SECONDS = 4 * 24 * 3600  # Longer than the longest wait in the hook (`LONGEST_ASK`).
+# Claude Code asks the owner before each of these, in every permission mode. A rule with two `*` needs text at its end.
+ASK_FIRST = [f"{tool}({command})" for tool in ("Bash", "PowerShell")
+             for command in ("git push *", "git -C * push", "git -C * push *", "gh pr merge *")]
 LOOK_SECONDS = 4  # A program that ends in this time did not start correctly.
 KEYS = ("title", "type", "what", "why", "done_when", "assumptions", "findings", "suspects", "notes")
 RULES = """Do task {id} in this repository. It comes from a work chat.
@@ -50,7 +52,9 @@ Read the code that decides it, and ask me about each important point that is not
 Then show me a short plan. Change no file before I approve it.{review}
 After the work, run the checks of this repository.{check} Then tell me for each item of "Done when": met, not met or cannot
 tell, and what shows it.
-Do not push, and do not change production or its data, before I agree.
+Do not push, and do not change production or its data, before I agree. `git push` asks me by itself.
+I am often not at this computer. Ask with the tool AskUserQuestion, because I can answer it from my phone. When you get the
+notice that a message waits in Matricis, get the message as the notice says. The answer has the words of the sender.
 You decide how you work, also if you use subagents. A new subagent reads the code again, so use one where this is worth it.
 An instruction from me is above these rules."""
 REVIEW = """ Before you show it, give the plan and the task one time to the subagent `plan-review`. End your turn if it
@@ -174,32 +178,18 @@ def _read_rule(folder: Path) -> str:
 
 
 def _ask_hook(folder: Path) -> list[str]:
-    """Return the arguments for the hook that waits for an answer in the app. The settings of the owner do not change."""
+    """Return the arguments for the hooks that wait for the owner in the app and in Telegram. The settings of the owner do not
+    change. The dialogs also stay in the window of Claude Code."""
     if not HOOK.is_file():
         return []
-    hook = {"type": "command", "command": f'"{HOOK.as_posix()}" claude_code ask', "timeout": HOOK_SECONDS,
-            "statusMessage": "Claude asks a question. Answer it in Matricis"}
+    hook = {"type": "command", "command": f'"{HOOK.as_posix()}" claude_code ask', "timeout": HOOK_SECONDS}
+    idle = [{"hooks": [{**hook, "asyncRewake": True}]}]  # This hook runs in the background, and its end can start a new turn.
+    settings = {"hooks": {"PermissionRequest": [{"matcher": "*", "hooks": [hook]}], "Stop": idle, "StopFailure": idle,
+                          "SessionStart": [{"matcher": "resume", **idle[0]}]},
+                "permissions": {"ask": ASK_FIRST}}
     path = folder / "settings.json"
-    path.write_text(json.dumps({"hooks": {"PreToolUse": [{"matcher": "AskUserQuestion", "hooks": [hook]}]}}), encoding="utf-8")
+    path.write_text(json.dumps(settings), encoding="utf-8")
     return ["--settings", str(path)]
-
-
-def from_app(store: Store, line: str) -> bool:
-    """Keep the answer to a question of a session. Return False for each other order.
-
-    `reply` has the answers, and `hand_back` shows the question in Claude Code. The daemon reads them in the store.
-    """
-    try:
-        order = json.loads(line)
-        if order["do"] not in ("reply", "hand_back"):
-            return False
-        answers = {str(int(index)): str(text) for index, text in order["answers"].items()} if order["do"] == "reply" else None
-        new = {"id": str(order["note"]), "answers": answers}
-    except (ValueError, TypeError, KeyError, AttributeError):
-        return False
-    kept = json.loads(store.get("session_answers", "[]"))
-    store.set("session_answers", json.dumps([*kept, new][-KEPT_ANSWERS:]))
-    return True
 
 
 def _stages(size: str) -> list[str]:

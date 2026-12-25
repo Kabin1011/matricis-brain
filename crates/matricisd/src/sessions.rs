@@ -4,6 +4,7 @@
 //! start. The last words and the plan of a session stay in memory only. They never go to `matricis.db` or to a log.
 
 use crate::api::lock;
+use crate::asks::Kind;
 use crate::hooks::DbWrite;
 use rusqlite::{params, Connection};
 use serde_json::{json, Value};
@@ -66,11 +67,29 @@ pub struct Now {
     /// `None` until a search in the event log.
     pub stage: Option<Stage>,
     pub plan: Option<String>,
-    /// The question that waits for an answer in the app (`asks`).
+    /// What waits for the owner in the app (`asks`).
     pub ask: Option<Value>,
+    /// The message of the owner that the session did not take yet (`asks`).
+    pub message: Option<Value>,
 }
 
 impl Now {
+    /// Add what waits for the owner. It is newer than the last event, because its hook asks the daemon all the time.
+    pub fn add(&mut self, ask: Option<(Kind, Value)>, message: Option<Value>) {
+        self.message = message;
+        let Some((kind, view)) = ask else {
+            return;
+        };
+        self.doing = match kind {
+            Kind::Question | Kind::Permission => Doing::Asks,
+            Kind::Plan => Doing::Plan,
+            // The usage limit and an error also end the turn.
+            Kind::Report if matches!(self.doing, Doing::Limit | Doing::Failed) => self.doing,
+            Kind::Report => Doing::Waits,
+        };
+        self.ask = Some(view);
+    }
+
     pub fn view(&self) -> Value {
         let state = match self.doing {
             Doing::Works => "works",
@@ -87,7 +106,7 @@ impl Now {
             Some(Stage::Code) => "code",
             _ => "plan",
         };
-        json!({"state": state, "at": at.ok(), "text": self.text, "stage": stage, "plan": self.plan, "ask": self.ask})
+        json!({"state": state, "at": at.ok(), "text": self.text, "stage": stage, "plan": self.plan, "ask": self.ask, "message": self.message})
     }
 }
 
@@ -170,6 +189,7 @@ impl Sessions {
                 .as_str()
                 .map(|plan| plan.chars().take(MAX_PLAN).collect()),
             ask: None,
+            message: None,
         };
         if let Some(before) = sessions.remove(key) {
             // The notice about a question or a plan comes after it, and has no text of its own.
@@ -232,6 +252,7 @@ fn from_log(conn: &Connection, key: &str) -> rusqlite::Result<Option<Now>> {
                 stage: None,
                 plan: None,
                 ask: None,
+                message: None,
             }));
         }
     }

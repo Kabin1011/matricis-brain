@@ -28,6 +28,7 @@ pub(crate) fn routes() -> Router<AppState> {
         .route("/v0/ui/state", get(ui_state))
         .route("/v0/ui/tasks", get(ui_tasks))
         .route("/v0/ui/tasks/{number}", get(ui_task))
+        .route("/v0/ui/asks", get(ui_asks))
         .route("/v0/ui/repos", get(ui_repos))
         .route("/v0/ui/commits", get(ui_commits))
         .route("/v0/ui/commits/{sha}", get(ui_commit))
@@ -235,20 +236,16 @@ fn last_event(conn: &Connection) -> rusqlite::Result<Option<i64>> {
         .map(|time| time.timestamp()))
 }
 
-/// What the page tells about the owner. Only the window of the app can take an answer, so only its page sends `app`.
-#[derive(Deserialize)]
-struct TasksQuery {
-    #[serde(default)]
-    app: bool,
-    /// The question of a session that the owner answers now.
-    writes: Option<String>,
+async fn ui_tasks(State(state): State<AppState>) -> Response {
+    read_tasks(state, |folder, look| tasks::list(folder, look).map(Some)).await
 }
 
-async fn ui_tasks(State(state): State<AppState>, Query(query): Query<TasksQuery>) -> Response {
-    if query.app {
-        state.0.asks.page(query.writes.as_deref(), Instant::now());
-    }
-    read_tasks(state, |folder, look| tasks::list(folder, look).map(Some)).await
+/// All that waits for the owner in the sessions. The bot asks this each second, and shows it in Telegram.
+async fn ui_asks(State(state): State<AppState>) -> Response {
+    read_tasks(state, |folder, look| {
+        Ok(Some(json!({"asks": tasks::waiting(folder, look)?})))
+    })
+    .await
 }
 
 async fn ui_task(State(state): State<AppState>, UrlPath(number): UrlPath<i64>) -> Response {
@@ -269,7 +266,11 @@ async fn read_tasks(
         read(&folder, &|session| {
             let key = format!("claude_code:{session}");
             let mut now = state.0.sessions.get(&key, &state.0.read_db)?;
-            now.ask = state.0.asks.of(session, Instant::now());
+            let at = Instant::now();
+            now.add(
+                state.0.asks.of(session, at),
+                state.0.asks.message(session, at),
+            );
             Some(now)
         })
     };

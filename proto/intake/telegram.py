@@ -27,6 +27,7 @@ import notion
 import pipeline
 import questions
 import repeats
+import sessions
 import talk
 from agents import Agents, NoQuota
 from claude_cli import ClaudeError
@@ -42,7 +43,7 @@ FIRST_DELAY = 5  # Seconds to the next try after an error of the connection.
 LOOK_SECONDS = 30  # Time between two looks for new repositories.
 KEPT_REPLIES = 20
 TALKER_SECONDS = 10  # Time to wait for the end of the thread that answers questions.
-NEWS = "3-sessions"  # The name of the last message about new functions.
+NEWS = "4-docked"  # The name of the last message about new functions.
 QUIET = {"disable_notification": True}  # Only a message that needs the owner makes a sound.
 SLOW = ("open", "errand", "write")
 DRAFT_ORDERS = ("open", "done", "reject", "join", "split", "correct", "move")
@@ -65,7 +66,8 @@ class Bot:
         self.configs = {config.name: config for config in configs}  # One for each repository.
         self._clock, self._say = clock, say
         self._form_url, self._ask = form_url, ask or Agents(store)
-        self.desk = Desk(api, store, owner, clock)
+        self.phone = sessions.Phone(api, owner, store.folder, clock) if api else None
+        self.desk = Desk(api, store, owner, clock, self.phone)
         self._next_compare = 0.0
         if configs[0].name:
             store.name_repo(configs[0].name)
@@ -843,7 +845,7 @@ class Bot:
 
     def _listen(self, events: queue.Queue) -> None:
         """Wait for Telegram in a thread. The front desk answers, and the updates go to the store for the other thread."""
-        desk, delay = Desk(self.api, Store(self.store.folder), self.owner, self._clock), FIRST_DELAY
+        desk, delay = Desk(self.api, Store(self.store.folder), self.owner, self._clock, self.phone), FIRST_DELAY
         while not self._ended.is_set():
             try:
                 desk.take(self._updates(int(desk.store.get("offset", "0")), POLL_SECONDS))
@@ -868,6 +870,7 @@ class Bot:
             self._ended.clear()
             self.listener = threading.Thread(target=self._listen, args=(events,), daemon=True)
             self.listener.start()
+            threading.Thread(target=self.phone.run, args=(self._ended,), daemon=True).start()
             self._tell_news()
         self.talker = talk.Talker(lambda: Desk(self.api, Store(self.store.folder), self.owner, self._clock), lambda: self.configs,
                                   getattr(self._ask, "steps", None), make_agents=self._talker_agents, help_text=cards.HELP,
