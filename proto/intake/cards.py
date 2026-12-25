@@ -1,7 +1,7 @@
 """Text that the owner reads on the phone. The sentences are in Vietnamese, the language of the owner.
 
 The commands, their descriptions and the names of the buttons are in Simplified Technical English (D-035).
-The task text stays in English. The owner approves the exact words that the agent gets later.
+The task text stays in English.
 """
 from __future__ import annotations
 
@@ -16,7 +16,7 @@ import notion
 import questions as open_questions
 
 LIMIT = 4096  # Telegram limit for one message, after the HTML is parsed.
-STATE = {"approved": "ĐÃ DUYỆT", "rejected": "ĐÃ BỎ", "replaced": "ĐÃ THAY BẰNG BẢN MỚI", "duplicate": "ĐÃ GỘP"}
+STATE = {"working": "ĐANG MỞ TRONG CLAUDE CODE", "done": "ĐÃ XONG", "approved": "ĐÃ LƯU", "rejected": "ĐÃ BỎ", "replaced": "ĐÃ THAY BẰNG BẢN MỚI", "duplicate": "ĐÃ GỘP"}
 TYPE = {"bug": "Lỗi", "change": "Thay đổi", "investigate": "Cần điều tra", "question": "Câu hỏi"}
 
 HELP = ("Gửi hoặc chia sẻ tin của sếp vào đây: chữ, ảnh chụp, file chữ. Tôi hỏi ngay các tin đó là việc gì, "
@@ -26,11 +26,13 @@ HELP = ("Gửi hoặc chia sẻ tin của sếp vào đây: chữ, ảnh chụp,
         "• Gom hết câu hỏi của các task để tôi đi hỏi sếp. (Có câu trả lời thì gửi lại trong một tin.)\n"
         "• Tuần này repo có gì mới?\n"
         "• Nên dùng Stripe hay Paddle?\n\n"
-        "Bấm Tasks để xem các task đang mở. Bấm một task để duyệt, trả lời câu hỏi của nó, hoặc bỏ.\n"
+        "Bấm Tasks để xem các task đang mở. Bấm một task để trả lời câu hỏi của nó, mở nó trong Claude Code, hoặc bỏ.\n"
         "Muốn sửa một thẻ: trả lời (reply) vào thẻ, nói cần sửa gì.\n"
         "Tin bắt đầu bằng \"nhớ:\" rồi chọn Update Notion: tôi nhớ ghi chú đó cho mọi lần cập nhật Notion.\n"
         "Ẩn hoặc hiện repo: trong app trên máy tính.\n\n"
-        "Tôi chỉ sửa code sau khi bạn duyệt plan, và chỉ ghi vào Notion sau khi bạn duyệt thay đổi.")
+        "Tôi không đọc và không sửa code để làm task. Nút Open in Claude Code mở một phiên Claude Code thường trên máy tính, "
+        "đúng repo, với yêu cầu đã rõ. Bạn làm tiếp trong app Claude trên điện thoại hoặc trên máy. Xong thì bấm Done.\n"
+        "Tôi chỉ ghi vào Notion sau khi bạn duyệt thay đổi.")
 # The menu of Telegram. The owner wants no more commands: a typed text does the other work (D-038).
 COMMANDS = (("tasks", "Show the open tasks"), ("help", "Show the instructions"))
 NO_COMMAND = "Tôi chỉ còn hai lệnh: /tasks và /help. Việc khác thì gõ thẳng, không cần dấu /."
@@ -38,10 +40,10 @@ SHOW_TASKS, ASK = "Tasks", "Ask Claude"
 # The button that stays below the text box of Telegram.
 KEYBOARD = {"keyboard": [[{"text": SHOW_TASKS}]], "resize_keyboard": True, "is_persistent": True}
 NEWS = ("Bản mới:\n\n"
-        "• Nút Tasks dưới ô nhập: xem các task đang mở. Bấm một task để duyệt, bỏ, hoặc trả lời từng câu hỏi của nó.\n"
-        "• Gõ thẳng câu hỏi về tiến độ, về code của một repo, hoặc cách làm. Tôi chỉ đọc và trả lời.\n"
-        "• Gõ \"gom hết câu hỏi\" để lấy mọi câu hỏi đang mở đi hỏi sếp, rồi gửi lại câu trả lời trong một tin.\n\n"
-        "Chỉ còn hai lệnh: /tasks và /help.")
+        "• Tôi không còn tự lập plan và sửa code. Task được làm trong một phiên Claude Code thường, vì trong lần so sánh, cách đó rẻ và nhanh hơn.\n"
+        "• Nút Open in Claude Code mở phiên đó trên máy tính, đúng repo, với yêu cầu đã rõ. Bạn điều khiển nó trong app Claude trên điện thoại.\n"
+        "• Làm xong thì bấm Done trên thẻ task.\n\n"
+        "Task đã có plan từ bản cũ thì mở lại, giữ các câu trả lời của bạn.")
 ERRANDS_OF_INBOX = {"web": "research", "notion": "notion"}
 REMEMBERED = "Đã nhớ cho mọi lần cập nhật Notion sau này:\n{note}\n\nĐể xoá: gõ \"nhớ:\" không kèm gì, rồi chọn Update Notion."
 FORGOTTEN = "Đã xoá ghi chú về Notion."
@@ -64,29 +66,24 @@ WRITE_INTERRUPTED = ("Bị ngắt trong lúc ghi vào Notion, nên có thể đ�
                      "Nút Try again đọc lại Notion rồi soạn thay đổi mới.")
 STEP = {
     "english": "{id}: đang dịch task sang tiếng Anh kỹ thuật (ASD-STE100).",
-    "plan": "{id}: đang đọc code và viết plan ngắn. Chưa sửa gì.",
-    "build": "{id}: đang làm theo plan trên branch riêng, trong cùng phiên đã đọc code.",
-    "check": "{id}: đang chạy các lệnh kiểm tra.",
     "research_web": "{id}: đang tìm và đọc nguồn trên web.",
     "notion": "{id}: đang đọc Notion và soạn thay đổi. Chưa ghi gì.",
     "write": "{id}: đang ghi thay đổi bạn đã duyệt vào Notion.",
 }
-# The steps research, review, verify, browser and report are in old plans only.
-STEP_NAMES = {"task": "làm task", "intake": "đọc tin", "english": "viết tiếng Anh", "research": "nghiên cứu",
-              "plan": "viết plan", "review": "phản biện plan", "build": "sửa code", "verify": "đối chiếu yêu cầu", "browser": "thử trình duyệt",
-              "report": "viết báo cáo", "check": "chạy lệnh kiểm tra", "read": "đọc tin", "compare": "so các task",
+STEP_NAMES = {"open": "mở phiên Claude Code", "intake": "đọc tin", "english": "viết tiếng Anh", "read": "đọc tin", "compare": "so các task",
               "revise": "sửa task", "web": "tìm trên web", "research_web": "tìm trên web", "notion": "soạn thay đổi Notion",
               "write": "ghi vào Notion"}
 INBOX = "Tin mới"
 HELD = ("{name}: tạm dừng ở bước {step} vì các agent của bước này đều hết hạn mức. "
         "Các bước đã xong được giữ lại. Dự kiến có hạn mức lại lúc {time}, tôi sẽ báo để bạn bấm Continue.")
-AT_LIMIT = ("{name}: phiên đã dùng {spent:.2f} USD (giá API) và chạm giới hạn, nên tôi dừng lại. Phần đã làm được giữ nguyên. "
-            "Bấm Continue để cho thêm {limit:.2f} USD và chạy tiếp, hoặc Reject trên thẻ để bỏ.")
 QUOTA_BACK = "{name}: có thể đã có hạn mức lại. Bấm Continue để chạy tiếp từ bước đang dở."
 FAILED_STEP = "{id}: chưa xong vì lỗi: {error}\nBấm lại nút trên thẻ để thử lại."
-STOPPED = "{id}: lần làm trước bị ngắt giữa chừng. Bấm lại nút trên thẻ nếu muốn làm lại."
-ANSWER_FIRST = "Plan này còn câu hỏi chặn việc. Bấm Answer questions trên thẻ trước."
-READING = "Đang đọc {n} tin. Thường mất vài phút."
+OPENED = ("{id}: đã mở phiên Claude Code trong {repo} trên máy tính.\n"
+          "Trên điện thoại: mở app Claude, mục Code, chọn phiên \"{name}\". Không thấy thì gõ /remote-control trong cửa sổ đó.\n"
+          "Làm xong thì bấm Done.")
+IN_SESSION = "Task này đang mở trong Claude Code. Bạn nói thẳng trong phiên đó."
+OLD_BUTTON = "Nút này của bản cũ, không dùng nữa. Bấm Tasks để xem task."
+READING = "Đang đọc {n} tin. Thường mất dưới một phút."
 FAILED = "Chưa đọc được: {error}\nTin vẫn còn trong hộp."
 NOTHING = "Không có task nào trong các tin này."
 NO_WAITING = "Không có task nào đang mở."
@@ -103,17 +100,14 @@ CHECK = "Cần bạn xem lại:"
 
 JOINED = "Đã gộp vì trùng yêu cầu:"
 JOIN_CLOSED = "Một trong hai task đã được xử lý trước đó, nên không gộp được."
-BOTH_STARTED = ("{key} và {first} có vẻ trùng nhau, nhưng cả hai đã có plan nên tôi không gộp.\nVì sao: {reason}\n"
-                "Nếu đúng là trùng, bấm Reject trên thẻ plan của một trong hai.")
+BOTH_STARTED = ("{key} và {first} có vẻ trùng nhau, nhưng cả hai đang mở trong Claude Code nên tôi không gộp.\nVì sao: {reason}\n"
+                "Nếu đúng là trùng, bấm Reject trên thẻ của một trong hai.")
 SPLIT = "Đã tách ra thành task riêng."
 MOVE_REPO = "{id} thuộc repo nào?"
-MOVING = "{id}: đang chuyển sang {repo} và đọc lại code ở đó."
 NO_REPO = "Không có repo này trong file bot.json."
 NEW_REPOS = "Đã thêm vào danh sách chọn repo, vì bạn đã dùng Claude Code hoặc Codex ở đó:\n{list}\n\nKhông cần thì bấm ẩn ở dưới. Muốn hiện lại, mở app trên máy tính."
 BAD_SETTINGS = "File bot.json có lỗi, nên tôi vẫn dùng cài đặt cũ: {error}"
-ALLOWED = "{repo}: đã cho phép các lệnh. Bấm lại nút Approve plan and build để bắt đầu làm."
-REFUSED = {"old_commands": "Các lệnh đã đổi. Bấm lại nút Approve plan and build để xem lệnh mới.",
-           "no_repo": NO_REPO, "closed": CLOSED, "missing": MISSING, "answer_first": ANSWER_FIRST, "join_closed": JOIN_CLOSED}
+REFUSED = {"no_repo": NO_REPO, "closed": CLOSED, "missing": MISSING, "in_session": IN_SESSION, "join_closed": JOIN_CLOSED}
 
 
 def _cut(text: str, size: int) -> str:
@@ -125,7 +119,7 @@ def _list(title: str, items: list[str], count: int, size: int) -> list[str]:
         return []
     lines = [f"\n<b>{title}</b>"] + [f"• {escape(_cut(item, size))}" for item in items[:count]]
     if len(items) > count:
-        lines.append(f"(còn {len(items) - count} mục, xem đủ trong file task)")
+        lines.append(f"(còn {len(items) - count} mục, xem đủ trong app)")
     return lines
 
 
@@ -140,10 +134,9 @@ def _repo(source: dict) -> str:
 
 def _card(row: dict, scale: float) -> str:
     draft = row["draft"]
-    head = f"<b>{row['id']} · {TYPE[draft['type']]} · cỡ {draft.get('size', '?')}{_repo(draft)}</b>"
+    head = f"<b>{row['id']} · {TYPE[draft['type']]}{_repo(draft)}</b>"
     if row["state"] in STATE:
         head = f"<b>[{STATE[row['state']]}]</b> {head}"
-    where = [f"{place['path']}{':' + str(place['line']) if place['line'] else ''}" for place in draft.get("where", [])]
     ask = [("(chặn việc) " if item["blocking"] else "") + item["text"] for item in draft["questions"]]
     same = draft.get("same")
     repeats = [("Có thể trùng", [f"{same['id']}: {same['reason']}"], 1, 300)] if same and row["state"] == "draft" else []
@@ -157,10 +150,7 @@ def _card(row: dict, scale: float) -> str:
     else:
         sections, size = repeats + [("Vì sao", [draft["why"]], 1, 250)], 600
     sections += [
-        ("Thấy trong code", draft.get("findings", []), 3, 260),
-        ("Nghi vấn, chưa kiểm chứng", draft.get("suspects", []), 3, 260), ("Ở đâu", where, 4, 120),
         ("Tôi tự giả định", draft["assumptions"], 3, 160), ("Câu hỏi còn mở", ask, 4, 200),
-        ("Cảnh báo", draft.get("warnings", []), 2, 150),
     ]
     if "form" not in draft:
         sections.insert(len(repeats), ("Bạn đã trả lời", [_answers(text) for text in draft.get("notes", [])], 4, 400))
@@ -184,22 +174,23 @@ def joined(rows: list[dict], firsts: dict[int, dict]) -> tuple[str, dict]:
         lines += ["", f"{row['id']} vào {first['id']}: {_cut(first['draft']['title'], 90)}",
                   f"Vì sao: {_cut(same['reason'], 200)}",
                   f"Thông tin mới: {_cut('; '.join(same['adds']), 300)}" if same["adds"] else "Không có thông tin mới."]
-        if first["state"] == "approved" and same["adds"]:
-            lines.append(f"{first['id']} đã có plan. Trả lời (reply) vào thẻ plan nếu muốn thêm thông tin này.")
+        if first["state"] == "working" and same["adds"]:
+            lines.append(f"{first['id']} đang mở trong Claude Code. Bạn nói thêm thông tin này trong phiên đó.")
         keys.append([_button(f"Split {row['id']}", "split", row["number"])])
     return "\n".join(lines), {"inline_keyboard": keys}
 
 
 def buttons(row: dict) -> dict:
+    number = row["number"]
+    if row["state"] == "working":
+        return {"inline_keyboard": [[_button("Done", "done", number)], [_button("Open again", "open", number), _button("Reject", "reject", number)]]}
     if row["state"] != "draft":
         return {"inline_keyboard": []}
-    number = row["number"]
     keys = [[_button("Reject", "reject", number)], []]
     if row["draft"]["questions"]:
         keys[1].append(_button("Questions for requester", "ask", row["batch"]))
     if not row["draft"].get("missing"):
-        keys[0].insert(0, _button("Save task only", "approve", number))
-        keys.insert(0, [_button("Plan", "plan", number)])
+        keys.insert(0, [_button("Open in Claude Code", "open", number)])
     if "same" in row["draft"]:
         keys.insert(0, [_button(f"Join to {row['draft']['same']['id']}", "join", number)])
     if row.get("can_move"):
@@ -209,8 +200,8 @@ def buttons(row: dict) -> dict:
 
 
 def button_names(key: str, row: dict) -> list[str]:
-    """Return the names of the buttons on the card of a task, a plan or an errand. For `key`, see board.py."""
-    keys = {"d": buttons, "p": plan_buttons, "n": errand_buttons}[key[0]](row)
+    """Return the names of the buttons on the card of a task or an errand. For `key`, see board.py."""
+    keys = {"d": buttons, "n": errand_buttons}[key[0]](row)
     return [button["text"] for line in keys["inline_keyboard"] for button in line]
 
 
@@ -246,11 +237,11 @@ def _minutes(seconds: float) -> str:
     return "chưa tới 1 phút" if seconds < 60 else f"{int(seconds // 60)} phút"
 
 
-TODO = {"answer": "{n} câu hỏi chờ bạn", "approve_task": "chờ bạn duyệt task", "approve_plan": "chờ bạn duyệt plan",
-        "push": "làm xong, chờ bạn xem", "approve_errand": "chờ duyệt thay đổi Notion", "retry": "bị lỗi, thử lại được",
+TODO = {"answer": "{n} câu hỏi chờ bạn", "open": "sẵn sàng để làm", "in_session": "đang mở trong Claude Code",
+        "approve_errand": "chờ duyệt thay đổi Notion", "retry": "bị lỗi, thử lại được",
         "running": "đang làm", "done": "đã xong"}
 # The name of the button in the list says what the owner does next.
-DO = {"answer": "Answer", "approve_task": "Decide", "approve_plan": "Approve plan", "push": "See result",
+DO = {"answer": "Answer", "open": "Start", "in_session": "Open",
       "approve_errand": "Approve change", "retry": "Try again", "running": "Open", "done": "Open"}
 PAGE = 8  # Tasks in one message.
 
@@ -265,14 +256,14 @@ def status(work: dict, now: float, tasks: list[dict], held: list[dict], inbox: i
         lines.append(NO_WAITING)
     group = ""
     for item in tasks[page * PAGE:(page + 1) * PAGE]:
-        name = "Đang làm" if item["next"] == "running" else "Xong gần đây" if item["next"] == "done" else "Cần bạn"
+        name = "Đang làm" if item["next"] in ("running", "in_session") else "Xong gần đây" if item["next"] == "done" else "Cần bạn"
         if name != group:
             lines += ["", f"{name}:"]
             group = name
         lines.append(f"• {item['id']}, {TODO[item['next']].format(n=item['questions'])}: {_cut(item['title'], 90)}")
     keys = [[_button(_cut(f"{DO[item['next']]}: {item['id']} {item['title']}", 48), "card", item["key"])]
             for item in tasks[page * PAGE:(page + 1) * PAGE]]
-    count = sum(item["questions"] for item in tasks if item["key"][0] in "dp" and item["next"] != "done")
+    count = sum(item["questions"] for item in tasks if item["key"][0] == "d" and item["next"] != "done")
     if count > 1:
         keys.insert(0, [_button(f"All {count} questions in one list", "qlist", 0)])
     turn = [_button("Previous", "list", page - 1)] if page else []
@@ -298,10 +289,9 @@ def _given(answer: dict) -> str:
 def question(row: dict, key: str, index: int, answers: dict[int, dict]) -> tuple[str, dict]:
     """Return the HTML and the buttons of one question."""
     items = board.questions(row)
-    item, form = items[index], "plan" not in row and "form" in row["draft"]
-    title = row["plan"]["title"] if "plan" in row else row["draft"]["title"]
+    item, form = items[index], open_questions.is_form(row)
     text = f"Sếp chưa điền cột: {item['text'].rstrip(':')}" if form else item["text"]
-    lines = [f"<b>{row['id']} · Câu {index + 1}/{len(items)}{' · chặn việc' if item['blocking'] else ''}</b>", escape(_cut(title, 120)),
+    lines = [f"<b>{row['id']} · Câu {index + 1}/{len(items)}{' · chặn việc' if item['blocking'] else ''}</b>", escape(_cut(row["draft"]["title"], 120)),
              "", f"<b>{escape(_cut(text, 900))}</b>"]
     options = [_cut(option, 300) for option in item.get("options") or []]
     if item.get("why"):
@@ -327,10 +317,7 @@ def answers_card(row: dict, key: str, answers: dict[int, dict]) -> tuple[str, di
     kinds = {answer["kind"] for answer in answers.values()}
     keys = []
     if kinds - {open_questions.REQUESTER}:
-        if "plan" in row:
-            keys.append([_button("Send answers and update plan", "qsend", key)])
-        else:
-            keys += [[_button("Send answers, then plan", "qplan", key)], [_button("Send answers only", "qsend", key)]]
+        keys.append([_button("Send answers", "qsend", key)])
     if open_questions.REQUESTER in kinds:
         keys.append([_button("Questions for requester", "qcopy", key)])
     keys.append([_button("Back", "q", f"{key}:{len(items) - 1}"), _button("Answers of all tasks", "qreview", 0)])
@@ -338,7 +325,6 @@ def answers_card(row: dict, key: str, answers: dict[int, dict]) -> tuple[str, di
 
 
 ANSWERS_SENT = "{id}: đã nhận câu trả lời, đang cập nhật."
-STILL_OPEN = "{id}: đã cập nhật, nhưng còn câu hỏi chặn việc nên tôi chưa lập plan."
 
 # The questions of all tasks together
 ONE_REPLY = "Answer in one message"
@@ -375,9 +361,9 @@ def list_buttons(answered: bool) -> dict:
 
 
 def mark_of(ready: dict) -> str:
-    """Return a mark of the answers on a card. The bot sends only the answers that the owner saw."""
-    return mark(repr(sorted((key, sorted((index, item["kind"], item["text"]) for index, item in answers.items()))
-                            for key, answers in ready.items())))
+    """Return a mark of the answers on a card. A button has no room for the answers, and the bot sends only the ones that the owner saw."""
+    text = repr(sorted((key, sorted((index, item["kind"], item["text"]) for index, item in answers.items())) for key, answers in ready.items()))
+    return hashlib.sha256(text.encode()).hexdigest()[:8]
 
 
 def review(items: list[dict], ready: dict, row: dict | None = None) -> tuple[str, dict]:
@@ -400,9 +386,7 @@ def review(items: list[dict], ready: dict, row: dict | None = None) -> tuple[str
     keys = []
     if answered:
         where, mine = f"{len(ready)} task{'s' if len(ready) > 1 else ''}", mark_of(ready)
-        if any(key[0] == "d" for key in ready):
-            keys.append([_button(f"Send to {where}, then plan", "qsendplan", mine)])
-        keys.append([_button(f"Send to {where} only", "qsendall", mine)])
+        keys.append([_button(f"Send to {where}", "qsendall", mine)])
         change = [_button(f"Change {item['n']}", "q", f"{item['key']}:{item['index']}") for item in answered[:20]]
         keys += [change[start:start + 4] for start in range(0, len(change), 4)]
     if len(answered) < len(items):
@@ -460,37 +444,6 @@ def go_button(key: str) -> dict:
     return {"inline_keyboard": [[_button("Continue", "go", key)]]}
 
 
-def agents(stats: list[dict]) -> str:
-    """Return the agent of each step, in the order of the first call."""
-    names: dict[str, list[str]] = {}
-    for item in stats:
-        if item.get("agent"):
-            names.setdefault(STEP_NAMES.get(item["step"].partition(" ")[0], item["step"]), []).append(item["agent"])
-    return ", ".join(f"{step}: {' và '.join(dict.fromkeys(who))}" for step, who in names.items())
-
-
-def spent(stats: list[dict]) -> str:
-    return f"Đã dùng: {sum(item.get('cost_usd') or 0 for item in stats):.2f} USD (giá API)"
-
-
-def mark(commands: str) -> str:
-    """Return a short mark of a text. A button has no room for the text itself."""
-    return hashlib.sha256(commands.encode()).hexdigest()[:8]
-
-
-def allow(name: str, commands: str) -> str:
-    if not commands:
-        return (f"{name}: tôi không tìm thấy lệnh kiểm tra nào, nên chưa sửa code được. "
-                "Thêm repo này vào bot.json cùng lệnh kiểm tra, rồi bấm lại.")
-    return (f"{name}: lần đầu sửa code ở repo này, tôi cần bạn cho phép các lệnh sau. Chúng chạy trên máy bạn, "
-            f"trong một bản sao của repo:\n\n{commands}")
-
-
-def allow_button(name: str, commands: str) -> dict:
-    keys = [[_button("Allow these commands", "trust", f"{mark(commands)}:{name}")]] if commands else []
-    return {"inline_keyboard": keys}
-
-
 def repo_list(rows: list[dict]) -> str:
     def line(row: dict) -> str:
         state = "đang ẩn" if row["hidden"] else "tự thêm" if row["found"] else "trong bot.json"
@@ -512,10 +465,6 @@ def _button(text: str, action: str, number: int | str) -> dict:
     return {"text": text, "callback_data": f"{action}:{number}"}
 
 
-PLAN_STATE = {"running": "ĐANG LÀM", "built": "ĐÃ LÀM XONG, CHỜ BẠN XEM", "pushed": "ĐÃ ĐẨY BRANCH",
-              "rejected": "ĐÃ BỎ", "replaced": "ĐÃ THAY BẰNG PLAN MỚI"}
-
-
 def _shown(text: str) -> int:
     """Return the length after Telegram read the HTML. An address of a link does not count."""
     return len(unescape(re.sub(r"</?\w[^<>]*>", "", text)))
@@ -528,62 +477,6 @@ def _fit(make) -> str:
         if _shown(text) <= LIMIT:
             break
     return text
-
-
-def plan_card(row: dict) -> str:
-    plan = row["plan"]
-    ask = [("(chặn việc) " if item["blocking"] else "") + item["text"] for item in plan["questions"]]
-    state = f"[{PLAN_STATE[row['state']]}] " if row["state"] in PLAN_STATE else ""
-
-    def make(scale: float) -> str:
-        lines = [f"<b>{state}{row['id']} · Plan · cỡ {plan['size']}{_repo(row)}</b>", f"<b>{escape(_cut(plan['title'], 120))}</b>",
-                 f"Branch mới: {escape(row['branch'])}", f"Từ: {escape(row['base'])} ({row['commit'][:8]})",
-                 *([escape(agents(row["stats"]))] if agents(row["stats"]) else []), spent(row["stats"]), "",
-                 escape(_cut(plan["approach"], int(500 * scale)))]
-        for title, items, count, size in [
-            ("Cần bạn trả lời", ask, 5, 300),
-            ("Kết quả phải đạt", [f"{item['id']}: {item['text']}" for item in plan["requirements"]], 8, 200),
-            ("Các bước", [step["title"] for step in plan["steps"]], 10, 140),
-            ("Test", [f"{item['requirement']}: {item['check']}" for item in plan["tests"]], 6, 140),
-            ("Không đụng tới", plan["not_in_scope"], 4, 120), ("Rủi ro", plan["risks"], 3, 160),
-            ("Cảnh báo", row["warnings"], 4, 140),
-        ]:
-            lines += _list(title, items, count, int(size * scale))
-        return "\n".join(lines)
-    return _fit(make)
-
-
-def plan_buttons(row: dict) -> dict:
-    number, keys = row["number"], []
-    if row["state"] == "waiting":
-        if not any(item["blocking"] for item in row["plan"]["questions"]):
-            keys.append([_button("Approve plan and build", "build", number)])
-        keys.append([_button("Reject", "drop", number)])
-        if row["plan"]["questions"]:
-            keys[-1].append(_button("Questions for requester", "askplan", number))
-        keys = answer_button(f"p{number}", row["plan"]["questions"]) + keys
-    elif row["state"] == "built" and row.get("result"):
-        keys = [[_button("Open draft pull request", "pr", number)],
-                [_button("Push branch only", "push", number), _button("Reject", "drop", number)]]
-    return {"inline_keyboard": keys}
-
-
-def pushed(row: dict, link: str, request: bool, problem: str) -> str:
-    """Return the result of a push. `problem` says why there is no pull request."""
-    if request:
-        return f"{row['id']}: đã đẩy code và mở pull request nháp. Chưa merge.\n{link}"
-    lines = [f"{row['id']}: đã đẩy branch {row['branch']} lên GitHub. Chưa mở pull request, chưa merge."]
-    if problem:
-        lines += [f"Không mở được pull request: {_cut(problem, 300)}"]
-        lines += ["Bấm nút dưới để tự mở."] if link else []
-    return "\n".join(lines)
-
-
-def pushed_buttons(row: dict, link: str) -> dict:
-    keys = [[{"text": "Open on GitHub", "url": link}]] if link.startswith("https://") else []
-    if ((row.get("result") or {}).get("summary") or {}).get("reply"):
-        keys.append([_button("Message for requester", "tell", row["number"])])
-    return {"inline_keyboard": [*keys, [_button("Update Notion", "taskdone", row["number"])]]}
 
 
 ERRAND_KIND = {"research": "Tìm hiểu", "notion": "Notion"}
@@ -688,43 +581,3 @@ def errand_buttons(row: dict) -> dict:
     elif row["state"] == "done":
         keys = open_buttons(row)
     return {"inline_keyboard": keys}
-
-
-def result_card(row: dict) -> str:
-    """Return the report of a build. The facts come from git and from the checks, not from the model."""
-    result = row["result"]
-    checks = [("Đạt: " if item["passed"] else "KHÔNG ĐẠT: ") + item["command"]
-              + ("" if item["passed"] else "\n" + item["output"][-400:]) for item in result["checks"]]
-    steps = [f"Bước {item['number']}: {'làm một phần' if item['state'] == 'partly' else 'chưa làm'}. {item['note']}"
-             for item in result["report"]["steps"] if item["state"] != "done"]
-    # The report is in English for the app. The phone gets the words for the owner. An old report has one language.
-    # A build of an older version has the words of a different agent about the requirements.
-    verdict, summary = result.get("verification"), result.get("summary")
-    summary = (summary or {}).get("owner") or summary
-    states = {"met": "Đạt", "not_met": "KHÔNG ĐẠT", "cannot_tell": "Chưa rõ"}
-    needs = [f"{states[item['state']]}: {item['id']}. {item['evidence']}" for item in (verdict or result).get("requirements", [])]
-    faults = [item["problem"] for item in (verdict or {}).get("problems", []) if item["effect"] != "minor"]
-    head = "đã làm xong" if result["passed"] else "làm rồi nhưng CHƯA ĐẠT"
-
-    def make(scale: float) -> str:
-        lines = [f"<b>{row['id']} · {head}</b>", f"Branch: {escape(row['branch'])} ({result['commit'][:8] or 'không có commit'})",
-                 *([escape(agents(result["stats"]))] if agents(result["stats"]) else []), spent([*row["stats"], *result["stats"]]),
-                 "", escape(_cut((summary or {}).get("result") or result["report"]["summary"], int(600 * scale)))]
-        for title, items, count, size in [
-            ("Bằng chứng", (summary or {}).get("proof", []), 6, 250),
-            ("Bạn cần tự xem", (summary or {}).get("look_at", []), 5, 300),
-            ("Kiểm tra", checks or ["Chưa chạy lệnh kiểm tra nào."], 8, 500),
-            ("Agent khác đối chiếu" if verdict else "Phiên làm tự báo, không có agent khác kiểm lại",
-             needs or ["Chưa đối chiếu với yêu cầu."], 8, 200),
-            ("Lỗi agent khác tìm thấy", faults, 5, 250),
-            ("Việc nên giao tiếp", (summary or {}).get("new_tasks", []), 4, 250),
-            ("Bước chưa xong", steps, 6, 250), ("Khác với plan", result["report"]["differences"], 5, 250),
-            ("File ngoài plan", result["outside_plan"], 8, 150),
-            ("Có trong plan nhưng chưa sửa", result["not_touched"], 8, 150), ("File bị xoá", result["deleted"], 8, 150),
-            ("Lệnh kiểm tra làm đổi, đã trả lại như cũ", result["changed_by_checks"], 5, 150),
-            ("File đã đổi", [f"{state} {path}" for state, path in result["files"]], 12, 150),
-            ("Chưa được kiểm tra", result["report"]["not_checked"], 4, 200),
-        ]:
-            lines += _list(title, items, count, int(size * scale))
-        return "\n".join(lines)
-    return _fit(make)

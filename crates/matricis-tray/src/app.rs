@@ -256,7 +256,7 @@ impl App {
         }
     }
 
-    /// Give an order of the page to the bot. A build and a push need an answer in a Windows dialog,
+    /// Give an order of the page to the bot. A session and a change in Notion need an answer in a Windows dialog,
     /// because a script in the page cannot press its buttons.
     fn page_order(&self) {
         let Some(text) = self.page_messages.borrow_mut().pop_front() else {

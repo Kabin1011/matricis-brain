@@ -170,20 +170,11 @@ def as_request(row: dict) -> str:
                       f"Research: {row['id']}. {row['summary']}"])
 
 
-def for_notion(store: Store, number: int, plan: bool = False) -> int:
-    """Make an errand that brings a result to Notion."""
-    if plan:
-        row = store.plan(number)
-        state = f"Pull request: {row['pull_request']}" if row.get("pull_request") else f"Branch: {row['branch']}"
-        text = (f"The work on this task is finished and waits for a review. {state}\nTask: {row['plan']['title']}\n"
-                f"{row['task']['title']}\nFind the entry of this task in my Notion and give it the state for a review, with the link. "
-                "If there is no entry, propose a new one.")
-        title = f"{row['id']}: cập nhật tiến độ"
-    else:
-        row = store.errand(number)
-        text = f"Save this research report as a new page in my Notion.\n\n{report(row)}"
-        title = f"{row['id']}: lưu báo cáo"
-    return store.add_errand("notion", {"request": text, "title": title, "pictures": [], "auto": True})
+def for_notion(store: Store, number: int) -> int:
+    """Make an errand that brings the result of research to Notion."""
+    row = store.errand(number)
+    text = f"Save this research report as a new page in my Notion.\n\n{report(row)}"
+    return store.add_errand("notion", {"request": text, "title": f"{row['id']}: lưu báo cáo", "pictures": [], "auto": True})
 
 
 # Research
@@ -266,7 +257,7 @@ SOURCES = {"quoted": "the quote is in the text that the tool read from the page"
 
 def report(row: dict) -> str:
     """Return the research as one document."""
-    bullets = model._bullets
+    bullets = model.bullets
     findings = []
     for number, item in enumerate(row["findings"], 1):
         findings += [f"{number}. {item['claim']}", f"   Source ({SOURCES[item['source']]}): {item['url'] or 'none'}", f"   > {item['quote']}"]

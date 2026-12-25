@@ -22,13 +22,13 @@ import discover
 import errands
 import forms
 import gather
+import handoff
 import notion
 import pipeline
 import questions
 import repeats
-import rpi
 import talk
-from agents import Agents, NoBudget, NoQuota
+from agents import Agents, NoQuota
 from claude_cli import ClaudeError
 from desk import Desk, content
 from repo import RepoError
@@ -42,15 +42,14 @@ FIRST_DELAY = 5  # Seconds to the next try after an error of the connection.
 LOOK_SECONDS = 30  # Time between two looks for new repositories.
 KEPT_REPLIES = 20
 TALKER_SECONDS = 10  # Time to wait for the end of the thread that answers questions.
-NEWS = "2-commands"  # The name of the last message about new functions.
+NEWS = "3-sessions"  # The name of the last message about new functions.
 QUIET = {"disable_notification": True}  # Only a message that needs the owner makes a sound.
-SLOW = ("plan", "build", "push", "pr", "errand", "write")
-DRAFT_ORDERS = ("plan", "approve", "reject", "join", "split", "correct", "move")
-PLAN_ORDERS = ("build", "push", "pr", "drop", "answer", "taskdone")
-NEXT_WORK = ("totask", "tonotion", "taskdone", "tell", "tellerrand")
+SLOW = ("open", "errand", "write")
+DRAFT_ORDERS = ("open", "done", "reject", "join", "split", "correct", "move")
+NEXT_WORK = ("totask", "tonotion", "tellerrand")
 ERRAND_ORDERS = ("errand", "write", "refuse", "again", "totask", "tonotion")
 # These need the question of the app process, so the app gives them as a new order and not as "go".
-ASKED_FIRST = ("build:", "push:", "pr:", "write:")
+ASKED_FIRST = ("open:", "write:")
 
 
 def _below(message: dict) -> dict:
@@ -70,6 +69,7 @@ class Bot:
         self._next_compare = 0.0
         if configs[0].name:
             store.name_repo(configs[0].name)
+        handoff.adopt_plans(store)
         self._finder, self._next_look = finder, 0.0
         store.set("repos", json.dumps(list(self.configs)))
         # With one repository there is no question, so the bot reads the messages when the owner stops sending.
@@ -111,7 +111,8 @@ class Bot:
         while entries := self._outbox():
             kind, *values = entries[0]
             try:
-                getattr(self, f"_post_{kind}")(*values)
+                if post := getattr(self, f"_post_{kind}", None):  # An older version had more kinds.
+                    post(*values)
             except TelegramError as error:
                 if not error.permanent:
                     return
@@ -137,9 +138,6 @@ class Bot:
             self.api.call("editMessageText", chat_id=self.owner, message_id=row["card"], text=cards.card(row),
                           parse_mode="HTML", reply_markup=cards.buttons(row))
 
-    def _post_plan(self, number: int) -> None:
-        self.desk.post_plan(number, self.api.call)
-
     def _post_errand(self, number: int) -> None:
         self.desk.post_errand(number, self.api.call)
 
@@ -155,19 +153,6 @@ class Bot:
             self.api.send_file(self.owner, f"{row['id']}.md", errands.report(row).encode())
         elif row["kind"] == "notion" and row["state"] == "waiting" and cards.needs_file(row):
             self.api.send_file(self.owner, f"{row['id']}.txt", notion.full(row["calls"]).encode())
-
-    def _post_plan_file(self, number: int) -> None:
-        row = self.store.plan(number)
-        self.api.send_file(self.owner, f"{row['id']}-plan-{number}.txt", rpi.plan_markdown(row).encode())
-
-    def _post_photo(self, _path: str, _caption: str) -> None:
-        """An old version kept pictures of its browser test for later. There is no such test now."""
-
-    def _post_plan_refresh(self, number: int) -> None:
-        row = self.store.plan(number)
-        if row["card"]:
-            self.api.call("editMessageText", chat_id=self.owner, message_id=row["card"], text=cards.plan_card(row),
-                          parse_mode="HTML", reply_markup=cards.plan_buttons(row))
 
     def _send(self, text: str, **extra) -> None:
         self._post("text", text, extra)
@@ -211,15 +196,9 @@ class Bot:
             if self.store.get(name) != (text := json.dumps(value)):
                 self.store.set(name, text)
 
-    def _repo_order(self, action: str, name: str, commands: str = "") -> str:
-        """Hide or show a repository that the bot found, or allow its commands."""
-        if self._finder is None:
-            return "no_repo"
-        if action == "trust":
-            if not self._finder.allow(name, commands):
-                return "old_commands"
-            self._send(cards.ALLOWED.format(repo=name))
-        elif not self._finder.hide(name, action == "hide"):
+    def _repo_order(self, action: str, name: str) -> str:
+        """Hide or show a repository that the bot found."""
+        if self._finder is None or not self._finder.hide(name, action == "hide"):
             return "no_repo"
         self._show_repos()
         return ""
@@ -233,13 +212,6 @@ class Bot:
 
     def _refresh_card(self, number: int) -> None:
         self._post("refresh", number)
-
-    def _send_plan(self, number: int) -> None:
-        self._post("plan", number)
-        self._post("plan_file", number)
-
-    def _refresh_plan(self, number: int) -> None:
-        self._post("plan_refresh", number)
 
     def _show_joined(self, numbers: list[int]) -> None:
         """Tell the owner about the joined tasks. Show the new facts on the cards of the first tasks."""
@@ -349,8 +321,6 @@ class Bot:
         card = message.get("reply_to_message", {}).get("message_id")
         if card and (row := self.store.by_card(card)):
             self._note("correct", row["number"], text)
-        elif card and (row := self.store.plan_by_card(card)):
-            self._note("answer", row["number"], text)
         elif card and (row := self.store.errand_by_card(card)):
             self._note("again", row["number"], text)
         else:
@@ -433,12 +403,8 @@ class Bot:
     # Actions of the owner. Each one returns "" or the reason why it did nothing, a key of `cards.REFUSED`.
     def _act(self, action: str, number: int, *note) -> str:
         self._forget_result()
-        at_limit = any(entry["id"] == f"{action}:{number}" and "spent" in entry for entry in self._held())
         self._unhold(action, number)
         try:
-            if at_limit:  # This order of the owner permits the session to use more.
-                draft = self.store.plan(number)["draft"] if action in PLAN_ORDERS else number
-                rpi.permit_more(self.store, self._config(draft), draft)
             with self._ask.work(f"{action}:{number}"):
                 return getattr(self, f"_{action}")(number, *note)
         except NoQuota as error:
@@ -455,11 +421,6 @@ class Bot:
     def _hold(self, action: str, number: int, error: NoQuota, **more) -> None:
         name = self._name(action, number)
         entry = {"id": f"{action}:{number}", "task": name, "until": error.until, "step": error.step, "told": False, **more}
-        if isinstance(error, NoBudget):
-            limit = next(iter(self.configs.values())).limit_usd  # All repositories have the same limit.
-            self.store.set("held", json.dumps([*self._held(), dict(entry, told=True, spent=error.spent, limit=limit)]))
-            self._send(cards.AT_LIMIT.format(name=name, spent=error.spent, limit=limit), reply_markup=cards.go_button(entry["id"]))
-            return
         self.store.set("held", json.dumps([*self._held(), entry]))
         self._send(cards.HELD.format(name=name or cards.INBOX, step=cards.STEP_NAMES.get(error.step, error.step),
                                      time=self._when(error.until)))
@@ -496,13 +457,12 @@ class Bot:
         return self._start(action, int(number))
 
     def _name(self, action: str, number: int) -> str:
-        find = (self.store.plan if action in PLAN_ORDERS else self.store.errand if action in ERRAND_ORDERS
-                else self.store.draft)
+        find = self.store.errand if action in ERRAND_ORDERS else self.store.draft
         row = find(number)
         return row["id"] if row else ""
 
     def _note(self, action: str, number: int, note: str, pictures=()) -> str:
-        """Change a draft or a plan. Send the result to the phone, because the owner wrote a text."""
+        """Change a draft. Send the result to the phone, because the owner wrote a text."""
         if action == "again":
             return self._again(number, note)
         refused = self._act(action, number, note, pictures)
@@ -517,26 +477,19 @@ class Bot:
         refused = self._act(action, number)
         if refused == "error":
             self._send(cards.FAILED_STEP.format(id=self._name(action, number), error=self._error))
-        elif refused and refused not in ("held", "commands", "no_commands"):  # A card has the text already.
+        elif refused and refused != "held":
             self._send(cards.REFUSED[refused])
         return refused
 
     def _button(self, query: dict) -> None:
         action, _, value = query.get("data", "").partition(":")
-        if action in ("hide", "show", "trust"):
-            commands = ""
-            if action == "trust":
-                # The button has a mark of the commands on the card. The present commands must be the same.
-                mark, _, value = value.partition(":")
-                commands = next((row["commands"] for row in (self._finder.rows() if self._finder else [])
-                                 if row["name"] == value and cards.mark(row["commands"]) == mark), "")
-            refused = self._repo_order(action, value, commands)
+        if action in ("hide", "show"):
+            refused = self._repo_order(action, value)
             self._reply(query, cards.REFUSED.get(refused, ""))
-            if action != "trust" and not refused:
+            if not refused:
                 self._list_repos()
             return
-        if action in SLOW + ("inbox", "move", "choose", "go", "web", "notion", "clear", "forms", "todraft", "toplan", "qsend", "qplan", "qsendall", "qsendplan", "talkweb",
-                              "talkfix") + NEXT_WORK:
+        if action in SLOW + ("inbox", "move", "choose", "go", "web", "notion", "clear", "forms", "todraft", "qsend", "qsendall", "talkweb", "talkfix") + NEXT_WORK:
             self._reply(query)  # Answer first. Telegram shows an error on the phone when the answer comes late.
         if action == "inbox":
             self._read(value)
@@ -558,14 +511,14 @@ class Bot:
             self._send(cards.FORM_LINK.format(url=self._form_url) if self._form_url else cards.FORM_TEXT)
             for kind in forms.FIELDS:
                 self._send(forms.blank(kind))
-        elif action in ("todraft", "toplan"):
-            self._answer_of_inbox(action, int(value))
-        elif action in ("qsend", "qplan"):
-            self._send_answers(value, questions.given(self.store, value), then_plan=action == "qplan")
-        elif action in ("qsendall", "qsendplan"):
+        elif action == "todraft":
+            self._answer_of_inbox(int(value))
+        elif action == "qsend":
+            self._send_answers(value, questions.given(self.store, value))
+        elif action == "qsendall":
             ready = gather.ready(gather.with_answers(self.store))
             if ready and cards.mark_of(ready) == value:
-                self._send_all(ready, action == "qsendplan")
+                self._send_all(ready)
             else:  # The owner must see the answers that go to the tasks.
                 self._send(cards.CHANGED)
                 self.desk.review()
@@ -579,11 +532,12 @@ class Bot:
             text = cards.MOVE_REPO.format(id=self._name(action, int(value)))
             self._send(text, reply_markup=cards.repo_buttons(f"move:{value}", list(self.configs)))
             self._reply(query)
-        elif action in ("ask", "askplan"):
-            found = (pipeline.questions(self.store, int(value)) if action == "ask" else
-                     [item["text"] for item in self.store.plan(int(value))["plan"]["questions"]])
+        elif action == "ask":
+            found = pipeline.questions(self.store, int(value))
             self._send(cards.to_copy(cards.ASK_BOSS, "\n".join(found)) if found else cards.NO_QUESTIONS, parse_mode="HTML")
             self._reply(query)
+        elif action not in DRAFT_ORDERS + ERRAND_ORDERS:
+            self._reply(query, cards.OLD_BUTTON)
         else:
             refused = self._act(action, int(value))
             self._reply(query, cards.REFUSED.get(refused, cards.SPLIT if action == "split" else ""))
@@ -611,11 +565,10 @@ class Bot:
         self._send(cards.CLEARED.format(n=len(items)), **QUIET)
         return "" if items else "nothing"
 
-    def _answer_of_inbox(self, action: str, number: int) -> None:
+    def _answer_of_inbox(self, number: int) -> None:
         """Give the messages of the inbox to a task that waits for an answer."""
         rows = self.store.waiting()
-        row = self.store.draft(number) if action == "todraft" else self.store.plan(number)
-        if not rows or row is None or row["state"] not in ("draft", "waiting"):
+        if not rows or not board.is_open(self.store.draft(number)):
             self._send(cards.CLOSED)
             return
         self.desk.close_offer()
@@ -623,12 +576,11 @@ class Bot:
         items = [item["id"] for item in rows]
         pictures = [item["id"] for item in rows if item["picture"]]
         self.store.close_items(items)
-        order = "correct" if action == "todraft" else "answer"
-        if self._note(order, number, note, pictures) == "error":
+        if self._note("correct", number, note, pictures) == "error":
             self.store.close_items(items, None)  # The owner can try again.
 
-    def _send_answers(self, key: str, answers: dict[int, dict], then_plan: bool = False) -> str:
-        """Put the answers of the owner in a task or in a plan. After an error, the answers stay for the next try."""
+    def _send_answers(self, key: str, answers: dict[int, dict]) -> str:
+        """Put the answers of the owner in a task. After an error, the answers stay for the next try."""
         row = board.find(self.store, key)
         note = questions.note(row, answers) if board.is_open(row) else ""
         if not note:
@@ -636,32 +588,26 @@ class Bot:
             return "closed"
         self._send(cards.ANSWERS_SENT.format(id=row["id"]), **QUIET)
         questions.mark_sent(self.store, key, [(key, index) for index in answers])  # The answers of the phone have no other mark.
-        refused = self._note("answer" if key[0] == "p" else "correct", row["number"], note)
+        refused = self._note("correct", row["number"], note)
         if refused in ("", "held"):
             questions.forget(self.store, key)
-        if then_plan and not refused:
-            new = self.store.draft(self._made)
-            if any(item["blocking"] for item in new["draft"]["questions"]):
-                self._send(cards.STILL_OPEN.format(id=new["id"]))
-            else:
-                self._start("plan", new["number"])
         gather.listed(self.store)  # The new list comes first, so the app does not show the old questions as open.
         questions.end_sent(self.store, key)
         return refused
 
-    def _send_all(self, ready: dict[str, dict[int, dict]], then_plan: bool) -> str:
+    def _send_all(self, ready: dict[str, dict[int, dict]]) -> str:
         """Send the answers of all tasks, one task after the other. A task that fails keeps its answers. Return the first refusal."""
-        refused = [self._send_answers(key, answers, then_plan and key[0] == "d") for key, answers in ready.items()]
+        refused = [self._send_answers(key, answers) for key, answers in ready.items()]
         return next(filter(None, refused), "")
 
-    def _send_listed(self, answers: dict[int, dict], asked: dict[int, str], then_plan: bool) -> str:
+    def _send_listed(self, answers: dict[int, dict], asked: dict[int, str]) -> str:
         """Send the answers of the app. The app names each question by its number in the list and by its text."""
         items = [item for item in gather.with_answers(self.store) if item["n"] in answers]
         if items and not gather.same_questions(items, {number: asked.get(number, "") for number in answers}):
             return "questions_changed"
         for item in items:
             questions.give(self.store, item["key"], item["index"], **answers[item["n"]])
-        return self._send_all(gather.ready([dict(item, given=answers[item["n"]]) for item in items]), then_plan) if items else "closed"
+        return self._send_all(gather.ready([dict(item, given=answers[item["n"]]) for item in items])) if items else "closed"
 
     def _use_talk(self, action: str, number: int) -> None:
         """Use a question of the owner for work: research on the web, or a change of the task that it is about."""
@@ -672,7 +618,7 @@ class Bot:
             self.store.add_item(row["question"], None)
             self._errand_from([self.store.newest_item()], "research")
         elif board.is_open(source := board.find(self.store, row.get("key", ""))):
-            self._note("answer" if row["key"][0] == "p" else "correct", source["number"], row["question"])
+            self._note("correct", source["number"], row["question"])
         else:
             self._send(cards.CLOSED)
 
@@ -688,25 +634,24 @@ class Bot:
             return "remembered"
         return self._start("errand", errands.add(self.store, kind, items))
 
-    def _to_notion(self, action: str, number: int) -> str:
-        """Prepare an entry in Notion about a finished plan, or about the result of research."""
-        row = self.store.plan(number) if action == "taskdone" else self.store.errand(number)
-        if row is None or row["state"] not in ("built", "pushed", "done"):
+    def _to_notion(self, number: int) -> str:
+        """Prepare a page in Notion about the result of research."""
+        row = self.store.errand(number)
+        if row is None or row["state"] != "done":
             return "closed"
-        return self._start("errand", errands.for_notion(self.store, number, plan=action == "taskdone"))
+        return self._start("errand", errands.for_notion(self.store, number))
 
     def _next_of(self, action: str, number: int) -> None:
-        """Use the result of finished work for the next work: a task, an entry in Notion, or a message to the requester."""
-        if action in ("tell", "tellerrand"):
-            source = self.store.errand(number) if action == "tellerrand" else self.store.plan(number)["result"]["summary"]
-            if text := (source or {}).get("reply"):
+        """Use the result of research for the next work: a task, an entry in Notion, or a message to the requester."""
+        if action == "tellerrand":
+            if text := (self.store.errand(number) or {}).get("reply"):
                 self._send(cards.to_copy(cards.TELL_BOSS, text), parse_mode="HTML")
         elif action == "totask":
             self.store.add_item(errands.as_request(self.store.errand(number)), None)
             if not self.desk.many():
                 self._read(next(iter(self.configs)))
         else:
-            self._to_notion(action, number)
+            self._to_notion(number)
 
     def _errand(self, number: int) -> str:
         """Do the research, or prepare the changes of Notion. This changes nothing outside this computer."""
@@ -777,19 +722,19 @@ class Bot:
             refused = self._clear()
         elif action == "go":
             refused = "closed" if note.startswith(ASKED_FIRST) else self._go(note)
-        elif action in ("hide", "show", "trust"):
-            refused = self._repo_order(action, repo, note)
+        elif action in ("hide", "show"):
+            refused = self._repo_order(action, repo)
         elif action == "answer_all":
-            refused = self._send_listed(answers, asked, then_plan=note == "plan")
-        elif action not in DRAFT_ORDERS + PLAN_ORDERS + ERRAND_ORDERS or self._name(action, number) != name:
+            refused = self._send_listed(answers, asked)
+        elif action not in DRAFT_ORDERS + ERRAND_ORDERS or self._name(action, number) != name:
             refused = "closed"  # The owner approved a different task than the number says.
         elif action == "totask":
             refused = self._add(errands.as_request(self.store.errand(number)), repo)
-        elif action in ("tonotion", "taskdone"):
-            refused = self._to_notion(action, number)
-        elif answers and action in ("correct", "answer"):
-            refused = self._send_answers(f"{'p' if action == 'answer' else 'd'}{number}", answers)
-        elif action in ("correct", "answer", "move", "again"):
+        elif action == "tonotion":
+            refused = self._to_notion(number)
+        elif answers and action == "correct":
+            refused = self._send_answers(f"d{number}", answers)
+        elif action in ("correct", "move", "again"):
             refused = self._note(action, number, repo if action == "move" else note)
         else:
             refused = self._start(action, number) if action in SLOW else self._act(action, number)
@@ -819,11 +764,7 @@ class Bot:
         row = self.store.draft(number)
         if repo not in self.configs:
             return "no_repo"
-        if row["state"] != "draft" or row["draft"].get("repo") == repo:
-            return "closed"
-        with self._working(row["id"], "revise"):
-            self._tell_step(cards.MOVING.format(id=row["id"], repo=repo))
-            new = pipeline.move(self.store, self.configs[repo], number, self._ask)
+        new = pipeline.move(self.store, self.configs[repo], number)
         if not new:
             return "closed"
         self._made = new
@@ -831,15 +772,15 @@ class Bot:
         self._send_card(new)
         return ""
 
-    def _approve(self, number: int) -> str:
-        row = self.store.draft(number)
-        refused = "missing" if row and row["draft"].get("missing") else "closed"
-        done = pipeline.approve(self.store, number)
-        self._refresh_card(number)
-        return "" if done else refused
-
     def _reject(self, number: int) -> str:
-        done = self.store.decide(number, "rejected")
+        return self._close(number, "rejected")
+
+    def _done(self, number: int) -> str:
+        """The owner says that the session completed the task. The bot does not see the session."""
+        return self._close(number, "done", ("working",))
+
+    def _close(self, number: int, state: str, *old) -> str:
+        done = self.store.decide(number, state, *old)
         self._refresh_card(number)
         return "" if done else "closed"
 
@@ -858,15 +799,10 @@ class Bot:
         self._send_card(number)
         return ""
 
-    def _drop(self, number: int) -> str:
-        dropped = any(self.store.move_plan(number, state, "rejected") for state in ("waiting", "built"))
-        self._refresh_plan(number)
-        return "" if dropped else "closed"
-
     def _correct(self, number: int, note: str, pictures=()) -> str:
         row = self.store.draft(number)
         if row["state"] != "draft" or not note:
-            return "closed"
+            return "in_session" if row["state"] == "working" else "closed"
         with self._working(row["id"], "revise"):
             self._tell_step(cards.REVISING.format(id=row["id"]))
             new = pipeline.revise(self.store, self._config(number), number, note, self._ask, pictures)
@@ -877,74 +813,22 @@ class Bot:
         self._send_card(new)
         return ""
 
-    def _answer(self, number: int, note: str, pictures=()) -> str:
-        row = self.store.plan(number)
-        if row["state"] != "waiting" or not note:
-            return "closed"
-        with self._working(row["id"], "plan"):
-            self._progress(row["id"])("plan")
-            new = rpi.revise_plan(self.store, self._config(row["draft"]), number, note, self._ask, self._progress(row["id"]), pictures)
-        if not new:
-            return "closed"
-        self._refresh_plan(number)
-        self._send_plan(new)
-        return ""
-
-    def _plan(self, number: int) -> str:
-        """Start the session of the task, and get its plan. This changes no code."""
+    def _open(self, number: int) -> str:
+        """Open a session of Claude Code for the task. Only the owner starts this."""
         row = self.store.draft(number)
         if row is None:
             return "closed"
-        with self._working(row["id"], "plan"):
-            plan = rpi.make_plan(self.store, self._config(number), number, self._ask, self._progress(row["id"]))
-        if plan is None:
-            return "missing" if row["draft"].get("missing") else "closed"
+        config = self._config(number)
+        with self._working(row["id"], "open"):
+            if not handoff.open_task(self.store, config, number, self._ask, self._progress(row["id"])):
+                return "missing" if row["draft"].get("missing") else "closed"
+        row = self.store.draft(number)
         self._refresh_card(number)
-        self._send_plan(plan)
+        self._send(cards.OPENED.format(id=row["id"], repo=config.name, name=handoff.session_name(row)), reply_markup=cards.buttons(row))
         return ""
-
-    def _build(self, number: int) -> str:
-        """Change code. Only the owner starts this, with the button under a plan or in the app."""
-        row = self.store.plan(number)
-        if row is None:
-            return "closed"
-        config = self._config(row["draft"])
-        commands = self._finder.question(config.name) if self._finder else None
-        if commands is not None:
-            self._show_repos()
-            self._send(cards.allow(config.name, commands), reply_markup=cards.allow_button(config.name, commands))
-            return "commands" if commands else "no_commands"
-        with self._working(row["id"], "build"):
-            result = rpi.build(self.store, config, number, self._ask, self._progress(row["id"]))
-        if result is None:
-            return "answer_first" if rpi.blocked(row) and row["state"] == "waiting" else "closed"
-        self._send(cards.result_card(self.store.plan(number)), parse_mode="HTML")
-        self._refresh_plan(number)
-        return ""
-
-    def _push(self, number: int, request: bool = False) -> str:
-        """Send the branch to the remote repository, and make a draft pull request if the owner wants it."""
-        row = self.store.plan(number)
-        if row is None or row["state"] not in ("built", "pushed") or not (rpi.push(self.store, number) or request):
-            return "closed"
-        link, problem = rpi.compare_link(self.store, row), ""
-        if request:
-            try:
-                link = rpi.pull_request(self.store, number)
-            except RepoError as error:
-                problem = str(error)
-        row = self.store.plan(number)
-        self._send(cards.pushed(row, link, bool(request and not problem), problem), reply_markup=cards.pushed_buttons(row, link))
-        self._refresh_plan(number)
-        return ""
-
-    def _pr(self, number: int) -> str:
-        return self._push(number, request=True)
 
     def recover(self) -> None:
-        """Tell the owner about a build that stopped with the program. Do not start it again."""
-        for number in self.store.stopped_builds():
-            self._send(cards.STOPPED.format(id=self.store.plan(number)["id"]))
+        """Tell the owner about an errand that stopped with the program. Do not start it again."""
         entries = self._held()
         for entry in entries:  # Work from before D-040 has the id of a version, and the app would not find its task.
             action, _, number = entry["id"].partition(":")

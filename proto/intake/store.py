@@ -138,12 +138,10 @@ class Store:
         return self._draft(row) if row else None
 
     def open_drafts(self) -> list[dict]:
-        """Return the drafts that wait, and the approved ones whose plan is not finished."""
+        """Return the drafts that wait, and the ones in a session of Claude Code."""
         rows = self.db.execute(
             "SELECT draft.*, batch.commit_id FROM draft JOIN batch ON batch.id=draft.batch "
-            "WHERE draft.state='draft' OR (draft.state='approved' AND EXISTS("
-            "SELECT 1 FROM plan WHERE plan.draft=draft.id AND plan.state IN ('waiting','running','built'))) "
-            "ORDER BY draft.id")
+            "WHERE draft.state IN ('draft','working') ORDER BY draft.id")
         return [self._draft(row) for row in rows]
 
     def name_repo(self, name: str) -> None:
@@ -262,12 +260,27 @@ class Store:
         row = self.db.execute("SELECT id FROM draft WHERE card=?", (card,)).fetchone()
         return self.draft(row["id"]) if row else None
 
-    def decide(self, number: int, state: str) -> bool:
-        """Move a draft to its final state. Return False when it already has one."""
+    def decide(self, number: int, state: str, old: tuple[str, ...] = ("draft", "working")) -> bool:
+        """Move a draft to its final state. Return False when its present state is not in `old`."""
         with self.db:
-            done = self.db.execute("UPDATE draft SET state=?, changed=? WHERE id=? AND state='draft'",
-                                   (state, time.time(), number))
+            done = self.db.execute("UPDATE draft SET state=?1, changed=?2 WHERE id=?3 AND state IN (SELECT value FROM json_each(?4))",
+                                   (state, time.time(), number, json.dumps(old)))
         return done.rowcount == 1
+
+    def start_work(self, number: int, session: str) -> None:
+        """Keep the session of Claude Code that does the task."""
+        with self.db:
+            self.db.execute("UPDATE draft SET state='working', body=json_set(body,'$.session',?), changed=? "
+                            "WHERE id=? AND state IN ('draft','working')", (session, time.time(), number))
+
+    def pictures_of(self, rows: list[dict]) -> tuple[bytes, ...]:
+        """Return the pictures of tasks. A form names its own ones. A chat gives all its pictures to each of its tasks."""
+        items = []
+        for row in rows:
+            if "form" not in row["draft"]:
+                items += [item["id"] for item in self.db.execute("SELECT id FROM item WHERE batch=? ORDER BY id", (row["batch"],))]
+            items += row["draft"].get("pictures", [])
+        return self.pictures(list(dict.fromkeys(items)))
 
     def replace(self, number: int, body: dict, quotes: list[str] | None = None) -> int | None:
         """Close a draft and add its new version. Return None when the draft is closed already."""
@@ -286,60 +299,23 @@ class Store:
                             "SELECT 1 FROM json_each(draft.body,'$.not_same') WHERE value=?)", (new, number))
             return new
 
-    # Plans. The states are waiting, running, built, pushed, rejected and replaced.
-    def add_plan(self, draft: int, body: dict) -> int:
-        """Keep a plan. It replaces an older plan of the same draft that still waits."""
-        now = time.time()
+    # Plans of an older version (before D-043). There are no new ones.
+    def open_plans(self) -> list[dict]:
+        rows = self.db.execute("SELECT id, draft, body FROM plan WHERE state IN ('waiting','running','built') ORDER BY id")
+        return [{"number": row["id"], "draft": row["draft"], "body": json.loads(row["body"])} for row in rows]
+
+    def adopt_plan(self, plan: int, draft: int, fields: dict) -> bool:
+        """Close a plan, open its task again, and put `fields` in the task."""
         with self.db:
-            self.db.execute("UPDATE plan SET state='replaced', changed=? WHERE draft=? AND state='waiting'", (now, draft))
-            return self.db.execute("INSERT INTO plan(draft,state,body,changed) VALUES(?,'waiting',?,?)",
-                                   (draft, json.dumps(body), now)).lastrowid
-
-    def _plan(self, where: str, value) -> dict | None:
-        row = self.db.execute(f"SELECT * FROM plan WHERE {where}=?", (value,)).fetchone()
-        return row and {"number": row["id"], "draft": row["draft"], "id": self.task_id(row["draft"]),
-                        "state": row["state"], "card": row["card"], "changed": row["changed"], **json.loads(row["body"])}
-
-    def newest_plan(self, draft: int) -> dict | None:
-        row = self.db.execute("SELECT max(id) AS id FROM plan WHERE draft=?", (draft,)).fetchone()
-        return self.plan(row["id"]) if row["id"] else None
-
-    def plan(self, number: int) -> dict | None:
-        return self._plan("id", number)
-
-    def plan_by_card(self, card: int) -> dict | None:
-        return self._plan("card", card)
-
-    def set_plan_card(self, number: int, card: int) -> None:
-        with self.db:
-            self.db.execute("UPDATE plan SET card=? WHERE id=?", (card, number))
-
-    def move_plan(self, number: int, old: str, new: str, result: dict | None = None) -> bool:
-        """Move a plan from one state to the next. Return False when it is not in the old state."""
-        with self.db:
-            done = self.db.execute("UPDATE plan SET state=?, changed=? WHERE id=? AND state=?",
-                                   (new, time.time(), number, old))
-            if done.rowcount == 1 and result is not None:
-                self.db.execute("UPDATE plan SET body=json_set(body,'$.result',json(?)) WHERE id=?",
-                                (json.dumps(result), number))
+            self.db.execute("UPDATE plan SET state='replaced' WHERE id=?", (plan,))
+            done = self.db.execute("UPDATE draft SET state='draft', body=json_patch(body,?) WHERE id=? AND state='approved'",
+                                   (json.dumps(fields), draft))
         return done.rowcount == 1
 
-    def add_to_plan(self, number: int, name: str, value) -> None:
+    def set_questions(self, number: int, questions: list[dict]) -> None:
+        """Put clearer words in the questions of an open draft."""
         with self.db:
-            self.db.execute("UPDATE plan SET body=json_set(body,?,json(?)) WHERE id=?", (f"$.{name}", json.dumps(value), number))
-
-    def set_questions(self, key: str, questions: list[dict]) -> None:
-        """Put clearer words in the questions of an open draft ("d2") or of a plan ("p2")."""
-        table, place = ("plan", "$.plan.questions") if key[0] == "p" else ("draft", "$.questions")
-        with self.db:
-            self.db.execute(f"UPDATE {table} SET body=json_set(body,?,json(?)) WHERE id=?", (place, json.dumps(questions), int(key[1:])))
-
-    def stopped_builds(self) -> list[int]:
-        """Return the plans whose build did not end, because the program stopped. They wait again."""
-        rows = [row["id"] for row in self.db.execute("SELECT id FROM plan WHERE state='running'")]
-        for number in rows:
-            self.move_plan(number, "running", "waiting")
-        return rows
+            self.db.execute("UPDATE draft SET body=json_set(body,'$.questions',json(?)) WHERE id=?", (json.dumps(questions), number))
 
     # Errands: work without a change of code. The kinds are research and notion. The states are running, waiting (for
     # the approval of the owner), writing, done, failed, rejected and replaced.

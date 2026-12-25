@@ -2,6 +2,9 @@
 
 Date: 22 December 2026. State: prototype. On 23 December 2026 the owner selected the Telegram bot for the next 10 real chats.
 
+**Changed by D-043 (25 December 2026):** intake does not read the code, and the bot makes no plan and changes no code.
+The parts below about "ground", Research, Plan and Implement are history. See `I5-hand-over-to-claude-code.md`.
+
 ## Purpose
 
 Work arrives as short chat messages and screenshots, not as tickets.

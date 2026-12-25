@@ -1,7 +1,7 @@
 """The open questions of a task, one at a time on the phone. Standard library only.
 
 The owner selects an answer, writes one, lets the agent decide, or leaves the question for the requester. The answers
-stay in the store until the owner sends all of them. Then one step puts them in the task or in the plan.
+stay in the store until the owner sends all of them. Then one step puts them in the task.
 A question that has no options comes from an older version. `clarify` writes it again in simple words, one time.
 """
 from __future__ import annotations
@@ -67,6 +67,14 @@ def by_card(store: Store, card: int) -> tuple[str, int] | None:
     return next(((key, flow["at"]) for key, flow in _all(store).items() if card and flow.get("card") == card), None)
 
 
+def move(store: Store, old: str, new: str) -> None:
+    """Give the saved answers of one key to a different key."""
+    with _LOCK:
+        flows = _all(store)
+        if flow := flows.pop(old, None):
+            _save(store, {**flows, new: {"given": flow.get("given", {})}})
+
+
 def forget(store: Store, key: str) -> None:
     with _LOCK:
         flows = _all(store)
@@ -102,12 +110,12 @@ def words(question: dict) -> str:
 
 
 def note(row: dict, answers: dict[int, dict]) -> str:
-    """Return the answers as one note for the task or the plan. Return "" when there is no answer."""
+    """Return the answers as one note for the task. Return "" when there is no answer."""
     pairs = [(item["text"], answers[index]) for index, item in enumerate(board.questions(row))
              if answers.get(index, {}).get("kind") in (OWN, OPTION, DECIDE)]
     if not pairs:
         return ""
-    if row.get("draft") and "plan" not in row and "form" in row["draft"]:
+    if is_form(row):
         return "\n".join(f"{text} {answer['text']}" for text, answer in pairs)  # The text is the label of the empty field.
     return NOTE + "\n".join(f"Question: {text}\nAnswer: {DECIDE_TEXT if answer['kind'] == DECIDE else answer['text']}"
                             for text, answer in pairs)
@@ -119,31 +127,30 @@ def pairs(text: str) -> list[str]:
 
 
 def old(store: Store) -> list[str]:
-    """Return the open tasks and plans whose questions have no options field."""
+    """Return the open tasks whose questions have no options field."""
     found = []
     for item in board.open_work(store):
-        row = board.find(store, item["key"]) if item["key"][0] in "dp" else None
+        row = board.find(store, item["key"]) if item["key"][0] == "d" else None
         if board.is_open(row) and any("options" not in one for one in board.questions(row)) and not is_form(row):
             found.append(item["key"])
     return found
 
 
 def is_form(row: dict) -> bool:
-    return "plan" not in row and "form" in row["draft"]
+    return "form" in row["draft"]
 
 
 def clarify(store: Store, key: str, ask) -> bool:
     """Write the questions of one task again. Return False when the result is not about the same questions."""
     row = board.find(store, key)
     before = board.questions(row)
-    draft = store.draft(row["draft"]) if "plan" in row else row
-    task = {name: draft["draft"].get(name) for name in ("title", "what", "why", "findings", "assumptions")}
-    text = json.dumps({"task": task, "words_of_the_requester": draft["quotes"], "questions": before}, ensure_ascii=False, indent=1)
+    task = {name: row["draft"].get(name) for name in ("title", "what", "why", "findings", "assumptions")}
+    text = json.dumps({"task": task, "words_of_the_requester": row["quotes"], "questions": before}, ensure_ascii=False, indent=1)
     result, _ = ask(CLARIFY_PROMPT, text, [], CLARIFY_SCHEMA, step="clarify")
     after, now = result["questions"], board.find(store, key)
     if len(after) != len(before) or not board.is_open(now) or board.questions(now) != before:
         return False
     # The words for the requester stay as they were. The program decides which question stops the work.
-    store.set_questions(key, [{**item, **new, "blocking": item["blocking"], "send": item.get("send") or item["text"]}
+    store.set_questions(row["number"], [{**item, **new, "blocking": item["blocking"], "send": item.get("send") or item["text"]}
                               for new, item in zip(after, before)])
     return True

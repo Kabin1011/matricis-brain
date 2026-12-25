@@ -102,7 +102,7 @@ def find(tasks: list[dict], new: list[str], ask) -> tuple[dict[str, dict], list[
 def open_entries(store: Store, repo: str) -> tuple[list[dict], dict[str, dict]]:
     """Return the open tasks of one repository for `find`, and their rows.
 
-    A task with a plan is before all others: it must stay.
+    A task in a session of Claude Code is before all others: it must stay.
     """
     rows = [row for row in store.open_drafts() if row["draft"].get("repo", "") == repo][-MAX_TASKS:]
     rows.sort(key=lambda row: (row["state"] == "draft", row["number"]))
@@ -129,7 +129,7 @@ class Found:
     """The result of a compare of all open tasks."""
     joined: list[int] = field(default_factory=list)
     possible: list[int] = field(default_factory=list)  # The owner decides with a button.
-    started: list[dict] = field(default_factory=list)  # Two tasks that both have a plan. The bot changes neither.
+    started: list[dict] = field(default_factory=list)  # Two tasks that both have a session. The bot changes neither.
 
 
 def compare_open(store: Store, ask) -> Found:

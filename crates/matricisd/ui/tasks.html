@@ -28,21 +28,20 @@
 .task[aria-pressed="true"] { background: var(--raised); }
 .task .icon { margin-top: 2px; color: var(--muted); }
 .task strong { display: -webkit-box; overflow: hidden; -webkit-box-orient: vertical; -webkit-line-clamp: 2; font-weight: 400; }
-:is(.waiting, .ready) .task strong { font-weight: 600; }
-:is(.waiting, .ready) .task .icon { color: var(--accent); }
+.waiting .task strong { font-weight: 600; }
+.waiting .task .icon { color: var(--accent); }
 .task .muted { display: block; margin-top: 2px; }
 .task .foot { display: flex; align-items: center; justify-content: space-between; gap: 12px; }
 .task .foot .muted { margin: 0; }
 .closed .task { padding-block: 6px; }
 .closed .task strong { display: block; text-overflow: ellipsis; white-space: nowrap; }
 .closed .task .icon.good { color: var(--good); }
-/* The five stages of a task as five short bars. */
+/* The stages of a task as short bars. */
 .mini { flex: none; display: flex; gap: 3px; }
 .mini i { width: 12px; height: 4px; border-radius: 2px; background: var(--raised); }
 .mini .done { background: var(--muted); }
 .mini .now { background: var(--accent); }
 .mini .works { background: var(--text); }
-.mini .failed { background: var(--bad); }
 .more { padding: 4px 8px; border: 0; background: none; color: var(--accent); font: inherit; cursor: pointer; }
 .inbox { margin: 0 0 16px; padding: 12px; border-radius: 10px; background: var(--fill); }
 .inbox .row, .inbox .muted { margin-top: 8px; }
@@ -73,8 +72,8 @@
 .facts { display: flex; flex-wrap: wrap; gap: 4px 20px; margin-top: 12px; }
 .facts span { display: inline-flex; align-items: center; gap: 6px; min-width: 0; }
 
-/* The way of a task: five stops on one line. The text below a stop tells who has the task now. */
-.steps { display: grid; grid-template-columns: repeat(4, minmax(min-content, 1fr)); margin: 32px 0 0; padding: 0; list-style: none; color: var(--muted); overflow-wrap: normal; }
+/* The way of a task: three stops on one line. The text below a stop tells who has the task now. */
+.steps { display: grid; grid-template-columns: repeat(3, minmax(min-content, 1fr)); margin: 32px 0 0; padding: 0; list-style: none; color: var(--muted); overflow-wrap: normal; }
 .steps li { position: relative; padding: 28px 12px 0 0; }
 .steps li::before { content: ""; position: absolute; top: 0; left: 0; width: 20px; height: 20px; border: 2px solid var(--control); border-radius: 50%; }
 .steps li:not(:last-child)::after { content: ""; position: absolute; top: 9px; left: 26px; right: 6px; height: 2px; border-radius: 1px; background: var(--raised); }
@@ -82,12 +81,10 @@
 .steps small { display: block; font-size: 12px; line-height: 16px; font-weight: 400; }
 .steps .done::before { border: 0; background: var(--muted); }
 .steps li.done:not(:last-child)::after { background: var(--muted); }
-.steps :is(.now, .works, .failed) { color: var(--text); font-weight: 600; }
+.steps :is(.now, .works) { color: var(--text); font-weight: 600; }
 .steps .now::before { border: 6px solid var(--accent); }
 .steps .now small { color: var(--accent); }
 .steps .works::before { border-color: var(--text); }
-.steps .failed::before { border: 0; background: var(--bad); }
-.steps .failed small { color: var(--bad); }
 
 /* A group of rows: one icon and one short text in each row. */
 .cards { margin: 8px 0 0; border-radius: 10px; background: var(--fill); }
@@ -95,23 +92,10 @@
 .card + .card::before { content: ""; position: absolute; top: 0; right: 0; left: 42px; height: 1px; background: var(--line); }
 .card .icon { margin-top: 2px; color: var(--muted); }
 .card small { grid-column: 2; color: var(--muted); font-size: 12px; line-height: 16px; }
-.card.out { color: var(--muted); }
 .card.warning .icon { color: var(--warn); }
 .card.fail > .icon { color: var(--bad); }
 .card.stops { padding-block: 14px; font-size: 17px; line-height: 24px; }
 .card.stops .icon { margin-top: 4px; color: var(--accent); }
-.check { display: block; padding: 0; }
-.check > summary, .check > div { display: flex; align-items: center; gap: 12px; padding: 10px 14px; }
-.check > summary { list-style: none; }
-.check > summary::after { content: "Show output"; margin-left: auto; color: var(--accent); white-space: nowrap; }
-.check[open] > summary::after { content: "Hide output"; }
-.check .icon { margin: 0; }
-.check .icon.good { color: var(--good); }
-.check .icon.bad { color: var(--bad); }
-.check code { min-width: 0; }
-.check code + span { white-space: nowrap; }
-.check pre { margin: 0 14px 14px; }
-
 .sheet a, .toolbar a { color: var(--accent); }
 .card.good { color: var(--text); }
 .card.good .icon { color: var(--good); }
@@ -134,6 +118,7 @@
 .ask .choices .button[aria-pressed="true"] { box-shadow: inset 0 0 0 2px var(--accent); }
 .ask input { width: 100%; }
 .sheet > .row, .note + p { margin-top: 12px; }
+.sheet > .session { max-width: 70ch; margin-top: 20px; }
 .ask > .row { justify-content: flex-end; margin-top: 16px; }
 /* Questions to Claude, newest first. */
 .talk { max-width: 76ch; padding: 20px 0; border-bottom: 1px solid var(--line); }
@@ -161,43 +146,6 @@ dialog #request-kind { margin-top: 12px; }
 .repo-row > :not(.button) { grid-column: 1; }
 .repo-row > .button { grid-column: 2; grid-row: 1 / span 2; }
 .repo-row.hidden strong { color: var(--muted); font-weight: 400; }
-.repo-row .allow { grid-column: 1 / -1; padding: 12px 14px; border-radius: 10px; background: var(--fill); }
-.repo-row .allow pre { margin: 8px 0 12px; }
-
-/* Plan map: results, steps and files, with a line for each relation. */
-.map { margin: 32px 0 0; }
-.map figcaption { display: flex; flex-wrap: wrap; align-items: baseline; justify-content: space-between; gap: 0 20px; margin-bottom: 8px; }
-.map h4 { margin: 0; }
-.lanes { position: relative; display: grid; gap: 20px; padding: 16px; border-radius: 10px; background: var(--fill); }
-.lanes > svg { display: none; }
-.lane { position: relative; display: flex; flex-direction: column; gap: 8px; min-width: 0; }
-.stack { display: flex; flex: 1; flex-direction: column; justify-content: space-around; gap: 8px; }
-.node { display: grid; grid-template-columns: auto minmax(0, 1fr); gap: 0 8px; width: 100%; padding: 8px 10px; border: 1px solid var(--line); border-radius: 8px; background: var(--panel); color: var(--text); font: inherit; line-height: 18px; text-align: left; cursor: pointer; }
-.node:hover { border-color: var(--control); }
-.node[aria-pressed="true"] { border-color: var(--text); box-shadow: 0 0 0 1px var(--text); }
-.node .key { color: var(--muted); font-weight: 600; font-variant-numeric: tabular-nums; }
-.node .name { display: -webkit-box; overflow: hidden; -webkit-box-orient: vertical; -webkit-line-clamp: 3; }
-.node small { grid-column: 2; display: flex; align-items: center; gap: 5px; min-width: 0; margin-top: 2px; color: var(--muted); font-size: 12px; line-height: 16px; }
-.node small .icon { width: 13px; height: 13px; }
-.node small.good { color: var(--good); }
-.node small.warn { color: var(--warn); }
-.node small.bad { color: var(--bad); }
-/* A long path loses its start, because the end shows the difference. */
-.node .path { display: block; overflow: hidden; direction: rtl; text-align: left; text-overflow: ellipsis; white-space: nowrap; }
-.node .key .icon { margin-top: 1px; }
-.node.A { background: color-mix(in srgb, var(--created) 20%, var(--bg)); }
-.node.M { background: color-mix(in srgb, var(--changed) 20%, var(--bg)); }
-.node.D { border: 1px dashed var(--deleted); background: color-mix(in srgb, var(--deleted) 20%, var(--bg)); }
-.node.none { border-style: dashed; border-color: var(--control); background: none; }
-.tracing .node:not(.near) { opacity: 0.35; }
-.lanes > svg path { fill: none; stroke: var(--control); stroke-width: 1.5; }
-.tracing .lanes > svg path { opacity: 0.25; }
-.tracing .lanes > svg path.near { opacity: 1; stroke: var(--text); stroke-width: 2; }
-.readout { margin-top: 12px; }
-.readout > * { max-width: 80ch; }
-/* The text of the selected box stays in view, also when the map is higher than the window. */
-.tracing .readout { position: sticky; bottom: 12px; z-index: 1; max-height: 40vh; padding: 12px 16px; overflow-y: auto; border-radius: 12px; background: var(--glass); box-shadow: var(--shadow); backdrop-filter: blur(28px) saturate(1.6); }
-.readout b { display: block; font-weight: 600; }
 
 .bars { display: grid; grid-template-columns: max-content minmax(60px, 1fr) max-content max-content; gap: 8px 12px; align-items: center; font-variant-numeric: tabular-nums; }
 .bars i { height: 8px; border-radius: 0 4px 4px 0; background: var(--muted); }
@@ -210,30 +158,21 @@ dialog #request-kind { margin-top: 12px; }
 .marked { margin: 0; padding: 0 !important; list-style: none; }
 .marked li { display: grid; grid-template-columns: 16px minmax(0, 1fr); gap: 0 10px; }
 .marked .icon { margin-top: 2px; color: var(--muted); }
-.asText, .facts-found { margin-top: 28px; }
-.asText > div { max-width: 80ch; }
+.facts-found { margin-top: 28px; }
 .columns { display: grid; gap: 0 48px; margin-top: 4px; }
 .columns > div { min-width: 0; }
 .sheet :is(ul, ol):not(.steps) { margin: 0; padding-left: 20px; }
 .sheet li::marker { color: var(--muted); }
-.columns li + li, .asText li + li { margin-top: 6px; }
+.columns li + li { margin-top: 6px; }
 .text { white-space: pre-wrap; }
 .files { color: var(--muted); }
-.verdict { display: flex; align-items: center; gap: 8px; margin-top: 32px; font-size: 17px; line-height: 24px; font-weight: 600; }
-p.files { margin-top: 12px; }
-pre { max-height: 320px; margin: 6px 0; padding: 12px; overflow: auto; border-radius: 8px; background: var(--fill); white-space: pre-wrap; }
 summary { cursor: pointer; }
-.asText > summary, .facts-found > summary { color: var(--accent); }
+.facts-found > summary { color: var(--accent); }
 .empty { place-self: center; padding: 48px 24px; text-align: center; }
 .empty h2 { margin-bottom: 4px; font-size: 17px; line-height: 24px; }
 .empty p { color: var(--muted); }
-@container (min-width: 500px) {
-  .lanes { grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 0 32px; }
-  .lanes > svg { position: absolute; inset: 0; display: block; width: 100%; height: 100%; pointer-events: none; }
-}
 @container (min-width: 720px) {
   .columns { grid-template-columns: repeat(2, minmax(0, 1fr)); }
-  .lanes { column-gap: 56px; }
 }
 @media (min-width: 900px) {
   #board, #detail { overflow-y: auto; }
@@ -246,10 +185,7 @@ summary { cursor: pointer; }
   .sheet { padding: 20px 16px 32px; }
 }
 @media (prefers-reduced-motion: no-preference) {
-  .task, .node, .button { transition: background-color 120ms, border-color 120ms, opacity 120ms; }
-  /* The only motion without an action of the reader: the bot works at this stop. */
-  .steps .works::before { animation: works 1.6s ease-in-out infinite alternate; }
-  @keyframes works { to { border-color: var(--control); } }
+  .task, .button { transition: background-color 120ms, border-color 120ms, opacity 120ms; }
 }
 </style>
 </head>
@@ -294,14 +230,10 @@ summary { cursor: pointer; }
 <script>
 (() => { "use strict";
 /*AUTH*/
-const COLUMNS = [["waiting", "Waits for you"], ["working", "Works now"], ["ready", "Ready to push"], ["closed", "Done or closed"]];
+const COLUMNS = [["waiting", "Waits for you"], ["working", "In progress"], ["closed", "Done or closed"]];
 const TYPES = { bug: "Bug", change: "Change", investigate: "Investigation", question: "Question" };
 const TYPE_ICONS = { bug: "bug", change: "change", investigate: "investigate", question: "question" };
-const CAUSES = { proven_by_code: ["check", "", "Proven by the code"], possible: ["question", "maybe", "Possible"], ruled_out: ["cross", "out", "Ruled out"] };
-const FILE_STATES = { A: "New", M: "Changed", D: "Deleted" };
-const STEP_STATES = { done: ["good", "check", "Done"], partly: ["warn", "part", "Partly done"], not_done: ["bad", "cross", "Not done"] };
-const EXTRA_FILES = 8;
-const STEP_NAMES = { english: "Write in English", research: "Research", plan: "Plan", review: "Review", "plan again": "Second plan", build: "Implement", verify: "Verify", browser: "Browser", report: "Report", web: "Web", notion: "Prepare", write: "Write" };
+const STEP_NAMES = { web: "Web", notion: "Prepare", write: "Write" };
 const KINDS = { research: ["web", "Web research"], notion: ["note", "Notion"] };
 const CLOSED_LIMIT = 6;
 const board = document.getElementById("columns"), panel = document.getElementById("detail"), message = document.getElementById("message");
@@ -312,7 +244,7 @@ const addButton = document.getElementById("add"), dialog = document.getElementBy
 const inbox = document.getElementById("inbox"), repoChoice = document.getElementById("request-repos");
 let repos = [], lastInbox = "";
 let lastStates = "", botRuns = false, botBusy = false;
-let changedByOwner = false, traced = null;
+let changedByOwner = false;
 // A task has a number. An errand (web research, or a change in Notion) has an id with a letter.
 const asked = new URLSearchParams(location.search).get("task") || "";
 const keyOf = item => item.kind ? item.id : item.number;
@@ -331,15 +263,13 @@ function el(name, attributes, ...children) {
   return item;
 }
 const ICONS = {
-  check: "M3 8.5l3.5 3.5L13 4.5", cross: "M4 4l8 8M12 4l-8 8", ban: "M8 14A6 6 0 1 0 8 2a6 6 0 0 0 0 12zM3.8 3.8l8.4 8.4", box: "M3 3h10v10H3z",
+  check: "M3 8.5l3.5 3.5L13 4.5", cross: "M4 4l8 8M12 4l-8 8", box: "M3 3h10v10H3z",
   bug: "M8 5.5a3 3 0 0 1 3 3v2a3 3 0 0 1-6 0v-2a3 3 0 0 1 3-3zM6 5.5L4.5 3M10 5.5L11.5 3M5 9H2M11 9h3M5.3 11.8L3 13.5M10.7 11.8l2.3 1.7M8 6v7",
   change: "M3 13l.6-2.8L11 2.8 13.2 5l-7.4 7.4zM9.4 4.4l2.2 2.2", investigate: "M7 12A5 5 0 1 0 7 2a5 5 0 0 0 0 10zM10.7 10.7L14 14",
   question: "M5.3 6A2.7 2.7 0 1 1 9.2 8.4C8.3 8.9 8 9.3 8 10.2M8 13v.1", alert: "M8 2.5l6 11H2zM8 6.5v3.3M8 11.6v.1", stop: "M5.2 2h5.6L14 5.2v5.6L10.8 14H5.2L2 10.8V5.2zM8 4.8v3.8M8 11v.1",
   bot: "M3 6h10v7.5H3zM8 6V2.5M6 9v1M10 9v1", pulse: "M1.5 8.5h3l2-5.5 3 10 2-4.5h3", overlap: "M2.5 2.5h7v7h-7zM6.5 6.5h7v7h-7z",
-  branch: "M4.5 5.5v5M4.5 5.5a1.7 1.7 0 1 0 0-3.4 1.7 1.7 0 0 0 0 3.4zM4.5 13.9a1.7 1.7 0 1 0 0-3.4 1.7 1.7 0 0 0 0 3.4zM11.5 5.5a1.7 1.7 0 1 0 0-3.4 1.7 1.7 0 0 0 0 3.4zM11.5 5.5c0 3.5-5.5 2-7 5",
-  pin: "M8 14s4.5-4.2 4.5-7.5a4.5 4.5 0 0 0-9 0C3.5 9.8 8 14 8 14zM8 5v3", folder: "M2 4h4l1.5 2H14v7H2z",
   web: "M8 14A6 6 0 1 0 8 2a6 6 0 0 0 0 12zM2 8h12M8 2c2.4 2.4 2.4 9.6 0 12M8 2c-2.4 2.4-2.4 9.6 0 12", note: "M3.5 2.5h9v11h-9zM6 5.5h4M6 8h4M6 10.5h2",
-  clock: "M8 14A6 6 0 1 0 8 2a6 6 0 0 0 0 12zM8 4.8V8l2.2 1.5", test: "M6 2h4M6.7 2v4.2L3 13.5h10L9.3 6.2V2M5 10h6", file: "M4 2h5l3 3v9H4zM9 2v3h3", part: "M8 14A6 6 0 1 0 8 2a6 6 0 0 0 0 12zM8 2v12",
+  clock: "M8 14A6 6 0 1 0 8 2a6 6 0 0 0 0 12zM8 4.8V8l2.2 1.5", file: "M4 2h5l3 3v9H4zM9 2v3h3",
 };
 function svg(name, attributes) {
   const item = document.createElementNS("http://www.w3.org/2000/svg", name);
@@ -366,7 +296,7 @@ function ago(seconds) {
   const minutes = Math.max(0, Math.round(Date.now() / 60000 - seconds / 60));
   return minutes < 1 ? "less than 1 min" : minutes < 90 ? minutes + " min" : minutes < 48 * 60 ? Math.round(minutes / 60) + " h" : Math.round(minutes / 1440) + " days";
 }
-const DOING = { read: "Reads new messages", compare: "Looks for repeated tasks", revise: "Changes a task", plan: "Reads the code and writes a plan", build: "Changes the code", check: "Runs the checks", research_web: "Searches the web", notion: "Prepares changes for Notion", write: "Writes to Notion" };
+const DOING = { read: "Reads new messages", compare: "Looks for repeated tasks", revise: "Changes a task", english: "Writes the task in English", open: "Opens Claude Code", research_web: "Searches the web", notion: "Prepares changes for Notion", write: "Writes to Notion" };
 function botState(bot) {
   if (bot.state === "not_set_up") return ["attention", "The bot has no settings", "In the menu of the Matricis icon beside the clock, select Bot settings."];
   if (bot.state === "stopped") return ["problem", "Does not run", bot.error || "Start the bot in the menu of the Matricis icon beside the clock."];
@@ -421,7 +351,7 @@ function drawBoard(data) {
   if (again) again.focus({ preventScroll: true });
 }
 function choose(number) {
-  selected = number; changedByOwner = true; traced = null;
+  selected = number; changedByOwner = true;
   history.replaceState(null, "", "?task=" + number);
   board.querySelectorAll(".task").forEach(item => item.setAttribute("aria-pressed", String(item.dataset.task === String(number))));
   poll();
@@ -433,28 +363,25 @@ board.addEventListener("keydown", event => {
 });
 // Orders of the owner. The app gives them to the bot. The bot puts the result in the list `replies`.
 const RESULTS = {
-  closed: "The bot did nothing, because this task or plan changed before.", missing: "A field is empty. Write \"name of the field: text\" in the box.",
+  closed: "The bot did nothing, because this task changed before.", missing: "A field is empty. Write \"name of the field: text\" in the box.",
   questions_changed: "The questions changed, so the bot did not use your answers. Read the questions again.",
-  answer_first: "Answer the question that stops the plan first.", join_closed: "One of the two tasks is closed, so the bot did not join them.",
+  in_session: "This task is open in Claude Code. Write in that session.", join_closed: "One of the two tasks is closed, so the bot did not join them.",
   remembered: "The bot uses this note for each change in Notion.",
   no_repo: "The bot has no repository with this name.",
-  commands: "Allow the commands of this repository first. Then approve the plan again.",
-  no_commands: "The bot found no check command in this repository, so it cannot build. Add the repository with its check commands to bot.json.",
-  old_commands: "The commands changed. Read them again.",
   nothing: "The bot found no task in this text.", error: "The bot could not do this: ",
 };
 const LOST_MS = 30000;
 const orders = new Map();   // Key of a task: the last order and its result.
 let answering = null;       // The open questions of the task stay the same element for the same reason.
 let composer = null;        // The text box stays the same element, so a redraw does not remove the text.
-// Work that has no quota, or a session at its limit. The bot keeps the work, and the owner starts it again.
-const HELD_STEPS = { intake: "reading", task: "session of the task" };
-const quota = held => held.spent ? "The session used " + held.spent.toFixed(2) + " USD at API prices and stopped at its limit. Its work stays. Continue permits " + held.limit.toFixed(2) + " USD more." : held.until * 1000 > Date.now() ? "No agent has quota for the " + (HELD_STEPS[held.step] || held.step) + ". Expected again: " + when(held.until) + ". The finished steps stay." : "Quota can be back. Continue when you want.";
+// Work that has no quota. The bot keeps the work, and the owner starts it again.
+const HELD_STEPS = { intake: "reading", english: "translation" };
+const quota = held => held.until * 1000 > Date.now() ? "No agent has quota for the " + (HELD_STEPS[held.step] || held.step) + ". Expected again: " + when(held.until) + ". The finished steps stay." : "Quota can be back. Continue when you want.";
 const orderKey = task => task ? task.id : "";
-const ASKED = ["build", "push", "pr", "write", "trust"];
+const ASKED = ["open", "write"];
 function give(task, action, number, { note = "", name = orderKey(task), repo = "", kind = "", answers = null, asked = null } = {}) {
   const id = crypto.randomUUID();
-  // For these orders, the time starts after the answer in the dialog. The owner can read the plan first.
+  // For these orders, the time starts after the answer in the dialog. The owner can read the task first.
   const asks = ASKED.includes(action);
   orders.set(orderKey(task), { id, action, at: asks ? Infinity : Date.now(), text: asks ? "Answer the question in the dialog." : "Sent to the bot.", waits: true, answers, asked });
   app.postMessage(JSON.stringify({ id, do: action, number, task: name, note, repo, kind, answers, asked }));
@@ -483,7 +410,6 @@ function readReplies(data) {
     // For "held", the task or the inbox box shows the time and the button to continue.
     if (reply.result === "done" || reply.result === "held") orders.delete(key);
     else Object.assign(order, { waits: false, text: reply.result === "error" ? RESULTS.error + reply.detail : RESULTS[reply.result] || reply.result });
-    if (reply.result === "commands") openRepos();
     if (reply.result === "done" && order.note) order.note.value = "";
     const made = reply.errand || reply.number;
     if (reply.result === "done" && made && (key === "" || key === (ids.get(selected) || selected))) { selected = made; changedByOwner = true; history.replaceState(null, "", "?task=" + selected); }
@@ -498,19 +424,13 @@ function orderText(order) {
 function choices(task) {
   if (task.step) return null;
   if (task.kind) return errandChoices(task);
-  const draft = task.draft || {}, version = many(task.versions).at(-1), plan = task.plan && task.plan.plan;
-  const go = task.held && /^(answer|correct|move):/.test(task.held.id);
-  if (task.column === "ready") return { number: version.number, next: ["pr", "Open a draft pull request"], more: [["push", "Only push the branch"]], reject: ["drop", "Reject the result"] };
-  if (task.plan_state === "pushed") return { number: version.number, next: task.plan.pull_request ? null : ["pr", "Open a draft pull request"], more: [["taskdone", "Update Notion"]] };
-  if (task.column !== "waiting") return null;
-  if (version) return {
-    number: version.number, next: many(plan && plan.questions).some(item => item.blocking) ? null : go ? ["go", "Continue"] : ["build", task.held ? "Continue the build" : task.built ? "Approve and build again" : "Approve and build"],
-    reject: ["drop", "Reject the plan"], note: ["answer", "Answer a question, or say what to change in the plan", "Send, and write the plan again"],
-  };
+  const draft = task.draft || {}, number = task.number, reject = ["reject", "Reject"], held = task.held ? task.held.id : "";
+  if (task.state === "working") return { number, next: ["done", "Done"], more: [["open", "Open again"]], reject };
+  if (task.state !== "draft") return null;
   const empty = many(draft.missing).length > 0;
   return {
-    number: task.number, next: go ? ["go", "Continue"] : empty ? null : ["plan", task.held ? "Continue the plan" : "Plan"], reject: ["reject", "Reject"],
-    repo: true, more: [draft.same ? ["join", "Join to " + draft.same.id] : null, empty ? null : ["approve", "Save as a task file only"]].filter(Boolean),
+    number, next: /^(correct|move):/.test(held) ? ["go", "Continue"] : empty ? null : ["open", held ? "Continue" : "Open in Claude Code"], reject,
+    repo: true, more: draft.same ? [["join", "Join to " + draft.same.id]] : [],
     note: ["correct", empty ? "Fill in an empty field" : "Say what to change in this task", "Send", empty ? draft.missing[0] + ": ..." : ""],
   };
 }
@@ -525,7 +445,7 @@ function errandChoices(errand) {
 // Return the text and the buttons of the toolbar, and the text box of the task.
 function actions(task) {
   const list = choices(task), order = orders.get(orderKey(task));
-  if (!app) return { status: list ? el("p", { class: "muted" }, "To approve, answer or push, open the Matricis app or use Telegram.") : null };
+  if (!app) return { status: list ? el("p", { class: "muted" }, "To start, answer or approve, open the Matricis app or use Telegram.") : null };
   if (!list) return { status: order && !order.waits ? orderText(order) : null };
   const waits = !botRuns || Boolean(order && order.waits);
   const button = ([action, text], style, note) => {
@@ -591,7 +511,7 @@ function drawKind() {
   repoChoice.querySelectorAll("input").forEach(item => { item.disabled = Boolean(kind); });
 }
 document.getElementById("request-kind").addEventListener("change", drawKind);
-// The owner must select a repository each time. A wrong default gives a plan for the wrong code.
+// The owner must select a repository each time. A wrong default opens the wrong code.
 function drawRepos() {
   repoChoice.replaceChildren(el("span", { class: "muted" }, "Repository"), ...repos.map(name => el("label", null, el("input", { type: "radio", name: "repo", value: name, required: "" }), name)));
   drawKind();
@@ -615,7 +535,7 @@ function drawInbox(count, held) {
       return item;
     })) : el("p", { class: "muted" }, "Answer in the Matricis app or in Telegram."));
 }
-// The bot finds the repositories. The owner hides them here, and allows the commands of a build one time.
+// The bot finds the repositories. The owner hides them here.
 const repoList = document.getElementById("repo-list"), repoRows = document.getElementById("repo-rows"), repoButton = document.getElementById("open-repos");
 let repoInfo = [], lastRepos = "";
 function openRepos() { if (!repoList.open) repoList.showModal(); }
@@ -628,15 +548,14 @@ function drawRepoList() {
   lastRepos = text;
   repoRows.replaceChildren(...repoInfo.map(repo => {
     const key = "repo:" + repo.name, order = orders.get(key);
-    const button = (words, action, note = "") => {
-      const item = el("button", { class: "button", type: "button", onclick: () => give({ id: key }, action, 0, { name: "", repo: repo.name, note }) }, words);
+    const button = (words, action) => {
+      const item = el("button", { class: "button", type: "button", onclick: () => give({ id: key }, action, 0, { name: "", repo: repo.name }) }, words);
       item.disabled = !botRuns || Boolean(order && order.waits);
       return item;
     };
-    const state = repo.hidden ? "Hidden" : !repo.found ? "From bot.json" : repo.allowed ? "Ready to build" : repo.commands ? "Plans only, until you allow the commands" : "Plans only. No check command found";
+    const state = repo.hidden ? "Hidden" : repo.found ? "Found in your sessions" : "From bot.json";
     return el("div", { class: "repo-row" + (repo.hidden ? " hidden" : "") }, el("strong", null, repo.name), el("small", null, repo.path, el("br"), state),
       repo.found ? button(repo.hidden ? "Show" : "Hide", repo.hidden ? "show" : "hide") : null,
-      repo.found && !repo.allowed && !repo.hidden && repo.commands ? el("div", { class: "allow" }, el("small", null, "These run on this computer, in a copy of the repository."), el("pre", null, repo.commands), button("Allow these commands", "trust", repo.commands)) : null,
       orderText(order));
   }));
 }
@@ -646,26 +565,18 @@ function drawAdd() {
   addButton.textContent = order && order.waits ? "Works on the request" : "New request";
   document.getElementById("add-result").replaceChildren(...order && !order.waits ? [orderText(order)] : []);
 }
-// The stage of a task: the number of complete stages, and if the current stage failed or stopped.
-function stage(task) {
-  const state = task.plan_state;
-  const failed = !task.step && state === "waiting" && task.built;
-  const working = { plan: 1, build: 2, check: 2 }[task.step];
-  const now = working ?? (failed ? 2 : { waiting: 1, running: 2, built: 3, pushed: 4, rejected: 2 }[state] ?? (task.column === "closed" ? 1 : 0));
-  return { now, failed, stopped: state === "rejected" || (!state && task.column === "closed") };
-}
+// The stages of a task. The bot does not see the session, so the owner says when the task is done.
 function stages(task, style) {
-  const { now, failed, stopped } = stage(task);
-  const kinds = ["Intake", "Plan", "Implement", "Push"].map((name, index) =>
-    [name, index < now ? "done" : index > now || stopped ? "" : failed ? "failed" : task.column === "working" ? "works" : "now"]);
+  const now = { working: 1, done: 3 }[task.state] ?? 0, stopped = task.column === "closed";
+  const kinds = ["Intake", "Claude Code", "Done"].map((name, index) => [name, index < now ? "done" : index > now || stopped ? "" : task.column === "working" ? "works" : "now"]);
   if (style === "mini") return el("span", { class: "mini", "aria-hidden": "true" }, kinds.map(([, kind]) => el("i", { class: kind })));
-  const words = { now: "Your turn", works: "The bot works", failed: "Did not pass" };
+  const words = { now: "Your turn", works: task.step ? "The bot works" : "Session is open" };
   return el("ol", { class: "steps" }, kinds.map(([name, kind]) => el("li", words[kind] ? { class: kind, "aria-current": "step" } : { class: kind },
-    kind === "done" ? icon("check") : kind === "failed" ? icon("cross") : null, name, words[kind] ? el("small", null, words[kind]) : null)));
+    kind === "done" ? icon("check") : null, name, words[kind] ? el("small", null, words[kind]) : null)));
 }
 function closedMark(task) {
-  const pushed = task.plan_state === "pushed" || task.state === "done", rejected = /reject/i.test(task.note);
-  const mark = icon(pushed ? "check" : rejected ? "cross" : "file", pushed ? "good" : "");
+  const done = task.state === "done", rejected = /reject/i.test(task.note);
+  const mark = icon(done ? "check" : rejected ? "cross" : "file", done ? "good" : "");
   mark.removeAttribute("aria-hidden");
   mark.setAttribute("role", "img");
   mark.setAttribute("aria-label", task.note);
@@ -674,115 +585,8 @@ function closedMark(task) {
   mark.append(title);
   return mark;
 }
-const clean = path => String(path).replaceAll("\\", "/").replace(/^\.\//, "");
 const plural = (number, one) => number + " " + one + (number === 1 ? "" : "s");
 
-// Collect the boxes and the lines of the plan map. Each relation is in the plan. The page adds none.
-function planGraph(body) {
-  const plan = body.plan || {}, result = body.result, report = new Map(many(result && result.report && result.report.steps).map(step => [step.number, step]));
-  const tests = many(plan.tests), testFiles = new Set(tests.map(test => clean(test.file)));
-  const changed = new Map(many(result && result.files).map(([state, path]) => [clean(path), state]));
-  const links = [], ties = [], files = new Map();
-  const needs = many(plan.requirements).map(item => {
-    const own = tests.filter(test => test.requirement === item.id);
-    own.forEach(test => ties.push(["r:" + item.id, "f:" + clean(test.file)]));
-    return { key: "r:" + item.id, mark: item.id, name: item.text, foot: own.length ? ["", "test", plural(own.length, "test")] : ["warn", "alert", "No test"],
-      head: item.id, text: [item.text, ...own.map(test => "Test: " + test.check)], files: own.map(test => test.file) };
-  });
-  const steps = many(plan.steps).map((step, index) => {
-    const key = "s:" + index, own = report.get(index + 1);
-    many(step.requirements).forEach(id => { if (needs.some(item => item.key === "r:" + id)) links.push(["r:" + id, key]); });
-    new Set(many(step.files).map(clean)).forEach(path => { files.set(path, true); links.push([key, "f:" + path]); });
-    return { key, mark: String(index + 1), name: step.title, foot: own && STEP_STATES[own.state], head: "Step " + (index + 1) + ": " + step.title, text: [step.change, own && own.note], files: step.files };
-  });
-  const others = [...changed.keys()].filter(path => !files.has(path));
-  others.slice(0, EXTRA_FILES).forEach(path => files.set(path, false));
-  const boxes = [...files].map(([path, planned]) => {
-    const state = changed.get(path), cut = path.lastIndexOf("/") + 1;
-    const words = [state ? FILE_STATES[state] || state : result ? "No change" : "", planned ? "" : testFiles.has(path) ? "Test of the plan" : "Outside the plan"].filter(Boolean).join(". ");
-    const strange = !planned && !testFiles.has(path);
-    return { key: "f:" + path, icon: testFiles.has(path) ? "test" : "file", name: path.slice(cut), path: path.slice(0, cut), style: state || (result ? "none" : ""),
-      foot: words && [strange ? "warn" : "", strange ? "alert" : { A: "check", M: "change", D: "cross" }[state] || "ban", words], head: path.slice(cut), text: [words && words + "."], files: [path] };
-  });
-  return { left: needs, middle: steps, right: boxes, links, ties, hidden: Math.max(0, others.length - EXTRA_FILES) };
-}
-// Follow the lines from one box to the results on the left and to the files on the right.
-// A requirement and the file of its test are near each other without a line.
-function trace({ links, ties }, key) {
-  const near = new Set([key]), lines = new Set();
-  const walk = (from, to) => { let grows = true, side = new Set([key]); while (grows) { grows = false; links.forEach((link, index) => { if (side.has(link[from]) && !lines.has(index)) { lines.add(index); side.add(link[to]); near.add(link[to]); grows = true; } }); } };
-  walk(0, 1); walk(1, 0);
-  ties.forEach(([need, file]) => { if (key === need) near.add(file); if (key === file) near.add(need); });
-  return { near, lines };
-}
-let sizes = null;
-// A task without a plan has a map of the places that the bot found in the code.
-function placeGraph(task) {
-  const folders = new Map(), boxes = new Map(), links = [], root = "t";
-  many(task.draft && task.draft.where).forEach(place => {
-    const path = clean(place.path), cut = path.lastIndexOf("/") + 1, folder = path.slice(0, cut), key = "f:" + path;
-    if (!folders.has(folder)) {
-      folders.set(folder, { key: "d:" + folder, icon: "folder", name: folder.split("/").filter(Boolean).pop() || "Top folder", path: folder, head: folder || "Top folder", text: [], files: [] });
-      links.push([root, "d:" + folder]);
-    }
-    if (!boxes.has(path)) { boxes.set(path, { key, icon: "file", name: path.slice(cut), at: [], head: path.slice(cut), text: [], files: [path] }); links.push(["d:" + folder, key]); }
-    const box = boxes.get(path);
-    if (place.line) box.at.push(place.line);
-    box.text.push((place.line ? "Line " + place.line + ": " : "") + place.reason);
-  });
-  boxes.forEach((box, path) => { box.text.push(...many(task.draft.findings).filter(text => text.includes(path))); });
-  boxes.forEach(box => { if (box.at.length) box.foot = ["", "pin", (box.at.length > 1 ? "Lines " : "Line ") + box.at.join(", ")]; });
-  return { left: [{ key: root, icon: TYPE_ICONS[task.type] || "box", name: task.title, head: task.title, text: [], files: [] }], middle: [...folders.values()], right: [...boxes.values()], links, ties: [], hidden: 0 };
-}
-const planMap = body => drawMap(planGraph(body), "Plan map", ["Must be true", "Steps", "Files"], [el("b", null, "Approach"), el("p", null, (body.plan || {}).approach || "")]);
-const placeMap = task => { const graph = placeGraph(task); return drawMap(graph, "Places in the code", ["Request", "Folders", "Files"], [el("p", { class: "muted" }, "The bot found " + plural(graph.right.length, "file") + ". Select a file to see the reason.")]); };
-function drawMap(graph, title, names, start) {
-  if (!graph.middle.length) return null;
-  const drawing = svg("svg", { "aria-hidden": "true" }), readout = el("div", { class: "readout", role: "status" }), buttons = new Map();
-  const node = item => {
-    const button = el("button", { class: "node " + (item.style || ""), type: "button", "aria-pressed": "false", onclick: () => { traced = traced === item.key ? null : item.key; show(); uncover(button); } },
-      el("span", { class: "key" }, item.icon ? icon(item.icon) : item.mark), el("span", { class: "name" }, item.name),
-      item.path ? el("small", null, el("span", { class: "path" }, el("bdi", { dir: "ltr" }, item.path))) : null,
-      item.foot ? el("small", { class: item.foot[0] }, icon(item.foot[1]), item.foot[2]) : null);
-    buttons.set(item.key, button);
-    return button;
-  };
-  const lane = (title, items, more) => el("div", { class: "lane" }, el("p", { class: "muted" }, title), el("div", { class: "stack" }, items.map(node)), more);
-  const lanes = el("div", { class: "lanes" }, drawing, lane(names[0], graph.left), lane(names[1], graph.middle),
-    lane(names[2], graph.right, graph.hidden ? el("p", { class: "muted" }, "More files in the text: " + graph.hidden) : null));
-  const figure = el("figure", { class: "map" }, el("figcaption", null, el("h4", null, title), el("span", { class: "muted" }, "Select a box to see its links.")), lanes, readout);
-  const all = new Map([...graph.left, ...graph.middle, ...graph.right].map(item => [item.key, item]));
-  let paths = [];
-  function show() {
-    const item = all.get(traced), { near, lines } = item ? trace(graph, traced) : { near: new Set(), lines: new Set() };
-    figure.classList.toggle("tracing", Boolean(item));
-    buttons.forEach((button, key) => { button.setAttribute("aria-pressed", String(key === traced)); button.classList.toggle("near", near.has(key)); });
-    paths.forEach((path, index) => path.classList.toggle("near", lines.has(index)));
-    readout.replaceChildren(...item ? [el("b", null, item.head), ...item.text.filter(Boolean).map(text => el("p", null, text)), files(item.files),
-      near.size > 1 ? el("p", { class: "muted" }, "Linked: " + [...near].filter(key => key !== traced && all.has(key)).map(key => key.startsWith("s:") ? "step " + all.get(key).mark : all.get(key).head).join(", ")) : null].filter(Boolean) : start);
-  }
-  // Move the page if the text of the box covers the box.
-  function uncover(button) {
-    const wide = matchMedia("(min-width: 900px)").matches, end = wide ? panel.getBoundingClientRect().bottom : innerHeight;
-    // At the start of the map, the browser cannot hold the text at the bottom yet. Use its final position.
-    const covered = button.getBoundingClientRect().bottom + 12 - Math.min(readout.getBoundingClientRect().top, end - readout.offsetHeight);
-    if (traced && covered > 0) (wide ? panel : document.scrollingElement).scrollBy(0, covered);
-  }
-  function draw() {
-    const base = lanes.getBoundingClientRect(), box = key => buttons.get(key).getBoundingClientRect();
-    paths = graph.links.map(([from, to]) => {
-      const a = box(from), b = box(to), x1 = a.right - base.left - 1, x2 = b.left - base.left - 1, y1 = a.top + a.height / 2 - base.top - 1, y2 = b.top + b.height / 2 - base.top - 1, bend = (x2 - x1) / 2;
-      return svg("path", { d: `M${x1} ${y1}C${x1 + bend} ${y1} ${x2 - bend} ${y2} ${x2} ${y2}` });
-    });
-    drawing.replaceChildren(...paths);
-    show();
-  }
-  if (sizes) sizes.disconnect();
-  sizes = new ResizeObserver(draw);
-  sizes.observe(lanes);
-  show();
-  return figure;
-}
 // A page in a browser opens a new tab. The window of the app gives the address to the browser of Windows.
 function web(url, text) {
   if (!/^https:\/\//.test(url || "")) return text;
@@ -796,55 +600,8 @@ function toRequester(text) {
   } }, "Copy");
   return [el("h4", null, "Message for the requester"), el("div", { class: "reply" }, words, button)];
 }
-const VERIFIED = { met: ["check", ""], not_met: ["cross", "fail"], cannot_tell: ["question", "maybe"] };
-function result(data) {
-  if (!data) return [];
-  const report = data.report || {}, told = data.summary || {}, used = data.browser, changed = many(data.files);
-  return [
-    el("p", { class: "verdict " + (data.passed ? "good" : "bad") }, icon(data.passed ? "check" : "cross"), data.passed ? "All checks pass." : changed.length ? "The build did not pass." : "The build changed no file."),
-    told.result || report.summary ? el("p", null, told.result || "Report of the model: " + report.summary) : null,
-    toRequester(told.reply),
-    cards("Look at this before you push", many(told.look_at).map(text => card("question", "maybe", text))),
-    many(data.checks).length ? cards("Checks", data.checks.map(check => {
-      const line = [icon(check.passed ? "check" : "cross", check.passed ? "good" : "bad"), el("code", null, check.command), el("span", { class: check.passed ? "good" : "bad" }, check.passed ? "Pass" : "Fail")];
-      return check.passed || !check.output ? el("div", { class: "card check" + (check.passed ? "" : " fail") }, el("div", null, line)) : el("details", { class: "card check fail" }, el("summary", null, line), el("pre", null, check.output));
-    })) : null,
-    cards("Reported by the session. No other agent checked this", many(data.requirements).map(item => card(...VERIFIED[item.state] || VERIFIED.cannot_tell, item.id + ". " + item.evidence))),
-    data.verification ? cards("Verified by a different agent", [
-      ...many(data.verification.requirements).map(item => card(...VERIFIED[item.state] || VERIFIED.cannot_tell, item.id + ". " + item.evidence)),
-      ...many(data.verification.problems).map(item => card("alert", item.effect === "minor" ? "maybe" : "fail", item.problem + " " + item.evidence))]) : null,
-    used ? cards("Used in a browser", used.error ? [card("question", "maybe", "Not tested. " + used.error)] : [
-      ...many(used.results).map(item => card(...VERIFIED[{ works: "met", fails: "not_met" }[item.state] || "cannot_tell"], item.id + ". " + item.evidence)),
-      ...many(used.problems).map(text => card("alert", "maybe", text))]) : null,
-    cards("Work for a new task", many(told.new_tasks).map(text => card("box", "", text))),
-    cards("Differences from the plan", many(report.differences).map(text => card("change", "", text))),
-    cards("Not checked by a test", many(report.not_checked).map(text => card("question", "maybe", text))),
-  ].flat(2);
-}
-function planText(task, body) {
-  const plan = body.plan || {}, data = body.result || {}, words = body.words_before_translation ? body.task || {} : {};
-  const style = [body.language, data.language].filter(Boolean).reduce((sum, one) => ({ texts: sum.texts + one.texts, open: sum.open + one.open }), { texts: 0, open: 0 });
-  return el("details", { class: "asText" }, el("summary", null, "Full plan as text"), el("div", null, [
-    lines("Task in English, as the agents read it", words.what),
-    section("Results to reach", words.done_when),
-    section("Notes of the owner, in English", words.notes),
-    section("Phrases with two meanings", words.unclear),
-    lines("Approach", plan.approach),
-    section("Requirements", many(plan.requirements).map(item => item.id + ": " + item.text)),
-    many(plan.steps).length ? [el("h4", null, "Steps"), list(plan.steps.map(step => el("span", null, step.title, step.change ? el("p", { class: "muted" }, step.change) : null, files(step.files))), "ol")] : null,
-    section("Tests", many(plan.tests).map(test => el("span", null, test.requirement + ": " + test.check, files([test.file])))),
-    section("Actions in the browser", many((data.browser || {}).actions).map(item => [item.do, (item.on || "").replace(/^\d+ \| /, ""), item.text, item.result === "done" ? "" : item.result].filter(Boolean).join(": "))),
-    section("Changed files", many(data.files).map(([state, path]) => path + " (" + (FILE_STATES[state] || state).toLowerCase() + ")")),
-    section("Files outside the plan", data.outside_plan),
-    section("Planned files without a change", data.not_touched),
-    data.folder ? el("p", { class: "files" }, "Folder: " + data.folder) : null,
-    section("Problems that the review found in the first version", many(body.review).filter(item => item.effect !== "minor").map(item => item.problem)),
-    style.texts ? el("p", { class: "muted" }, "Language check (a part of ASD-STE100): " + (style.texts - style.open) + " of " + plural(style.texts, "text") + " pass.") : null,
-    task.versions.length > 1 ? section("Plan versions", task.versions.map((version, index) => "Version " + (index + 1) + ": " + version.state + ", " + when(version.changed))) : null,
-  ].flat(3).filter(Boolean)));
-}
 function costs(body) {
-  const steps = [...many(body.stats), ...many(body.result && body.result.stats)], longest = Math.max(1, ...steps.map(step => Number(step.seconds || 0)));
+  const steps = many(body.stats), longest = Math.max(1, ...steps.map(step => Number(step.seconds || 0)));
   if (!steps.length) return [];
   return [el("h4", null, "Time and cost"), el("div", { class: "bars" }, steps.map(step => {
     const bar = el("i", null);
@@ -869,10 +626,10 @@ function findings(draft) {
 }
 function needs(task) {
   const missing = many(task.draft && task.draft.missing);
-  const questions = task.plan ? many(task.plan.plan && task.plan.plan.questions) : many(task.draft && task.draft.questions).slice(missing.length);
+  const questions = many(task.draft && task.draft.questions).slice(missing.length);
   if (task.column !== "waiting" || !(missing.length || questions.length)) return null;
   if (app && !task.step && !task.held) return answerForm(task, missing);
-  const row = item => item.blocking ? card("stop", "stops", item.text, "Stops the work") : card("question", "", item.text);
+  const row = item => item.blocking ? card("stop", "stops", item.text, "Important") : card("question", "", item.text);
   return cards("Needs an answer", [...questions].sort((a, b) => Boolean(b.blocking) - Boolean(a.blocking)).map(row).concat(missing.map(label => card("box", "", label, "Empty field"))));
 }
 // The owner selects or writes an answer for each question, then sends all of them one time.
@@ -888,17 +645,16 @@ function answerRow(item, title, field, change) {
   own.addEventListener("input", () => { press(null); change(own.value.trim() || null); });
   const set = text => { const at = text === null ? -1 : ready.findIndex(([, value]) => value === text); press(buttons[at]); own.value = at < 0 && text ? text : ""; };
   return { set, box: el("fieldset", null, el("legend", null, title),
-    el("p", { class: "muted" }, [item.why, item.blocking && !field ? "The work cannot start without this answer." : ""].filter(Boolean).join(" ")),
+    el("p", { class: "muted" }, [item.why, item.blocking && !field ? "This answer changes the work." : ""].filter(Boolean).join(" ")),
     buttons.length ? el("div", { class: "choices" }, buttons) : null, own) };
 }
 function answerForm(task, missing) {
-  const body = task.plan, version = many(task.versions).at(-1), number = version ? version.number : task.number;
-  const questions = body ? many(body.plan && body.plan.questions) : many(task.draft.questions), key = JSON.stringify([task.id, number, questions]);
+  const number = task.number, questions = many(task.draft.questions), key = JSON.stringify([task.id, number, questions]);
   if (!answering || answering.key !== key) {
-    const picked = {}, send = el("button", { class: "button next", type: "button", onclick: () => give(task, body ? "answer" : "correct", number, { answers: picked }) }, "Send answers");
+    const picked = {}, send = el("button", { class: "button next", type: "button", onclick: () => give(task, "correct", number, { answers: picked }) }, "Send answers");
     const count = () => { const some = Object.keys(picked).length; send.textContent = some ? "Send " + plural(some, "answer") : "Send answers"; answering.count = some; ready(); };
     const row = (item, index) => {
-      const field = !body && index < missing.length;
+      const field = index < missing.length;
       return answerRow(item, field ? "Empty field: " + missing[index] : item.text, field, text => { if (text === null) delete picked[index]; else picked[index] = text; count(); }).box;
     };
     answering = { key, count: 0, send };
@@ -975,7 +731,7 @@ function drawQuestions(view) {
   const sent = [...new Set(away.map(item => item.key))].map(key => sentAnswers(away.filter(item => item.key === key), order, view.work));
   const last = many(view.talks).at(-1), busy = !botRuns || Boolean(order && order.waits), matching = Boolean(asked && asked.waits) || Boolean(last && last.state === "waiting");
   const button = (text, off, action, style = "") => { const item = el("button", { class: "button " + style, type: "button", onclick: action }, text); item.disabled = off; return item; };
-  const send = note => give({ id: "all" }, "answer_all", 0, { note, name: "", answers: { ...form.picked }, asked: Object.fromEntries(Object.keys(form.picked).map(n => [n, form.texts[n]])) });
+  const send = () => give({ id: "all" }, "answer_all", 0, { name: "", answers: { ...form.picked }, asked: Object.fromEntries(Object.keys(form.picked).map(n => [n, form.texts[n]])) });
   const text = () => list.map((item, at) => (at && list[at - 1].key === item.key ? "" : (at ? "\n" : "") + item.id + ": " + item.title + "\n") + item.n + ". " + item.text + many(item.options).map((option, place) => "\n    " + "abcdefgh"[place] + ") " + option).join("")).join("\n");
   const copy = button("Copy all questions", false, async () => { try { await navigator.clipboard.writeText(text()); copy.textContent = "Copied"; } catch { copy.textContent = "Cannot copy"; } });
   const result = !last || matching ? null : last.state === "failed" ? el("p", { class: "warn", role: "status" }, last.error === "quota" ? "No agent has quota now." : "No result: " + last.error)
@@ -988,7 +744,7 @@ function drawQuestions(view) {
       button("Match", !botRuns || matching, () => { const words = replyBox.value.trim(); if (!words) { replyBox.focus(); return; } give({ id: "match" }, "match", 0, { note: words, name: "" }); orders.get("match").note = replyBox; }, "next")) : null,
     matching ? el("p", { class: "muted", role: "status" }, "The bot puts the reply below the questions.") : null, orderText(asked), result,
     form.box,
-    app ? el("div", { class: "row" }, button("Send " + plural(some, "answer") + " only", busy || !some, () => send("")), button("Send, then plan", busy || !some, () => send("plan"), "next")) : null,
+    app ? el("div", { class: "row" }, button(some ? "Send " + plural(some, "answer") : "Send answers", busy || !some, send, "next")) : null,
     sent.length ? null : orderText(order),
   ] : [el("h3", null, "All open questions"), sent.length ? sent : el("p", null, "No task has an open question."), sent.length ? null : orderText(order)]);
 }
@@ -996,28 +752,20 @@ function drawDetail(task) {
   if (task.questions) { drawQuestions(task); return; }
   if (task.talks) { drawTalk(task); return; }
   if (task.kind) { drawErrand(task); return; }
-  const draft = task.draft || {}, body = task.plan, plan = (body && body.plan) || {};
+  const draft = task.draft || {};
   const facts = [[TYPE_ICONS[task.type] || "box", TYPES[task.type] || "Unknown"], ["clock", "Changed " + when(task.changed)]];
-  if (body) facts.push(["branch", (body.branch || "?") + " from " + (body.base || "?") + " at " + String(body.commit || "").slice(0, 8)], ["file", "Size " + (plan.size || "?")]);
-  const warnings = many(body ? body.warnings : draft.warnings);
-  const causes = many(body && body.research && body.research.causes).map(cause => { const [mark, style, name] = CAUSES[cause.state] || ["question", "maybe", cause.state]; return card(mark, style, cause.cause, name); });
-  if (!body) causes.push(...many(draft.suspects).map(text => card("question", "maybe", text, "Possible. Check it before a repair.")));
-  const reason = [lines("Reason", draft.why), marked("Done when", "box", draft.done_when), section("Your notes", many((body && body.task && body.task.notes) || draft.notes).map(text => el("span", { class: "text" }, text))),
-    section("The same request came again", repeated(task))];
   drawPanel(task, note => [
-    el("h3", null, plan.title || task.title),
+    el("h3", null, task.title),
     el("p", null, task.note),
     el("div", { class: "facts muted" }, facts.map(([mark, text]) => el("span", null, icon(mark), text))),
-    body && body.pull_request ? el("p", null, web(body.pull_request, "Open the pull request")) : null,
-    stages(task, "full"), needs(task), note,
-    ...result(body && body.result),
-    body ? planMap(body) : placeMap(task),
-    cards("Warnings", warnings.map(text => card("alert", "warning", text))),
-    ...cards("Causes", causes),
-    el("div", { class: "columns" },
-      el("div", null, request(draft), body ? null : findings(draft), body ? costs(body) : null),
-      el("div", null, body ? [marked("Risks", "alert", plan.risks), marked("Not in scope", "ban", plan.not_in_scope)] : null, reason)),
-    body ? planText(task, body) : null,
+    stages(task, "full"),
+    task.state === "working" && !task.step ? el("p", { class: "session" }, "The session is in a window on this computer. On the phone, open Code in the Claude app. Matricis does not see the session, so select Done when the task is done.") : null,
+    needs(task), note,
+    cards("Warnings", many(draft.warnings).map(text => card("alert", "warning", text))),
+    cards("Causes", many(draft.suspects).map(text => card("question", "maybe", text, "Possible. Check it before a repair."))),
+    el("div", { class: "columns" }, el("div", null, request(draft), findings(draft)),
+      el("div", null, lines("Reason", draft.why), marked("Done when", "box", draft.done_when), section("Your notes", many(draft.notes).map(text => el("span", { class: "text" }, text))),
+        section("The same request came again", repeated(task)))),
   ]);
 }
 const SOURCES = { quoted: ["check", "good", "The quote is in the text that the tool read"], opened: ["alert", "warning", "The page was opened, but the quote was not found"], listed: ["question", "maybe", "Seen in a search result only"], unknown: ["cross", "fail", "Not confirmed. This address was in no result"] };

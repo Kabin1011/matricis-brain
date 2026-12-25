@@ -1,7 +1,7 @@
 """Questions of the owner to Claude: about the tasks, about a repository, and about the way to do something.
 
 An answer changes nothing. The calls can read only, and the program does no action from an answer. The owner uses the
-buttons for that. A thread of its own gives the answers, so that they also come during a long build.
+buttons for that. A thread of its own gives the answers, so that they also come during a long step.
 
   Step 1 reads the state of the work from the store. It has no tools. It answers, or it says that the code is necessary.
   Step 2 reads one commit of the repository, its last commits and its pull requests.
@@ -136,26 +136,17 @@ def _details(store: Store, key: str) -> dict:
         body = {name: row[name] for name in ("title", "answer", "advice", "question", "error") if row.get(name)}
         changes = [{name: call.get(name) for name in ("page", "place", "state", "now")} for call in row.get("calls", [])]
         return dict(body, changes=changes) if changes else body
-    draft = store.draft(row["draft"]) if "plan" in row else row
-    found = {name: draft["draft"][name] for name in ("title", "type", "size", "what", "why", "done_when", "findings", "suspects",
-                                                     "assumptions", "notes") if draft["draft"].get(name)}
+    found = {name: row["draft"][name] for name in ("title", "type", "what", "why", "done_when", "findings", "suspects",
+                                                     "assumptions", "notes") if row["draft"].get(name)}
     found["open_questions"] = [item["text"] for item in board.questions(row)]
-    if "plan" in row:
-        plan, result = row["plan"], row.get("result") or {}
-        found["plan"] = {"approach": plan["approach"], "steps": [step["title"] for step in plan["steps"]], "size": plan["size"],
-                         "risks": plan["risks"], "not_in_scope": plan["not_in_scope"], "branch": row["branch"]}
-        if result:
-            found["result"] = {"passed": result["passed"], "report": (result.get("summary") or result["report"]),
-                               "checks": [[item["command"], item["passed"]] for item in result["checks"]]}
     return found
 
 
 NEXT = {"answer": "Waits for the answers of the owner.",
-        "approve_task": "Waits for the owner. \"Plan\" reads the code and changes nothing.",
-        "approve_plan": "The plan waits for the owner. \"Approve plan and build\" starts the build on a new branch.",
+        "open": "Waits for the owner. \"Open in Claude Code\" opens a session that does the work.",
+        "in_session": "In a session of Claude Code. The bot does not see what the session does. The owner presses \"Done\" at the end.",
         "approve_errand": "The change waits for the owner.",
         "retry": "It failed.",
-        "push": "The build ended. The owner reads the result, then selects one of the buttons.",
         "running": "The bot works on it, or it waits for the bot.", "done": "Closed."}
 
 
@@ -178,7 +169,7 @@ def overview(store: Store, named: list[str], repos: list[str], help_text: str) -
         "waits_for_quota": [entry["task"] or "new messages" for entry in json.loads(store.get("held", "[]"))],
         "messages_in_the_inbox": store.waiting_count(), "repositories": repos,
         "open": [line(item, item["id"] in first) for item in opened],
-        "closed_in_the_last_days": [dict(line(item, item["id"] in named), pull_request=item.get("link", "")) for item in closed],
+        "closed_in_the_last_days": [line(item, item["id"] in named) for item in closed],
         "older_tasks": others, "help_of_the_bot": help_text,
     }
 
@@ -189,8 +180,7 @@ def _closed(store: Store, name: str) -> dict | None:
     row = store.draft(number) if name[0] == "T" else store.errand(number)
     if row is None or row["id"] != name:
         return None
-    plan = store.newest_plan(number) if name[0] == "T" else None
-    return {"id": name, "state": (plan or row)["state"], "details": _details(store, f"p{plan['number']}" if plan else ("d" if name[0] == "T" else "n") + str(number))}
+    return {"id": name, "state": row["state"], "details": _details(store, ("d" if name[0] == "T" else "n") + str(number))}
 
 
 def named(text: str, store: Store | None = None) -> list[str]:

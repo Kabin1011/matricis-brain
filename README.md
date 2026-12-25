@@ -25,19 +25,18 @@ gives no such warning.
 - The bot needs Python 3 and the Claude Code CLI. The window needs WebView2, which is a part of Windows 11.
 - Settings of the bot: `%USERPROFILE%\.matricis\intake\bot.json` (template: `proto/intake/bot.example.json`).
   `repos` holds one entry for each repository. The bot asks which repository a new message is for.
-  - `when` holds checks for some files only, for example `{"formal/*": ["npm run verify:formal"]}`.
-  - `agents`, beside `repos`, changes the agents of a step, for example `{"task": ["sonnet"]}`. The steps are in
-    `proto/intake/agents.py`. An agent is `opus`, `sonnet`, `haiku` or `codex`. The step `task` cannot use `codex`.
-  - `limit_usd`, beside `repos`, is the limit of one task at API prices. The default is 2.5.
-- One session of Claude Code does one task (D-042). It reads the code and writes a short plan. After your approval, the
-  same session writes the code. At the limit it stops and asks you. See `docs/milestones/I4-one-session-for-each-task.md`.
+  - `agents`, beside `repos`, changes the agents of a step, for example `{"intake": ["haiku"]}`. The steps are in
+    `proto/intake/agents.py`. An agent is `opus`, `sonnet`, `haiku` or `codex`.
+- Matricis does not write code (D-043). "Open in Claude Code" opens a normal session in the repository of the task, with
+  the full task as its first message. Use the session in its window, or in the Claude app on the phone. Then select
+  "Done" in Matricis. See `docs/milestones/I5-hand-over-to-claude-code.md`.
 - The bot also offers each repository that a session of Claude Code or Codex uses. "Repositories" in the window
-  shows the list. Hide a repository there, and allow its commands before the first build.
-- The agents read and write ASD-STE100 English. A task in a different language is translated one time, and the first
-  words stay with the plan. Questions and reports on the phone stay in Vietnamese (D-036).
+  shows the list. Hide a repository there.
+- The session gets the task in ASD-STE100 English. A task in a different language is translated one time, and the first
+  words stay with it. The texts on the phone stay in Vietnamese (D-036).
 - Ask Claude to collect all open questions, or use the button in the list of tasks. Send one reply for them, check it, and send it to the tasks.
 - The bot has two commands, `/tasks` and `/help`. Type all other requests as usual text (D-038).
-- `/tasks`, or the button "Tasks", lists the open tasks. Select one to approve it, to answer its questions or to reject it.
+- `/tasks`, or the button "Tasks", lists the open tasks. Select one to open it in Claude Code, to answer its questions or to reject it.
 - Type a question about the tasks or about a repository. The bot answers, also while it works. "Ask Claude" in the
   window does the same. See `docs/milestones/I3-questions-and-answers.md`.
 - For each other message, the bot asks what it is for. "Web research" does research on the web. "Update Notion" prepares

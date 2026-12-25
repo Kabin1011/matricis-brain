@@ -52,7 +52,7 @@ def listed(store: Store) -> list[dict]:
     """
     found = []
     for item in board.open_work(store):
-        row = board.find(store, item["key"]) if item["key"][0] in "dp" else None
+        row = board.find(store, item["key"]) if item["key"][0] == "d" else None
         if board.is_open(row):
             found += [{"key": item["key"], "index": index, "id": item["id"], "title": item["title"], "question": one,
                        "form": questions.is_form(row)} for index, one in enumerate(board.questions(row))]
@@ -102,8 +102,8 @@ def order_sent(store: Store, line: str) -> None:
     if action == "answer_all":
         # This runs in the thread that reads the orders, so it does not make the list again.
         places = [(item["key"], item["index"]) for item in json.loads(store.get("listed") or "[]") if item["n"] in wanted]
-    elif action in ("answer", "correct"):
-        places = [(f"{'p' if action == 'answer' else 'd'}{number}", index) for index in sorted(wanted)]
+    elif action == "correct":
+        places = [(f"d{number}", index) for index in sorted(wanted)]
     else:
         return
     if places:

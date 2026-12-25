@@ -1,6 +1,7 @@
 # I4: One session for each task
 
-Date: 25 December 2026. Decision: D-042. Code: `proto/intake/rpi.py`, `agents.py` (`turn`) and `claude_cli.py`.
+Date: 25 December 2026. Decision: D-042. **Replaced by D-043** on the same day, because of the test below.
+The code is not in the repository any more. See commit 2bcae74, `proto/intake/rpi.py`.
 
 ## Flow
 
@@ -51,7 +52,7 @@ next good turn. The sum is correct. The trial confirms the mechanics and the col
 ## The same task in both ways, 25 December 2026
 
 One real task of a product repository, the same commit, request, answers and picture. Opus 5.6 with the effort `high` in
-both ways. The script is in `proto/cost-comparison`. Costs are at API prices.
+both ways. The script is in commit 2bcae74, `proto/cost-comparison`. Costs are at API prices.
 
 | | Matricis | Normal session |
 |---|---|---|

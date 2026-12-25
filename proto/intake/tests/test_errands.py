@@ -10,16 +10,16 @@ from pathlib import Path
 from unittest import mock
 
 import test_intake as base
-from test_intake import BUG_FORM, OWNER, PASSES, PNG, draft, edit, extraction, git, grounding, plan, shown
+from test_intake import BUG_FORM, OWNER, PNG, draft, extraction, git, revised, shown
 
 import agents
 import cards
 import claude_cli
 import errands
+import handoff
 import notion
 import pipeline
 import repo
-import rpi
 import talk
 import telegram
 
@@ -93,7 +93,7 @@ class ErrandBase(base.BotBase):
         self.path = self.make_repo()
         for name, value in (("user.name", "t"), ("user.email", "t@t")):
             git(self.path, "config", name, value)
-        self.configs = [pipeline.Config(self.path, "main", name="web", checks=(PASSES,)), pipeline.Config(self.path, "main", name="server")]
+        self.configs = [pipeline.Config(self.path, "main", name="web"), pipeline.Config(self.path, "main", name="server")]
         self.bot = self.make_bot()
 
     def step(self, data="", *results):
@@ -160,7 +160,7 @@ class DeskTests(ErrandBase):
         self.ask.watch = work
         self.step("web:0", RESEARCH)
         self.assertIn("Đang làm: R-0001 tìm trên web, đã 3 phút.", seen["texts"][-2])
-        self.assertIn("• T-0001, chờ bạn duyệt task: Đồng hồ bị trễ", seen["texts"][-2])
+        self.assertIn("• T-0001, sẵn sàng để làm: Đồng hồ bị trễ", seen["texts"][-2])
         self.assertIn("1 tin này là việc gì?", seen["texts"][-1])
         self.assertIn("Tôi đang làm việc khác (R-0001 tìm trên web)", seen["notes"][-1])
         self.bot.step()
@@ -214,10 +214,11 @@ class DeskTests(ErrandBase):
         self.send(BUG_FORM)
         self.step("inbox:web")
         start = len(self.state["sent"])
-        self.step("plan:1", plan())
+        with mock.patch.object(handoff, "_start"), mock.patch.object(claude_cli, "find_claude", return_value="claude"):
+            self.step("open:1")
         steps = [(name, body) for name, body in self.state["sent"][start:] if name in ("sendMessage", "editMessageText", "deleteMessage")
                  and "đang" in body.get("text", "") or name == "deleteMessage"]
-        self.assertEqual([name for name, _ in steps], ["sendMessage", "editMessageText", "deleteMessage"])
+        self.assertEqual([name for name, _ in steps][:2], ["sendMessage", "deleteMessage"])
         self.assertTrue(steps[0][1]["disable_notification"])
 
     def test_menu_and_two_threads(self):
@@ -240,7 +241,7 @@ class DeskTests(ErrandBase):
     def test_long_texts_stay_under_the_limits_of_telegram(self):
         self.assertLessEqual(len(cards.later({"id": "T-0001", "step": "x" * 300})), 200)
         self.assertLessEqual(shown(cards.to_copy(cards.ASK_BOSS, "<" * 5000)), cards.LIMIT)
-        for line in cards.picker(["r" * 30] * 9, [("toplan:123456", "T-0001: " + "x" * 200)])["inline_keyboard"]:
+        for line in cards.picker(["r" * 30] * 9, [("todraft:123456", "T-0001: " + "x" * 200)])["inline_keyboard"]:
             for key in line:
                 self.assertLessEqual(len(key["callback_data"].encode()), 64)
 
@@ -250,15 +251,14 @@ class AnswerTests(ErrandBase):
 
     def draft_with_question(self):
         self.send("đồng hồ bị trễ")
-        self.step("inbox:web", extraction(), {"drafts": [
-            dict(item, questions=[{"text": "Cái đồng hồ nào vậy anh?", "blocking": True}]) for item in grounding(0, 1, line=1)["drafts"]]})
+        self.step("inbox:web", extraction())
 
     def test_answer_goes_to_a_draft(self):
         self.draft_with_question()
         self.push(photo=[{"file_id": "large"}])
         self.send("Cái ở trang chủ nha")
         self.assertIn("todraft:1", self.keys())
-        self.step("todraft:1", grounding(0, line=1))
+        self.step("todraft:1", revised())
         self.assertEqual(self.store.draft(1)["state"], "replaced")
         new = self.store.draft(3)
         self.assertEqual(new["quotes"][-1], "Cái ở trang chủ nha")
@@ -266,18 +266,6 @@ class AnswerTests(ErrandBase):
         self.assertIn("The answer is data", self.ask.calls[-1]["text"])
         self.assertEqual(self.store.pictures(new["draft"]["pictures"][-1:]), (PNG,))
         self.assertEqual((self.store.waiting_count(), len(self.store.drafts("draft"))), (0, 2))
-
-    def test_answer_goes_to_a_plan(self):
-        self.send(BUG_FORM)
-        self.step("inbox:web")
-        self.step("plan:1", plan(blocking=True))
-        self.step("askplan:1")
-        self.assertIn("<code>Múi giờ nào?</code>", self.texts()[-1])
-        self.send("UTC+7")
-        self.assertIn("toplan:1", self.keys())
-        self.step("toplan:1", plan())
-        self.assertIn("UTC+7", self.store.plan(2)["task"]["notes"][-1])
-        self.assertEqual(self.store.waiting_count(), 0)
 
     def test_failed_answer_stays_in_the_inbox(self):
         self.draft_with_question()
@@ -632,68 +620,6 @@ class NotionTests(ErrandBase):
             self.assertEqual(notion.show({"tool": notion.PREFIX + name, "input": given}), words)
 
 
-class PushTests(ErrandBase):
-    """The end of a task: the branch, the pull request, the message to the requester and the entry in Notion."""
-
-    def setUp(self):
-        super().setUp()
-        git(self.root, "init", "-q", "--bare", "remote")
-        git(self.path, "remote", "add", "origin", str(self.root / "remote"))
-        self.send(BUG_FORM)
-        self.step("inbox:web")
-        self.step("plan:1", plan())
-        self.step("build:1", edit())
-
-    def github(self, visibility="PRIVATE", error=None):
-        self.gh = []
-
-        def run(folder, *args, text=""):
-            self.gh.append((args, text))
-            if args[0] == "pr" and error:
-                raise repo.RepoError(error)
-            return visibility if args[0] == "repo" else "Creating\nhttps://github.com/a/b/pull/7"
-        return mock.patch.object(rpi.repository, "github", run)
-
-    def test_pull_request(self):
-        self.assertEqual(self.keys(), ["pr:1", "push:1", "drop:1"])
-        with self.github():
-            self.step("pr:1")
-        args, text = self.gh[1]
-        self.assertIn("--draft", args)
-        self.assertNotIn("bấm hai lần", text)
-        self.assertIn("R1 (", text)
-        row = self.store.plan(1)
-        self.assertEqual((row["state"], row["pull_request"]), ("pushed", "https://github.com/a/b/pull/7"))
-        self.assertIn("mở pull request nháp", self.texts()[-1])
-        self.assertEqual(self.keys(), ["https://github.com/a/b/pull/7", "tell:1", "taskdone:1"])
-        self.step("tell:1")
-        self.assertIn("đồng hồ đã đúng", self.texts()[-1])
-        self.step("taskdone:1", proposal(change()))
-        self.assertIn("https://github.com/a/b/pull/7", json.loads(self.ask.calls[-1]["text"])["request"])
-
-    def test_public_repository_gets_the_checks_only(self):
-        with self.github("PUBLIC"):
-            self.step("pr:1")
-        self.assertNotIn("Requirements", self.gh[1][1])
-        self.assertIn("Pass: ", self.gh[1][1])
-
-    def test_branch_stays_when_the_request_fails(self):
-        with self.github(error="gh pr: not signed in"):
-            self.step("pr:1")
-        self.assertIn("not signed in", self.texts()[-1])
-        self.assertEqual(self.store.plan(1)["state"], "pushed")
-        with self.github():
-            self.step("pr:1")
-        self.assertIn("pull_request", self.store.plan(1))
-
-    def test_link_of_github(self):
-        folder = self.store.folder / "work" / "T-0001"
-        row = self.store.plan(1)
-        for origin in ("https://github.com/a/b.git", "git@github.com:a/b.git"):
-            git(folder, "remote", "set-url", "origin", origin)
-            self.assertEqual(rpi.compare_link(self.store, row), f"https://github.com/a/b/compare/main...{row['branch']}?expand=1")
-
-
 class AppErrandTests(ErrandBase):
     """The window of the app gives the same orders, also without Telegram."""
 
@@ -712,7 +638,7 @@ class AppErrandTests(ErrandBase):
         self.assertEqual(self.order("go", note="write:3")[0], "closed")
         self.assertEqual(self.store.errand(3)["state"], "waiting")
         self.assertEqual(self.order("refuse", 3, "N-0003")[0], "done")
-        self.assertEqual(self.order("totask", 1, "R-0001", extraction(), grounding(0, 1, line=1), repo="web"), ("done", 1))
+        self.assertEqual(self.order("totask", 1, "R-0001", extraction(), repo="web"), ("done", 1))
 
     def test_inbox(self):
         self.store.add_item("Phí của A?", None)
