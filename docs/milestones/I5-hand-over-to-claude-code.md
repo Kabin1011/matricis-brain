@@ -25,7 +25,7 @@ session of Claude Code does the code.
 
 | Hook event | State on the task | Column |
 |---|---|---|
-| UserPromptSubmit, PreToolUse, PostToolUse | Works | In progress |
+| UserPromptSubmit, PreToolUse, PostToolUse, and Stop while a subagent works | Works | In progress |
 | Stop, Interrupt, SessionStart | Waits for an answer | Waits for you |
 | PreToolUse of a question or a plan, Notification of a permission | Asks | Waits for you |
 | StopFailure with `rate_limit` | At the usage limit, with the time of the reset in the words of Claude Code | Waits for you |

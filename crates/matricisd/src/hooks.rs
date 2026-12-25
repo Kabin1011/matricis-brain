@@ -567,7 +567,12 @@ pub fn handle(
         }
         "Stop" => {
             heartbeat(engine, &key, &at);
-            db.push(event(&at, &key, "HOOK_STOP", None, None, None));
+            // Claude goes on by itself when its subagents end.
+            let agents = payload["background_tasks"]
+                .as_array()
+                .is_some_and(|tasks| tasks.iter().any(|task| task["type"] == "subagent"));
+            let detail = agents.then(|| json!({"reason": "subagents"}));
+            db.push(event(&at, &key, "HOOK_STOP", None, None, detail));
             HookReply::none()
         }
         other => {

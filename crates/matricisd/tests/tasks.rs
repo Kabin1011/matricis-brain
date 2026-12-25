@@ -504,7 +504,9 @@ async fn a_task_shows_what_its_session_does() {
     );
     let question = json!({"tool_name": "AskUserQuestion", "tool_input": {"questions": [{"question": "SECRET colour?"}]}});
     let limit = "SECRET limit, resets 6:08am";
+    let agents = json!({"background_tasks": [{"type": "subagent", "status": "running"}]});
     let steps = [
+        ("Stop", agents, "working", "works", None),
         (
             "SessionStart",
             json!({"source": "startup"}),

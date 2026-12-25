@@ -74,6 +74,7 @@ fn after(kind: &str, tool: Option<&str>, detail: Option<&Value>) -> Option<Doing
         ("HOOK_PROMPT" | "HOOK_PRE_TOOL" | "HOOK_POST_TOOL", _) => Doing::Works,
         // Claude Code also starts a session again after it makes the context shorter, in the middle of its work.
         ("HOOK_SESSION_START", _) if read("reason") == "compact" => Doing::Works,
+        ("HOOK_STOP", _) if read("reason") == "subagents" => Doing::Works,
         ("HOOK_SESSION_START" | "HOOK_STOP", _) | ("HOOK_OTHER", "Interrupt") => Doing::Waits,
         ("HOOK_SESSION_END", _) => Doing::Closed,
         ("HOOK_OTHER", "StopFailure") if read("reason") == "rate_limit" => Doing::Limit,
