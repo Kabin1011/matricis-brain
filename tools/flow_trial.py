@@ -5,8 +5,8 @@ ROOT has `src`, a clone of this repository with a build in src/target/release. I
 REPO is a repository that Claude Code trusts. The trial tells the session to change no file. The push of the trial goes
 to a remote that does not exist, so it sends nothing.
 With `--no-code`, REPO is a new folder in a repository that Claude Code trusts, because it asks about a new repository. The
-trial makes a small product in this folder, without a commit. The cause of the problem is not in the code. The trial looks at the record of the session (D-052), does the open action, and
-selects "Check again". This uses the separate check with the real model too."""
+trial makes a small product in this folder, without a commit. The cause of the problem is not in the code. The trial looks at
+the record of the session (D-052), does the open action, and selects "Check again". This uses the separate check with the real model too."""
 import json, os, secrets, shutil, subprocess, sys, time, urllib.request
 from pathlib import Path
 
@@ -16,6 +16,10 @@ if NO_CODE:
     import record_trial
     assert not repo.exists(), repo
     record_trial.product(repo, "outside")
+    if (servers := repo.parent / ".mcp.json").is_file():  # Claude Code asks about each server of the repository. Refuse them.
+        (repo / ".claude").mkdir()
+        names = list(json.loads(servers.read_text(encoding="utf-8"))["mcpServers"])
+        (repo / ".claude/settings.json").write_text(json.dumps({"disabledMcpjsonServers": names}), encoding="utf-8")
 run = root / f"run-{int(time.time())}"
 home, data, binary = run / "home", run / "data", run / "bin"
 for folder in (home, data, binary):
@@ -105,7 +109,9 @@ def no_code(store):
     (repo / "data/index.json").write_text(json.dumps(record_trial.FULL, indent=1), encoding="utf-8")
     with open(repo / "logs/fill.log", "a", encoding="utf-8") as fill:
         fill.write(time.strftime("%Y-%m-%d %H:%M:%S") + ",100 INFO fill VN: 2 rows\n")
-    order("say", wait("the session is idle", lambda s: s.get("ask") and s["ask"]["kind"] == "report")["ask"], sessions.AGAIN)
+    report = wait("the session is idle", lambda s: s.get("ask") and s["ask"]["kind"] == "report")["ask"]
+    seen.add(report["id"])  # After faults of the check, this is a newer report than the first one.
+    order("say", report, sessions.AGAIN)
     item("report", "check again, then report", 900)
     task = checked("check of the new conclusion", verify["work"])
     expect(task["verify"]["commits"] == 0, "still no commit")

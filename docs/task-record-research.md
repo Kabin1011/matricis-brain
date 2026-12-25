@@ -37,6 +37,18 @@ for each case, the present rule one. All 22 jobs ended, for 3.27 USD at API pric
 
 Limits: the cases are small, the numbers are small, and the sessions had no approval of a plan. The labels are ours.
 
+## Trial of the finished feature
+
+`tools/flow_trial.py --no-code`, on the laptop, 25 Dec 2026, one run, with the real window, bot, daemon and check sessions. The
+cause was a job without quota.
+
+- The session showed "no code change" as its plan, and it wrote the record before each of its 3 ends of a turn. It made no commit.
+- The first check did not agree: the job also calls an address that cannot exist. This was a fault of our made-up product, but it was
+  real, and the session had missed it. The session got the fault without the owner and corrected its record.
+- After "Check again", the session saw the new data. Its record then had one open action: look at the production page.
+- Cost at API prices: 0.66 USD for the session, and 0.29, 0.19 and 0.18 USD for the three checks. Time: 220 s.
+- Not tried: a real task, and the buttons in the installed app and in the real Telegram.
+
 ## Proposal
 
 No list of results, and no model that guesses. Each part comes from the one who can know it:
