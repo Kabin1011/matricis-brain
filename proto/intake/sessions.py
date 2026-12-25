@@ -121,7 +121,7 @@ class Phone:
             for name, item in now.items():
                 if name not in self._open and cards.session_is_news(item):
                     # After a new start of the bot, the card is there already.
-                    self._open[name] = {"item": item, "given": {}, "picked": [], "sent": 0.0, "card": old.get(name, 0), "text": ""}
+                    self._open[name] = {"item": item, "given": {}, "picked": [], "sent": 0.0, "card": old.get(name, 0), "shown": None}
                 if flow := self._open.get(name):
                     self._refresh(name, flow, item)
             for name in [name for name in old if name not in now and name not in self._open]:
@@ -144,23 +144,24 @@ class Phone:
         if late:
             flow["late"] = True
         text = cards.session_card(item, flow["given"], flow["picked"], bool(flow.get("late")))
+        keys = cards.session_buttons(name, item, flow["given"], flow["picked"])
         if checked and flow["card"]:  # A changed message makes no sound, and the result of the check is news.
             self._quietly("deleteMessage", message_id=flow["card"])
             flow["card"] = 0
         if not flow["card"]:
             if cards.session_file(item):
                 self.api.send_file(self.owner, f"{item['id']}-{item['session']['ask']['kind']}.md", item["session"]["ask"]["text"].encode())
-            flow["card"] = self._send(text, cards.session_buttons(name, item, flow["given"], flow["picked"]))
-            flow["text"] = text
-        elif text != flow["text"]:
-            self._edit(flow, text, cards.session_buttons(name, item, flow["given"], flow["picked"]))
+            flow["card"] = self._send(text, keys)
+            flow["shown"] = (text, keys)
+        elif (text, keys) != flow["shown"]:
+            self._edit(flow, text, keys)
 
     # Telegram
     def _send(self, text: str, keys: dict | None = None) -> int:
         return self.api.call("sendMessage", chat_id=self.owner, text=text, parse_mode="HTML", **({"reply_markup": keys} if keys else {}))["message_id"]
 
     def _edit(self, flow: dict, text: str, keys: dict | None) -> None:
-        flow["text"] = text
+        flow["shown"] = (text, keys)
         if flow["card"]:
             self._quietly("editMessageText", message_id=flow["card"], text=text, parse_mode="HTML", reply_markup=keys or {"inline_keyboard": []})
 
@@ -186,7 +187,7 @@ class Phone:
                 if action == "allow" and cards.push_waits(item):
                     return "closed"
                 return self._decide(store, name, flow, {"do": action}, cards.SAID[ask["kind"], action])
-            if action == "push" and ask["kind"] == "report" and not cards.check_runs(item):
+            if action == "push" and ask["kind"] == "report" and cards.can_push(item):
                 return self._decide(store, name, flow, {"do": "say", "text": PUSH}, PUSH)
             if ask["kind"] != "question":
                 return "closed"
