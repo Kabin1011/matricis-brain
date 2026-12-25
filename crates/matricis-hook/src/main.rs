@@ -1,5 +1,5 @@
 //! matricis-hook: reads hook JSON on stdin and forwards it to matricisd.
-//! `matricis-hook claude_code ask` waits until the owner answers the session in the app or in Telegram (D-048, D-050). Its
+//! `matricis-hook claude_code ask` waits until the owner answers the session in the app or in Telegram (D-048, D-051). Its
 //! exit code is 2 when it wakes an idle session.
 //! It must fail open: exit 0 and write nothing when the daemon is off or has an error.
 use matricis_hook::Output;

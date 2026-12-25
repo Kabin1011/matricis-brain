@@ -703,5 +703,5 @@ def session_closed(item: dict, words: str) -> str:
 
 
 def session_lost(item: dict, text: str) -> str:
-    return "\n".join([f"<b>{item['id']}: Claude Code chưa nhận tin của bạn.</b>", escape(_cut(text, 1500)), "",
+    return "\n".join([f"<b>{item['id']}: Claude Code chưa nhận tin của bạn.</b>", escape(_cut(text.removeprefix("The owner says: "), 1500)), "",
                       "Phiên có thể đã đóng. Mở lại phiên từ thẻ task, rồi tin này tự tới."])

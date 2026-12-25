@@ -11,7 +11,7 @@ task always gets two subagents, for the reviews. The session decides if it uses 
 The daemon sees the stages in the hooks. The owner says when the task is done.
 
 The owner can do all of this in the app and in Telegram too: answer a question, approve the plan, give a permission and write
-the next message (D-048, D-050). Hooks that only these sessions have wait for the owner. See `sessions.py`.
+the next message (D-048, D-051). Hooks that only these sessions have wait for the owner. See `sessions.py`.
 """
 from __future__ import annotations
 

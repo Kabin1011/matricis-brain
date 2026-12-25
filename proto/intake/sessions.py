@@ -1,4 +1,4 @@
-"""Decide in Telegram and in the app what a session of Claude Code waits for (D-048, D-050). Standard library only.
+"""Decide in Telegram and in the app what a session of Claude Code waits for (D-048, D-051). Standard library only.
 
 A session waits for an answer, for the approval of a plan, for a permission (for example `git push`), or for the next message
 after its report. The daemon has the list. This module shows it in Telegram, and gives the decision of the owner back.

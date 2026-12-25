@@ -6,7 +6,7 @@
 //! The orders of the owner go from the window through this process to the standard input of the bot.
 //! There is no HTTP route and no file for them, because each program of the user can use these.
 //! The daemon reads some of these orders in the database of the bot. For this, the app makes a key at its start and gives it
-//! to both programs through their standard input. The bot signs with it, and the daemon checks the signature (D-050).
+//! to both programs through their standard input. The bot signs with it, and the daemon checks the signature (D-051).
 
 use matricis_cli::{daemon, dashboard_url, install};
 use serde_json::{json, Value};

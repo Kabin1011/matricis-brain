@@ -105,8 +105,8 @@ pub(crate) struct Shared {
     pub(crate) sessions: Sessions,
     /// Questions, plans, permissions and reports that wait for the owner. Only short locks use it.
     pub(crate) asks: Asks,
-    /// The app gives this key to the bot and to the daemon. Without it, no order of the owner counts (D-050).
-    order_key: Mutex<Vec<u8>>,
+    /// The app gives this key to the bot and to the daemon. Without it, no order of the owner counts (D-051).
+    pub(crate) order_key: Mutex<Vec<u8>>,
     /// Signal for a graceful daemon stop.
     shutdown: Notify,
 }

@@ -1,4 +1,4 @@
-//! What a Claude Code session waits for, so that the owner can answer in the app or in Telegram (D-048, D-050).
+//! What a Claude Code session waits for, so that the owner can answer in the app or in Telegram (D-048, D-051).
 //!
 //! `matricis-hook claude_code ask` runs beside each dialog of the session (a question, a plan, a permission), and also while
 //! the session is idle after its report. It asks the daemon again and again, until the owner answers. The dialog also stays
@@ -162,6 +162,8 @@ struct Message {
     text: String,
     wakes: u32,
     at: Instant,
+    /// The window closed before the session took it.
+    late: bool,
 }
 
 #[derive(Default)]
@@ -171,6 +173,8 @@ struct State {
     /// The ids of items that ended in the session. Their hooks can still run.
     over: VecDeque<String>,
     messages: HashMap<String, Message>,
+    /// The last report of each session that closed. An order for it can still be on its way.
+    closed: HashMap<String, String>,
 }
 
 impl State {
@@ -180,6 +184,21 @@ impl State {
         self.asks.retain(|ask| !ends(ask));
         let more = self.over.len().saturating_sub(MAX_OVER);
         self.over.drain(..more);
+    }
+
+    /// Keep words of the owner. A message that the session did not take yet stays, with the new words below it.
+    fn say(&mut self, session: &str, text: String, wakes: u32, late: bool, at: Instant) {
+        let text = match self.messages.remove(session) {
+            Some(before) => before.text + "\n\n" + &text,
+            None => text,
+        };
+        let message = Message {
+            text,
+            wakes,
+            at,
+            late,
+        };
+        self.messages.insert(session.to_owned(), message);
     }
 }
 
@@ -261,7 +280,7 @@ impl Asks {
             (Kind::Report, Some(message))
                 if message.wakes < MOST_WAKES || payload["hook_event_name"] == "SessionStart" =>
             {
-                (message.wakes, message.at) = (message.wakes + 1, now);
+                (message.wakes, message.at, message.late) = (message.wakes + 1, now, false);
                 return Next::Wake;
             }
             _ => {}
@@ -271,6 +290,7 @@ impl Asks {
             if call.kind == Kind::Report {
                 state.end(|ask| ask.kind == Kind::Report && ask.session == call.session);
             }
+            state.closed.remove(call.session);
             state.asks.push(Ask {
                 kind: call.kind,
                 id: call.id.to_owned(),
@@ -298,12 +318,7 @@ impl Asks {
             (Kind::Plan | Kind::Permission, Some(Order::Yes)) => Next::Allow,
             (Kind::Plan | Kind::Permission, Some(Order::No(words))) => Next::Deny(words),
             (Kind::Report, Some(Order::Say(text))) => {
-                let message = Message {
-                    text,
-                    wakes: 1,
-                    at: now,
-                };
-                state.messages.insert(call.session.to_owned(), message);
+                state.say(call.session, text, 1, false, now);
                 Next::Wake
             }
             _ => return Next::Wait,
@@ -339,7 +354,14 @@ impl Asks {
                 _ => false,
             }
         };
-        lock(&self.0).end(|ask| ask.session == session && ends(ask));
+        let mut state = lock(&self.0);
+        if event == "SessionEnd" {
+            let ours = |ask: &&Ask| ask.kind == Kind::Report && ask.session == session;
+            if let Some(id) = state.asks.iter().find(ours).map(|ask| ask.id.clone()) {
+                state.closed.insert(session.to_owned(), id);
+            }
+        }
+        state.end(|ask| ask.session == session && ends(ask));
     }
 
     /// Return what a session waits for, for the page and for the bot. The oldest item is first.
@@ -363,11 +385,26 @@ impl Asks {
         Some((ask.kind, view))
     }
 
+    /// Return the last report of a session that closed.
+    pub fn closed(&self, session: &str) -> Option<String> {
+        lock(&self.0).closed.get(session).cloned()
+    }
+
+    /// Keep an order that came after the end of the session. The owner sees it, and the session gets it at its next start.
+    pub fn late(&self, session: &str, order: Order, now: Instant) {
+        let mut state = lock(&self.0);
+        if let (Some(_), Order::Say(text)) = (state.closed.remove(session), order) {
+            state.say(session, text, 0, true, now);
+        }
+    }
+
     /// Return the message of the owner that the session did not take yet. `lost` is true after a long time.
     pub fn message(&self, session: &str, now: Instant) -> Option<Value> {
         let state = lock(&self.0);
         let message = state.messages.get(session)?;
-        Some(json!({"text": message.text, "lost": now.duration_since(message.at) > NOT_TAKEN}))
+        Some(
+            json!({"text": message.text, "lost": message.late || now.duration_since(message.at) > NOT_TAKEN}),
+        )
     }
 }
 
@@ -491,6 +528,30 @@ mod tests {
         let mut busy = stop("r3");
         busy["background_tasks"] = json!([{"type": "subagent"}]);
         assert_eq!(asks.next(&busy, true, None, now), Next::End);
+    }
+
+    #[test]
+    fn a_message_for_a_closed_window_waits_for_the_next_start() {
+        let (asks, now) = (Asks::default(), Instant::now());
+        asks.next(&stop("r1"), true, None, now);
+        asks.event(&json!({"session_id": "s", "hook_event_name": "SessionEnd"}));
+        assert_eq!(asks.closed("s").as_deref(), Some("r1"));
+        asks.late("s", Order::Say("Push it".into()), now);
+        assert_eq!(asks.message("s", now).unwrap()["lost"], true);
+        assert!(asks.closed("s").is_none());
+        let mut again = stop("r2");
+        again["hook_event_name"] = json!("SessionStart");
+        assert_eq!(asks.next(&again, true, None, now), Next::Wake);
+        assert_eq!(asks.message("s", now).unwrap()["lost"], false);
+        let more = Some(Order::Say("Then stop".into()));
+        for _ in 0..MOST_WAKES {
+            asks.next(&stop("r3"), true, None, now);
+        }
+        assert_eq!(asks.next(&stop("r4"), true, more, now), Next::Wake);
+        assert_eq!(
+            asks.message("s", now).unwrap()["text"],
+            "Push it\n\nThen stop"
+        );
     }
 
     #[test]
