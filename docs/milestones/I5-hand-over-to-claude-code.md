@@ -51,7 +51,12 @@ questions stay. The session gets the path of the old plan. If an old build made 
 - The window opens on Windows only, on the computer that runs the bot.
 - The session works in the folder of the owner, and not in a copy. Two tasks of one repository at the same time need a
   worktree. The session stops and asks when the folder has changes that it did not make.
-- Claude Code must be signed in, and the owner must trust the folder one time by hand.
+- Claude Code must be signed in, and the owner must trust the repository one time by hand. Claude Code
+  keeps this answer for the repository. Matricis does not give this answer, because the files of a trusted repository can
+  run commands.
+- The files of a task are not in the repository. The session gets a rule to read them (`--allowedTools`). The first
+  version used `--add-dir`. Claude Code 2.1.326 and later then asks for trust again at each start.
 - Remote Control needs a sign-in with a Claude plan. Without it, the window works, but the phone does not show the session.
-- Not tried: this flow with the real Claude Code on the laptop. The tests use a stand-in. On Windows, a test opens a real
-  window with a small program.
+- Tried on the laptop with release v0.1.49 (25 December 2026): the window opens in the correct repository and the phone
+  shows the session. The rule to read the files was tried on Linux with Claude Code 2.1.358 and a stand-in for the model.
+  It is not tried on Windows.

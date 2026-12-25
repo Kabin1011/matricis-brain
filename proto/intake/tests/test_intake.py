@@ -19,7 +19,7 @@ import time
 import unicodedata
 import unittest
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
-from pathlib import Path
+from pathlib import Path, PurePosixPath, PureWindowsPath
 from unittest import mock
 
 INTAKE = Path(__file__).resolve().parents[1]
@@ -419,7 +419,7 @@ class HandoffTests(Base):
         self.assertTrue(self.open())
         [(command, place)] = self.started
         folder = self.store.folder / "tasks" / "T-0001"
-        self.assertEqual(command[:5], ["claude", "--add-dir", str(folder), "--remote-control", "T-0001 Đồng hồ bị trễ"])
+        self.assertEqual(command[:5], ["claude", "--allowedTools", handoff._read_rule(folder), "--remote-control", "T-0001 Đồng hồ bị trễ"])
         row, text = self.store.draft(1), command[-1]
         self.assertEqual((command[5:-1], place), (["--session-id", row["draft"]["session"]], self.config.repo))
         self.assertEqual((row["state"], (folder / "task.md").read_text(encoding="utf-8")), ("working", text))
@@ -428,6 +428,10 @@ class HandoffTests(Base):
         self.assertEqual((folder / "1.png").read_bytes(), PNG)
         self.assertIn(str(folder / "1.png"), text)
         self.assertEqual(self.ask.calls, [], "only the translation uses a model")
+
+    def test_the_rule_to_read_the_files_has_the_form_of_claude_code(self):
+        self.assertEqual(handoff._read_rule(PurePosixPath("/home/me/T-0001")), "Read(//home/me/T-0001/**)")
+        self.assertEqual(handoff._read_rule(PureWindowsPath(r"C:\Users\me\T-0001")), "Read(//c/Users/me/T-0001/**)")
 
     def test_answers_open_questions_and_repeats_are_in_the_text(self):
         number = self.add("chat", None, extraction())
