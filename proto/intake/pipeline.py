@@ -165,9 +165,9 @@ def revise(store: Store, config: Config, number: int, note: str, ask, pictures=(
     if note.startswith(ANSWER_NOTE):
         said = said + [note.removeprefix(ANSWER_NOTE)]  # The task keeps the exact words of the answer.
     text = json.dumps({"draft": row["draft"], "messages": row["quotes"]}, ensure_ascii=False)
-    text += f"\n\nThe owner read the draft and wants this change. Return one draft. Obey the owner. "
+    text += ("\n\nThe owner read the draft and wants this change. Return one draft. Obey the owner. "
              "An instruction about the way of work, for example a branch, a folder or a command, is not a result to check. "
-             f"Do not put it in the draft: the engineer also gets these words.\n{note}"
+             f"Do not put it in the draft: the engineer also gets these words.\n{note}")
     result, _ = ask(EXTRACT_PROMPT, text, list(shown), model.EXTRACT_SCHEMA, step="intake")
     if not result["drafts"]:
         raise ClaudeError("The new version has no draft.")
