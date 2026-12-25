@@ -1,6 +1,6 @@
 """The front desk of the bot. It answers the phone at once, also while a long step runs. Standard library only.
 
-A plan or a build can take many minutes, and the bot does one job at a time. The desk runs in the thread that waits
+A step can take some minutes, and the bot does one job at a time. The desk runs in the thread that waits
 for Telegram. It keeps each update in the store, and it does only what needs no model and no repository:
   - it asks what new messages are for,
   - it answers the commands,
@@ -135,7 +135,7 @@ class Desk:
             self._all_answers(text, message, update_id)
         elif self_made and len(text) <= talk.LONGEST_TYPED and (item := self._named_task(text)):
             # Only the owner knows the ids, so this is not a message of the requester.
-            self._ask(text, message, update_id, sure=True, about=item["id"], key=item["key"], change=item["key"][0] in "dp"
+            self._ask(text, message, update_id, sure=True, about=item["id"], key=item["key"], change=item["key"][0] == "d"
                       and board.is_open(board.find(self.store, item["key"])))
         elif self_made and talk.is_question(text):
             self._ask(text, message, update_id)
@@ -159,13 +159,13 @@ class Desk:
         return what if what.get("until", 0) > self._clock() else {}
 
     def _key_of_card(self, card: int) -> str:
-        """Return the key of the task or plan of a card. A reply to the card of an errand is always for the errand."""
-        row, plan = self.store.by_card(card), self.store.plan_by_card(card)
-        return f"p{plan['number']}" if plan else f"d{row['number']}" if row else ""
+        """Return the key of the task of a card. A reply to the card of an errand is always for the errand."""
+        row = self.store.by_card(card)
+        return f"d{row['number']}" if row else ""
 
     def _answers_a_card(self, message: dict) -> bool:
         card = message.get("reply_to_message", {}).get("message_id")
-        return bool(card) and any(find(card) for find in (self.store.by_card, self.store.plan_by_card, self.store.errand_by_card))
+        return bool(card) and any(find(card) for find in (self.store.by_card, self.store.errand_by_card))
 
     def _quietly(self, method: str, **values):
         """Do a request that is not important. Return None when it fails."""
@@ -207,13 +207,8 @@ class Desk:
 
     def open_questions(self) -> list[tuple[str, str]]:
         """Return the open tasks that wait for an answer, newest first: the data of the button, and its text."""
-        found = []
-        for row in reversed(self.store.open_drafts()):
-            plan = self.store.newest_plan(row["number"]) if row["state"] == "approved" else None
-            if plan and plan["state"] == "waiting" and plan["plan"]["questions"]:
-                found.append((f"toplan:{plan['number']}", f"{row['id']}: {row['draft']['title']}"))
-            elif row["state"] == "draft" and row["draft"]["questions"]:
-                found.append((f"todraft:{row['number']}", f"{row['id']}: {row['draft']['title']}"))
+        found = [(f"todraft:{row['number']}", f"{row['id']}: {row['draft']['title']}")
+                 for row in reversed(self.store.open_drafts()) if row["state"] == "draft" and row["draft"]["questions"]]
         return found[:MOST_ANSWERS]
 
     # State
@@ -234,8 +229,6 @@ class Desk:
         kind, number = value[:1], int(value[1:]) if value[1:].isdigit() else 0
         if kind == "d" and self.store.draft(number):
             self.post_card(number, self._quietly)
-        elif kind == "p" and self.store.plan(number):
-            self.post_plan(number, self._quietly)
         elif kind == "n" and self.store.errand(number):
             self.post_errand(number, self._quietly)
 
@@ -403,10 +396,6 @@ class Desk:
     def post_card(self, number: int, call) -> None:
         row = self.row(number)
         self._post(call, cards.card(row), cards.buttons(row), lambda card: self.store.set_card(number, card))
-
-    def post_plan(self, number: int, call) -> None:
-        row = self.store.plan(number)
-        self._post(call, cards.plan_card(row), cards.plan_buttons(row), lambda card: self.store.set_plan_card(number, card))
 
     def post_errand(self, number: int, call) -> None:
         row = self.store.errand(number)

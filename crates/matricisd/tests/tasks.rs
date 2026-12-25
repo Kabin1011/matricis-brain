@@ -36,18 +36,6 @@ fn add_draft(conn: &Connection, number: i64, state: &str, body: Value) {
     .unwrap();
 }
 
-fn add_plan(conn: &Connection, draft: i64, state: &str, body: Value) {
-    conn.execute(
-        "INSERT INTO plan(draft,state,body,changed) VALUES(?1,?2,?3,20)",
-        (draft, state, body.to_string()),
-    )
-    .unwrap();
-}
-
-fn plan(questions: Value) -> Value {
-    json!({"plan": {"title": "P", "questions": questions}, "stats": [{"step": "plan", "cost_usd": 0.5}]})
-}
-
 struct App {
     home: TempDir,
     router: axum::Router,
@@ -94,7 +82,7 @@ async fn each_state_goes_to_its_column() {
     let app = app();
     let conn = bot_db(&app.home.path);
     let draft = |title: &str| json!({"title": title, "type": "bug", "missing": []});
-    add_draft(&conn, 1, "draft", draft("no plan"));
+    add_draft(&conn, 1, "draft", draft("ready"));
     add_draft(
         &conn,
         2,
@@ -110,21 +98,10 @@ async fn each_state_goes_to_its_column() {
     );
     add_draft(&conn, 4, "rejected", draft("rejected"));
     let ask = json!([{"text": "Which zone?", "blocking": true}, {"text": "Which colour?", "blocking": false}]);
-    let mut failed = plan(json!([]));
-    failed["result"] = json!({"passed": false, "stats": [{"cost_usd": 0.25}]});
-    for (number, state, body) in [
-        (5, "waiting", plan(json!([]))),
-        (6, "waiting", plan(ask)),
-        (7, "waiting", failed),
-        (8, "running", plan(json!([]))),
-        (9, "built", plan(json!([]))),
-        (10, "pushed", plan(json!([]))),
-        (11, "rejected", plan(json!([]))),
-    ] {
-        add_draft(&conn, number, "approved", draft("has a plan"));
-        add_plan(&conn, number, state, body);
-    }
-    add_draft(&conn, 12, "approved", draft("task file only"));
+    add_draft(&conn, 5, "draft", json!({"title": "ask", "questions": ask}));
+    add_draft(&conn, 6, "working", json!({"title": "s", "session": "u"}));
+    add_draft(&conn, 7, "done", draft("done"));
+    add_draft(&conn, 8, "approved", draft("older version"));
 
     let body = app.get("/v0/ui/tasks").await;
     let seen: Vec<(i64, &str, &str)> = body["tasks"]
@@ -139,65 +116,38 @@ async fn each_state_goes_to_its_column() {
             )
         })
         .collect();
-    let columns: Vec<_> = seen.iter().map(|task| (task.0, task.1)).collect();
     assert_eq!(
-        columns,
+        seen,
         [
-            (12, "closed"),
-            (11, "closed"),
-            (10, "closed"),
-            (9, "ready"),
-            (8, "working"),
-            (7, "waiting"),
-            (6, "waiting"),
-            (5, "waiting"),
-            (4, "closed"),
-            (2, "waiting"),
-            (1, "waiting"),
+            (8, "closed", "Closed in an older version."),
+            (7, "closed", "Done"),
+            (6, "working", "In a Claude Code session."),
+            (5, "waiting", "2 questions for you"),
+            (4, "closed", "Rejected"),
+            (2, "waiting", "1 field is empty"),
+            (1, "waiting", "Ready for Claude Code."),
         ]
     );
-    let note = |number: i64| seen.iter().find(|task| task.0 == number).unwrap().2;
-    assert_eq!(note(2), "1 field is empty");
-    assert_eq!(note(5), "The plan waits for your approval.");
-    assert_eq!(note(6), "1 question stops the plan");
-    assert_eq!(note(7), "The last build did not pass.");
-    // The page draws the stage of each task from these two values.
-    let stage = |index: usize| {
-        let task = &body["tasks"][index];
-        (task["plan_state"].clone(), task["built"].clone())
-    };
-    assert_eq!(stage(5), (json!("waiting"), json!(true)));
-    assert_eq!(stage(7), (json!("waiting"), json!(false)));
-    assert_eq!(stage(10), (Value::Null, json!(false)));
-    let cost = &body["tasks"][5]["cost_usd"];
-    assert_eq!(cost, 0.75);
+    assert_eq!(body["tasks"][2]["state"], "working");
     let first = app.get("/v0/ui/tasks/1").await;
     assert_eq!(
         first["repeats"],
-        json!([{"number": 30, "id": "T-0013", "adds": ["step 2"]}])
+        json!([{"number": 30, "id": "T-0009", "adds": ["step 2"]}])
     );
 }
 
 #[tokio::test]
-async fn detail_shows_the_newest_plan_and_no_chat() {
+async fn detail_shows_the_task_and_no_chat() {
     let app = app();
     let conn = bot_db(&app.home.path);
     add_draft(
         &conn,
         1,
-        "approved",
+        "draft",
         json!({"title": "Clock", "what": "It is late."}),
     );
-    add_plan(&conn, 1, "replaced", plan(json!([])));
-    let mut second = plan(json!([]));
-    second["branch"] = json!("fix/t-0001-clock");
-    add_plan(&conn, 1, "waiting", second);
-
     let body = app.get("/v0/ui/tasks/1").await;
-    assert_eq!(body["plan"]["branch"], "fix/t-0001-clock");
     assert_eq!(body["draft"]["what"], "It is late.");
-    assert_eq!(body["versions"].as_array().unwrap().len(), 2);
-    assert_eq!(body["cost_usd"], 0.5);
     let list = app.get("/v0/ui/tasks").await;
     assert!(!format!("{body}{list}").contains("CHAT-SECRET"));
 
@@ -280,9 +230,8 @@ async fn missing_data_of_the_bot_is_not_an_error() {
     assert_eq!(empty["bot"]["state"], "not_set_up");
     assert!(!app.home.path.join("intake.db").exists());
 
-    // The first version of the bot had no plan table. One bad row must not hide the others.
+    // One bad row must not hide the others.
     let conn = bot_db(&app.home.path);
-    conn.execute_batch("DROP TABLE plan").unwrap();
     add_draft(&conn, 1, "draft", json!({"title": "Old"}));
     add_draft(&conn, 2, "draft", json!({"title": "Bad"}));
     conn.execute("UPDATE draft SET body = '{' WHERE id = 2", [])
@@ -290,7 +239,6 @@ async fn missing_data_of_the_bot_is_not_an_error() {
     let body = app.get("/v0/ui/tasks").await;
     assert_eq!(body["tasks"].as_array().unwrap().len(), 2);
     assert_eq!(body["tasks"][1]["title"], "Old");
-    assert_eq!(app.get("/v0/ui/tasks/1").await["plan"], Value::Null);
 }
 
 #[tokio::test]
@@ -458,7 +406,7 @@ async fn the_state_of_the_bot_is_visible() {
     std::fs::write(app.home.path.join("bot.json"), "{}").unwrap();
     set(
         "work",
-        json!({"id": "T-0001", "step": "research", "since": now}).to_string(),
+        json!({"id": "T-0001", "step": "english", "since": now}).to_string(),
     );
     set("alive", (now - 300).to_string());
     set("error", "No token".to_owned());
@@ -472,7 +420,7 @@ async fn the_state_of_the_bot_is_visible() {
     assert_eq!(running["bot"]["state"], "running");
     assert_eq!(running["tasks"][0]["column"], "working");
     assert_eq!(running["tasks"][0]["repo"], "web");
-    assert_eq!(app.get("/v0/ui/tasks/1").await["step"], "research");
+    assert_eq!(app.get("/v0/ui/tasks/1").await["step"], "english");
     assert_eq!(
         running["bot"]["telegram"], true,
         "an older bot has no value"
@@ -487,7 +435,7 @@ async fn the_state_of_the_bot_is_visible() {
     set("inbox", "3".to_owned());
     set(
         "held",
-        json!([{"id": "plan:1", "task": "T-0001", "until": 9.0, "step": "plan"}]).to_string(),
+        json!([{"id": "open:1", "task": "T-0001", "until": 9.0, "step": "english"}]).to_string(),
     );
     set(
         "repo_info",
@@ -497,7 +445,7 @@ async fn the_state_of_the_bot_is_visible() {
     assert_eq!(bot["repos"][1], "server");
     assert_eq!(bot["inbox"], 3);
     let task = &app.get("/v0/ui/tasks").await["tasks"][0];
-    assert_eq!(task["held"]["id"], "plan:1");
+    assert_eq!(task["held"]["id"], "open:1");
     assert_eq!(bot["repo_info"][0]["found"], true);
     assert_eq!(bot["telegram"], false);
     assert_eq!(bot["replies"][0]["result"], "done");

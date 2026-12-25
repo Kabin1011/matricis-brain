@@ -28,8 +28,6 @@ const STABLE: Duration = Duration::from_secs(120);
 const DAEMON_PAUSE: Duration = Duration::from_secs(15);
 const LOG_LIMIT: u64 = 1024 * 1024;
 /// Longest text of the owner in one order, in characters.
-/// The owner must be able to read all commands in the dialog.
-const LONGEST_COMMANDS: usize = 600;
 const LONGEST_NOTE: usize = 20_000;
 const LONGEST_ANSWER: usize = 4_000;
 /// Questions of one task.
@@ -112,8 +110,7 @@ pub fn page_order(text: &str) -> Option<PageOrder> {
     let repo = order["repo"].as_str().unwrap_or("");
     // An errand is work without code: "research" on the web, or a change in "notion".
     let kind = order["kind"].as_str().unwrap_or("");
-    let about_repo =
-        matches!(action, "hide" | "show" | "trust") || (action == "read" && kind.is_empty());
+    let about_repo = matches!(action, "hide" | "show") || (action == "read" && kind.is_empty());
     let about_errand = matches!(
         action,
         "errand" | "write" | "refuse" | "again" | "totask" | "tonotion"
@@ -124,21 +121,15 @@ pub fn page_order(text: &str) -> Option<PageOrder> {
         .find_map(|prefix| task.strip_prefix(prefix))
         .is_some_and(|digits| !digits.is_empty() && digits.bytes().all(|b| b.is_ascii_digit()));
     let question = match action {
-        "build" => Some(format!(
-            "Do you approve plan {number} of {task}?\n\nClaude then changes the code in a separate folder on a new branch, and runs the checks. It does not push."
-        )),
-        "push" => Some(format!(
-            "Do you want to push the branch of {task} to the remote repository?\n\nThis makes no pull request and no merge."
-        )),
-        "pr" => Some(format!(
-            "Do you want to push the branch of {task} and open a draft pull request?\n\nThis makes no merge."
+        "open" => Some(format!(
+            "Do you want to open {task} in Claude Code?\n\nThis starts a normal session in a new window. It works in your folder of the repository, with your own permission settings."
         )),
         "write" => Some(format!(
             "Do you want to write the changes of {task} to Notion?\n\nThe page shows each change. The bot writes these changes only."
         )),
-        "plan" | "approve" | "reject" | "join" | "split" | "correct" | "drop" | "answer" => None,
-        "errand" | "refuse" | "again" | "totask" | "tonotion" | "taskdone" => None,
-        // The bot refuses "go" for a build, a push and a change in Notion. They need the questions above.
+        "reject" | "done" | "join" | "split" | "correct" => None,
+        "errand" | "refuse" | "again" | "totask" | "tonotion" => None,
+        // The bot refuses "go" for a session and for a change in Notion. They need the questions above.
         "go" => None,
         "add" | "read" | "clear" | "move" | "hide" | "show" => None,
         // A question to Claude. The answer changes nothing.
@@ -146,10 +137,6 @@ pub fn page_order(text: &str) -> Option<PageOrder> {
         // One reply that the bot puts below the open questions. The tasks change only after "answer_all".
         "match" if !note.trim().is_empty() => None,
         "answer_all" if order["answers"].as_object().is_some_and(|all| !all.is_empty()) => None,
-        // The bot refuses these commands when they are not the ones that it found.
-        "trust" => Some(format!(
-            "Do you want to let the bot run these commands in a copy of {repo}?\n\n{note}\n\nThe scripts in the repository decide what the commands do."
-        )),
         _ => return None,
     };
     if id.is_empty()
@@ -164,7 +151,6 @@ pub fn page_order(text: &str) -> Option<PageOrder> {
             && !known_task)
         || !matches!(kind, "" | "research" | "notion")
         || (about_repo && repo.is_empty())
-        || (action == "trust" && (note.is_empty() || note.len() > LONGEST_COMMANDS))
         || !good_answers(&order["answers"])
         // The text of each question that the owner answered. The bot compares it with the present question.
         || !good_answers(&order["asked"])
@@ -518,6 +504,8 @@ pub mod process {
     }
     const EXTENDED_LIMITS: i32 = 9;
     const KILL_ON_CLOSE: u32 = 0x2000;
+    /// A window of Claude Code leaves the group (`_start` in handoff.py), so it stays when the app ends.
+    const BREAKAWAY_OK: u32 = 0x0800;
     const CREATE_NO_WINDOW: u32 = 0x0800_0000;
 
     pub struct Group(*mut c_void);
@@ -528,7 +516,7 @@ pub mod process {
     impl Group {
         pub fn new() -> Self {
             let limits = Limits {
-                flags: KILL_ON_CLOSE,
+                flags: KILL_ON_CLOSE | BREAKAWAY_OK,
                 ..Limits::default()
             };
             // SAFETY: the structure lives during the call and has the layout of
@@ -679,28 +667,24 @@ mod tests {
     }
 
     #[test]
-    fn a_build_and_a_push_need_a_second_answer() {
+    fn a_session_and_a_change_in_notion_need_a_second_answer() {
         let order = |action: &str, task: &str, id: &str| {
             page_order(&json!({"id": id, "do": action, "number": 3, "task": task}).to_string())
         };
-        for (action, task) in [
-            ("build", "T-0002"),
-            ("push", "T-0002"),
-            ("pr", "T-0002"),
-            ("write", "N-0002"),
-        ] {
+        for (action, task) in [("open", "T-0002"), ("write", "N-0002")] {
             let question = order(action, task, "a").unwrap().question.unwrap();
             assert!(question.contains(task), "{question}");
         }
         assert_eq!(order("again", "R-0002", "a").unwrap().question, None);
-        assert_eq!(order("plan", "T-0002", "a").unwrap().question, None);
+        assert_eq!(order("done", "T-0002", "a").unwrap().question, None);
         for (action, task, id) in [
             ("forever", "T-0002", "a"),
-            ("build", "T-0002 and all others", "a"),
-            ("build", "", "a"),
-            ("build", "N-0002", "a"),
+            ("build", "T-0002", "a"),
+            ("open", "T-0002 and all others", "a"),
+            ("open", "", "a"),
+            ("open", "N-0002", "a"),
             ("write", "T-0002", "a"),
-            ("plan", "T-0002", "a');x('"),
+            ("done", "T-0002", "a');x('"),
         ] {
             assert_eq!(order(action, task, id), None, "{action} {task} {id}");
         }
@@ -714,13 +698,6 @@ mod tests {
             |kind: &str| page_order(&json!({"id": "a", "do": "read", "kind": kind}).to_string());
         assert!(kind("notion").unwrap().line.contains("\"kind\":\"notion\""));
         assert_eq!(kind("all"), None);
-        let trust = |note: &str| {
-            page_order(&json!({"id": "a", "do": "trust", "repo": "web", "note": note}).to_string())
-        };
-        let question = trust("check: npm test").unwrap().question.unwrap();
-        assert!(question.contains("copy of web?\n\ncheck: npm test\n"));
-        assert_eq!(trust(""), None);
-        assert_eq!(trust(&"x".repeat(LONGEST_COMMANDS + 1)), None);
         let long = json!({"id": "a", "do": "add", "note": "x".repeat(LONGEST_NOTE + 1)});
         assert_eq!(page_order(&long.to_string()), None);
     }

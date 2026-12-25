@@ -5,8 +5,7 @@
 //! - The text of a task goes only to the page. It never goes to `matricis.db` or to a log.
 //! - The chat messages, the quotes and the pictures stay in `intake.db`. The page does not get them.
 //!   For this reason, the page does not get the fields `request` and `before` of an errand.
-//! - The bot can be older than this program. A missing file, a missing `plan` table or a missing `errand` table is
-//!   not an error.
+//! - The bot can be older than this program. A missing file or a missing `errand` table is not an error.
 
 use rusqlite::{Connection, OpenFlags, OptionalExtension};
 use serde_json::{json, Value};
@@ -23,13 +22,6 @@ const BUSY_MS: u64 = 500;
 const ALIVE_S: f64 = 60.0;
 
 struct Draft {
-    number: i64,
-    state: String,
-    body: Value,
-    changed: f64,
-}
-
-struct Plan {
     number: i64,
     state: String,
     body: Value,
@@ -82,24 +74,6 @@ fn drafts(conn: &Connection, number: Option<i64>) -> Result<Vec<Draft>, String> 
     let rows = stmt
         .query_map((number, MAX_TASKS as i64), |row| {
             Ok(Draft {
-                number: row.get(0)?,
-                state: row.get(1)?,
-                body: parse(row.get(2)?),
-                changed: row.get(3)?,
-            })
-        })
-        .map_err(text_error)?;
-    rows.collect::<Result<_, _>>().map_err(text_error)
-}
-
-/// Return all plans of a draft, oldest first.
-fn plans(conn: &Connection, draft: i64) -> Result<Vec<Plan>, String> {
-    let mut stmt = conn
-        .prepare_cached("SELECT id, state, body, changed FROM plan WHERE draft = ?1 ORDER BY id")
-        .map_err(text_error)?;
-    let rows = stmt
-        .query_map([draft], |row| {
-            Ok(Plan {
                 number: row.get(0)?,
                 state: row.get(1)?,
                 body: parse(row.get(2)?),
@@ -336,7 +310,7 @@ fn bot(folder: &Path, conn: Option<&Connection>) -> Result<Value, String> {
         "repo_info": parse(read("repo_info")?),
         // Number of messages for which the bot does not know the repository.
         "inbox": read("inbox")?.parse().unwrap_or(0),
-        // Work without quota: `id`, `task`, `step`, and `until` (Unix seconds). A session at its limit has `spent` and `limit`.
+        // Work without quota: `id`, `task`, `step`, and `until` (Unix seconds).
         "held": parse(read("held")?),
     }))
 }
@@ -344,9 +318,8 @@ fn bot(folder: &Path, conn: Option<&Connection>) -> Result<Value, String> {
 /// Say what the bot does now with a task.
 fn step_text(step: &str) -> &'static str {
     match step {
-        "plan" => "The bot reads the code and writes the plan.",
-        "build" => "The bot changes the code on a new branch.",
-        "check" => "The bot runs the checks.",
+        "english" => "The bot writes the task in English, then opens Claude Code.",
+        "open" => "The bot opens Claude Code.",
         "research_web" => "The bot searches and reads the web.",
         "notion" => "The bot reads Notion and prepares the changes.",
         "write" => "The bot writes the approved changes to Notion.",
@@ -358,90 +331,41 @@ fn items(value: &Value) -> &[Value] {
     value.as_array().map(Vec::as_slice).unwrap_or(&[])
 }
 
-fn cost(stats: &Value) -> f64 {
-    items(stats)
-        .iter()
-        .filter_map(|step| step["cost_usd"].as_f64())
-        .sum()
-}
-
-/// Cost of the plan steps and of the last build of each plan, in USD at API prices.
-/// A new plan holds the steps of the older plans. A second build of one plan replaces the first result,
-/// so the true cost can be higher.
-fn total_cost(plans: &[Plan]) -> f64 {
-    let builds: f64 = plans.iter().map(|p| cost(&p.body["result"]["stats"])).sum();
-    plans.last().map_or(0.0, |p| cost(&p.body["stats"])) + builds
-}
-
 fn count(number: usize, one: &str, many: &str) -> String {
     format!("{number} {}", if number == 1 { one } else { many })
 }
 
 /// Return the column of the board and one line that says what the task waits for.
-fn place(draft: &Draft, plan: Option<&Plan>) -> (&'static str, String) {
-    let Some(plan) = plan else {
-        return match draft.state.as_str() {
-            "draft" => match items(&draft.body["missing"]).len() {
-                0 => (
-                    "waiting",
-                    match items(&draft.body["questions"]).len() {
-                        0 => "No plan yet.".into(),
-                        open => count(open, "question for you", "questions for you"),
-                    },
-                ),
-                empty => (
-                    "waiting",
-                    count(empty, "field is empty", "fields are empty"),
-                ),
-            },
-            "approved" => ("closed", "Saved as a task file. No plan.".into()),
-            "rejected" => ("closed", "Rejected".into()),
-            other => ("closed", other.to_owned()),
-        };
-    };
-    match plan.state.as_str() {
-        "running" => (
-            "working",
-            "The bot changes the code or runs the checks.".into(),
+fn place(draft: &Draft) -> (&'static str, String) {
+    let (empty, open) = (
+        items(&draft.body["missing"]).len(),
+        items(&draft.body["questions"]).len(),
+    );
+    match draft.state.as_str() {
+        "draft" if empty > 0 => (
+            "waiting",
+            count(empty, "field is empty", "fields are empty"),
         ),
-        "built" => (
-            "ready",
-            "All checks pass. The branch is ready to push.".into(),
+        "draft" if open > 0 => (
+            "waiting",
+            count(open, "question for you", "questions for you"),
         ),
-        "pushed" if plan.body["pull_request"].is_string() => {
-            ("closed", "Draft pull request is open.".into())
-        }
-        "pushed" => ("closed", "Branch pushed. No pull request.".into()),
-        "rejected" => ("closed", "Plan rejected".into()),
-        "waiting" => {
-            let blocking = items(&plan.body["plan"]["questions"])
-                .iter()
-                .filter(|question| question["blocking"] == json!(true))
-                .count();
-            let text = if blocking > 0 {
-                count(
-                    blocking,
-                    "question stops the plan",
-                    "questions stop the plan",
-                )
-            } else if plan.body["result"].is_object() {
-                "The last build did not pass.".to_owned()
-            } else {
-                "The plan waits for your approval.".to_owned()
-            };
-            ("waiting", text)
-        }
+        "draft" => ("waiting", "Ready for Claude Code.".into()),
+        // The bot does not see the session. The owner says when the task is done.
+        "working" => ("working", "In a Claude Code session.".into()),
+        "done" => ("closed", "Done".into()),
+        "rejected" => ("closed", "Rejected".into()),
+        "approved" => ("closed", "Closed in an older version.".into()),
         other => ("closed", other.to_owned()),
     }
 }
 
-fn summary(id: &str, draft: &Draft, plans: &[Plan], bot: &Value) -> Value {
-    let plan = plans.last();
+fn summary(id: &str, draft: &Draft, bot: &Value) -> Value {
     let work = &bot["work"];
     let step = work["step"].as_str().filter(|_| work["id"] == json!(id));
     let (column, note) = match step {
         Some(step) => ("working", step_text(step).to_owned()),
-        None => place(draft, plan),
+        None => place(draft),
     };
     json!({
         "number": draft.number,
@@ -453,10 +377,8 @@ fn summary(id: &str, draft: &Draft, plans: &[Plan], bot: &Value) -> Value {
         "column": column,
         "held": items(&bot["held"]).iter().find(|entry| entry["task"] == json!(id)),
         "note": note,
-        "plan_state": plan.map(|p| p.state.as_str()),
-        "built": plan.is_some_and(|p| p.body["result"].is_object()),
-        "changed": plan.map_or(draft.changed, |p| p.changed),
-        "cost_usd": total_cost(plans),
+        "state": draft.state,
+        "changed": draft.changed,
     })
 }
 
@@ -468,20 +390,9 @@ pub fn list(folder: &Path) -> Result<Value, String> {
         );
     };
     let bot = bot(folder, Some(&conn))?;
-    let with_plans = has_table(&conn, "plan")?;
     let mut tasks = Vec::new();
     for draft in drafts(&conn, None)? {
-        let plans = if with_plans {
-            plans(&conn, draft.number)?
-        } else {
-            Vec::new()
-        };
-        tasks.push(summary(
-            &task_id(&conn, draft.number)?,
-            &draft,
-            &plans,
-            &bot,
-        ));
+        tasks.push(summary(&task_id(&conn, draft.number)?, &draft, &bot));
     }
     let errands = if has_table(&conn, "errand")? {
         errands(&conn, &bot)?
@@ -498,7 +409,7 @@ pub fn list(folder: &Path) -> Result<Value, String> {
     )
 }
 
-/// Return one task with its newest plan. Return `None` if the task does not exist or has a new version.
+/// Return one task with all its fields. Return `None` if the task does not exist or has a new version.
 pub fn detail(folder: &Path, number: i64) -> Result<Option<Value>, String> {
     let Some(conn) = open(folder)? else {
         return Ok(None);
@@ -506,23 +417,12 @@ pub fn detail(folder: &Path, number: i64) -> Result<Option<Value>, String> {
     let Some(draft) = drafts(&conn, Some(number))?.pop() else {
         return Ok(None);
     };
-    let plans = if has_table(&conn, "plan")? {
-        plans(&conn, number)?
-    } else {
-        Vec::new()
-    };
-    let versions: Vec<Value> = plans
-        .iter()
-        .map(|p| json!({"number": p.number, "state": p.state, "changed": p.changed}))
-        .collect();
     let id = task_id(&conn, number)?;
-    let mut view = summary(&id, &draft, &plans, &bot(folder, Some(&conn))?);
+    let mut view = summary(&id, &draft, &bot(folder, Some(&conn))?);
     view["draft"] = draft.body;
     if let Some(first) = view["draft"]["same"]["number"].as_i64() {
         view["draft"]["same"]["id"] = json!(task_id(&conn, first)?);
     }
     view["repeats"] = json!(repeats(&conn, number)?);
-    view["versions"] = json!(versions);
-    view["plan"] = plans.into_iter().last().map_or(Value::Null, |p| p.body);
     Ok(Some(view))
 }

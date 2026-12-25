@@ -3,9 +3,6 @@
 The owner sets the agents of a step in order, for example "look": ["sonnet", "codex"]. The first agent that has
 quota and answers does the step. When no agent has quota, `NoQuota` tells the time when the first one has it again.
 The results of the finished steps stay in the store until the task goes on, so no step runs two times.
-
-The step "task" is different: `turn` does it in one session of Claude Code, from the plan to the end of the build.
-The first turn selects the model. A different model would read all the code again, so the session does not change it.
 """
 from __future__ import annotations
 
@@ -13,9 +10,7 @@ import contextlib
 import hashlib
 import json
 import re
-import subprocess
 import time
-import uuid
 from pathlib import Path
 
 import claude_cli
@@ -27,7 +22,6 @@ CLAUDE = ("opus", "sonnet", "haiku")
 STEPS = {
     "intake": ("sonnet", "codex"),
     "english": ("sonnet", "haiku", "codex"),
-    "task": ("opus",),
     # Questions of the owner to Claude (talk.py, questions.py).
     "talk": ("haiku", "sonnet", "codex"),
     "look": ("sonnet", "opus", "codex"),
@@ -38,8 +32,7 @@ STEPS = {
     "notion": ("haiku", "sonnet"),
     "write": ("haiku", "sonnet"),
 }
-OLD_STEPS = ("research", "plan", "review", "build", "verify", "browser", "report")  # In an old bot.json. They have no effect.
-LEAST_USD = 0.05  # With less than this, a turn cannot do useful work.
+OLD_STEPS = ("research", "plan", "review", "build", "verify", "browser", "report", "task")  # In an old bot.json. They have no effect.
 UNKNOWN_SECONDS = 3600  # Wait for a limit that has no time.
 
 
@@ -49,14 +42,6 @@ class NoQuota(ClaudeError):
     def __init__(self, step: str, until: float):
         super().__init__(f"No agent has quota for the step {step}.")
         self.step, self.until = step, until
-
-
-class NoBudget(NoQuota):
-    """The session of a task reached its limit of cost. Only the owner can permit more."""
-
-    def __init__(self, spent: float, until: float):
-        super().__init__("task", until)
-        self.args, self.spent = ("The session of the task reached its limit of cost.",), spent
 
 
 def known(name: str) -> bool:
@@ -140,47 +125,3 @@ class Agents:
         self._problem = NoQuota(step, min(times)) if times else problem or ClaudeError(
             f"The step {step} has no agent that can do it.")
         raise self._problem
-
-    def turn(self, state: dict, system: str, text: str, pictures: list[bytes], schema: dict, *, limit: float,
-             folder: Path, write: bool = False, unread: tuple = (), timeout: int = 1800) -> tuple[dict, dict]:
-        """Do one turn of the session of a task. `state` is the session, and this function changes it.
-
-        "spent" is the cost of the task, "until" is the cost at which it must stop. "seen" is the last cost that Claude
-        Code gave for the present session.
-        """
-        names = [state["agent"]] if state.get("agent") else [name for name in self.steps["task"] if name in CLAUDE]
-        free = [name for name in names if not self.free_at(name)]
-        before = state.setdefault("spent", 0.0)
-        left = state.setdefault("until", limit) - before
-        if not free:
-            self._problem = NoQuota("task", min(map(self.free_at, names)))
-            raise self._problem
-        if left < LEAST_USD:
-            self._problem = NoBudget(before, self._clock())
-            raise self._problem
-        resume = bool(state.get("id"))
-        turn = claude_cli.Turn(state.get("id") or str(uuid.uuid4()), resume, left, tuple(unread))
-
-        def add(cost: float) -> None:
-            """Claude Code gives the cost of all turns of the session. After a crash, it starts again at zero."""
-            seen = state.get("seen", 0.0) if resume else 0.0
-            state.update(spent=before + (cost - seen if cost >= seen else cost), seen=cost or seen)
-        try:
-            result, stats = self._run(free[0], system, text, pictures, schema, folder=folder, write=write, timeout=timeout, turn=turn)
-        except ClaudeError as error:
-            add(error.cost_usd)
-            # After a timeout, the session exists, but nobody knows its cost.
-            if error.cost_usd or isinstance(error.__cause__, subprocess.TimeoutExpired):
-                state.update(id=turn.session, agent=free[0])
-            self._problem = error
-            if isinstance(error, LimitError):
-                self._set_limit(free[0], error)
-                self._problem = NoQuota("task", self.free_at(free[0]))
-            elif isinstance(error, claude_cli.BudgetError):
-                self._problem = NoBudget(state["spent"], self._clock())
-            raise self._problem from (None if self._problem is error else error)
-        add(stats["cost_usd"])
-        state.update(id=turn.session, agent=free[0])
-        # A turn that stopped has no statistics of its own. The next good turn has its cost.
-        told, state["told"] = state.get("told", 0.0), state["spent"]
-        return result, dict(stats, agent=free[0], cost_usd=state["spent"] - told)

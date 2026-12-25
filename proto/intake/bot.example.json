@@ -1,15 +1,10 @@
 {
   "form_url": "",
-  "limit_usd": 2.5,
   "repos": {
     "my-repository": {
       "repo": "",
       "ref": "origin/main",
-      "skip": [],
-      "setup": [],
-      "generate": [],
-      "check": [],
-      "when": {}
+      "skip": []
     }
   }
 }
