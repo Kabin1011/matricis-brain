@@ -10,6 +10,10 @@ TYPES = ("bug", "change", "investigate", "question")
 # "working" is a task in a session of Claude Code. "approved" is only in the data of an older version: a task that is closed.
 STATES = ("draft", "working", "done", "approved", "rejected", "replaced", "duplicate")
 
+# A task with this number of results to check is large. Of two real tasks, the one with 7 cost 1.76 USD in one session with
+# Opus, and the one with 13 cost 7.50 USD. The number is between them.
+LARGE = 10
+
 _TEXT = {"type": "string"}
 _TEXTS = {"type": "array", "items": _TEXT}
 _QUESTION = {
@@ -79,6 +83,11 @@ def quotes(draft: dict, messages: list[dict]) -> list[str]:
     """Return the source messages of a draft, in chat order."""
     return [message["text"] or f"[{message['picture']}]"
             for message in messages if message["id"] in draft["evidence"]]
+
+
+def size(draft: dict) -> str:
+    """Return the size of a task from its number of results to check. The owner can select the other one (D-045)."""
+    return "large" if len(draft.get("done_when", [])) >= LARGE else "small"
 
 
 def bullets(items: list[str]) -> list[str]:

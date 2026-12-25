@@ -122,7 +122,7 @@ pub fn page_order(text: &str) -> Option<PageOrder> {
         .is_some_and(|digits| !digits.is_empty() && digits.bytes().all(|b| b.is_ascii_digit()));
     let question = match action {
         "open" => Some(format!(
-            "Do you want to open {task} in Claude Code?\n\nThis starts a normal session in a new window. It works in your folder of the repository, with your own permission settings."
+            "Do you want to open {task} in Claude Code?\n\nThis starts a session in a new window. It works in your folder of the repository. It shows you a plan first, and changes no file before you approve it."
         )),
         "write" => Some(format!(
             "Do you want to write the changes of {task} to Notion?\n\nThe page shows each change. The bot writes these changes only."
@@ -149,7 +149,11 @@ pub fn page_order(text: &str) -> Option<PageOrder> {
                 "add" | "read" | "clear" | "go" | "ask" | "match" | "answer_all"
             ))
             && !known_task)
-        || !matches!(kind, "" | "research" | "notion")
+        || !match action {
+            // The size of the task selects the model and the reviews.
+            "open" => matches!(kind, "" | "small" | "medium" | "large"),
+            _ => matches!(kind, "" | "research" | "notion"),
+        }
         || (about_repo && repo.is_empty())
         || !good_answers(&order["answers"])
         // The text of each question that the owner answered. The bot compares it with the present question.
@@ -698,6 +702,20 @@ mod tests {
             |kind: &str| page_order(&json!({"id": "a", "do": "read", "kind": kind}).to_string());
         assert!(kind("notion").unwrap().line.contains("\"kind\":\"notion\""));
         assert_eq!(kind("all"), None);
+        assert_eq!(kind("large"), None);
+        let size = |size: &str| {
+            page_order(
+                &json!({"id": "a", "do": "open", "number": 2, "task": "T-0002", "kind": size})
+                    .to_string(),
+            )
+        };
+        for name in ["small", "medium", "large"] {
+            assert!(size(name)
+                .unwrap()
+                .line
+                .contains(&format!("\"kind\":\"{name}\"")));
+        }
+        assert_eq!(size("notion"), None);
         let long = json!({"id": "a", "do": "add", "note": "x".repeat(LONGEST_NOTE + 1)});
         assert_eq!(page_order(&long.to_string()), None);
     }

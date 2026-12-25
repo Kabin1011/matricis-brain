@@ -5,6 +5,7 @@ use crate::config::constant_time_eq;
 use crate::hooks::{self, Engine, HookError, ShellStep};
 use crate::pages;
 use crate::paths;
+use crate::sessions::Sessions;
 use crate::shellwrite::{self, SnapshotStore};
 use axum::body::Bytes;
 use axum::extract::{DefaultBodyLimit, Request, State};
@@ -98,6 +99,8 @@ pub(crate) struct Shared {
     /// Hook handlers that run now, by id. Only short locks use it, never together with another lock.
     hooks_in_flight: Mutex<HashMap<u64, InFlight>>,
     next_hook_id: AtomicU64,
+    /// What each session does now. Only short locks use it.
+    pub(crate) sessions: Sessions,
     /// Signal for a graceful daemon stop.
     shutdown: Notify,
 }
@@ -135,6 +138,7 @@ impl AppState {
             port: AtomicU64::new(crate::config::DEFAULT_PORT as u64),
             hooks_in_flight: Mutex::new(HashMap::new()),
             next_hook_id: AtomicU64::new(1),
+            sessions: Sessions::default(),
             shutdown: Notify::new(),
         }))
     }
@@ -307,6 +311,7 @@ impl AppState {
             let mut engine = lock(&self.0.engine);
             hooks::handle(&mut engine, tool, payload, Utc::now())?
         };
+        self.0.sessions.note(&plan.db, payload);
         // The git calls run outside of the engine lock. Other hooks do not wait for them.
         if let Some(step) = plan.shell.take() {
             track.stage("shell");

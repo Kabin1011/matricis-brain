@@ -72,8 +72,8 @@
 .facts { display: flex; flex-wrap: wrap; gap: 4px 20px; margin-top: 12px; }
 .facts span { display: inline-flex; align-items: center; gap: 6px; min-width: 0; }
 
-/* The way of a task: three stops on one line. The text below a stop tells who has the task now. */
-.steps { display: grid; grid-template-columns: repeat(3, minmax(min-content, 1fr)); margin: 32px 0 0; padding: 0; list-style: none; color: var(--muted); overflow-wrap: normal; }
+/* The way of a task: its stops on one line. The text below a stop tells who has the task now. */
+.steps { display: grid; grid-auto-flow: column; grid-auto-columns: minmax(min-content, 1fr); margin: 32px 0 0; padding: 0; list-style: none; color: var(--muted); overflow-wrap: normal; }
 .steps li { position: relative; padding: 28px 12px 0 0; }
 .steps li::before { content: ""; position: absolute; top: 0; left: 0; width: 20px; height: 20px; border: 2px solid var(--control); border-radius: 50%; }
 .steps li:not(:last-child)::after { content: ""; position: absolute; top: 9px; left: 26px; right: 6px; height: 2px; border-radius: 1px; background: var(--raised); }
@@ -118,7 +118,8 @@
 .ask .choices .button[aria-pressed="true"] { box-shadow: inset 0 0 0 2px var(--accent); }
 .ask input { width: 100%; }
 .sheet > .row, .note + p { margin-top: 12px; }
-.sheet > .session { max-width: 70ch; margin-top: 20px; }
+.sheet > .session { display: grid; gap: 8px; max-width: 70ch; margin-top: 20px; }
+.said { max-height: 16em; overflow: auto; padding: 12px; border: 1px solid var(--line); border-radius: 8px; white-space: pre-wrap; }
 .ask > .row { justify-content: flex-end; margin-top: 16px; }
 /* Questions to Claude, newest first. */
 .talk { max-width: 76ch; padding: 20px 0; border-bottom: 1px solid var(--line); }
@@ -430,7 +431,7 @@ function choices(task) {
   const empty = many(draft.missing).length > 0;
   return {
     number, next: /^(correct|move):/.test(held) ? ["go", "Continue"] : empty ? null : ["open", held ? "Continue" : "Open in Claude Code"], reject,
-    repo: true, more: draft.same ? [["join", "Join to " + draft.same.id]] : [],
+    repo: true, size: !empty && !held, more: draft.same ? [["join", "Join to " + draft.same.id]] : [],
     note: ["correct", empty ? "Fill in an empty field" : "Say what to change in this task", "Send", empty ? draft.missing[0] + ": ..." : ""],
   };
 }
@@ -451,7 +452,7 @@ function actions(task) {
   const button = ([action, text], style, note) => {
     const item = el("button", { class: "button " + style, type: "button", onclick: () => {
       if (note && !note.value.trim()) { note.focus(); return; }
-      give(task, action, list.number, { note: action === "go" ? task.held.id : note ? note.value.trim() : "" });
+      give(task, action, list.number, { kind: action === "open" && list.size ? picked.size : "", note: action === "go" ? task.held.id : note ? note.value.trim() : "" });
       if (note) orders.get(orderKey(task)).note = note;
     } }, text);
     item.disabled = waits;
@@ -466,7 +467,7 @@ function actions(task) {
   }
   return {
     note, status: [task.held && !order ? el("p", { class: "warn" }, quota(task.held)) : null, orderText(order), botRuns ? null : el("p", { class: "warn" }, "The bot does not run, so it cannot take an order now.")],
-    buttons: [list.reject ? button(list.reject, "") : null, list.repo ? moveChoice(task, waits) : null, list.toTask ? repoChoiceFor(task, waits, "Make a task in code", "totask", repos) : null, many(list.more).map(item => button(item, "")), list.next ? button(list.next, "next") : null],
+    buttons: [list.reject ? button(list.reject, "") : null, list.repo ? moveChoice(task, waits) : null, list.toTask ? repoChoiceFor(task, waits, "Make a task in code", "totask", repos) : null, many(list.more).map(item => button(item, "")), list.size ? sizeChoice(task, waits) : null, list.next ? button(list.next, "next") : null],
   };
 }
 function moveChoice(task, waits) {
@@ -476,6 +477,18 @@ function repoChoiceFor(task, waits, text, action, names) {
   const item = el("select", { class: "button", "aria-label": text }, el("option", { value: "" }, text), names.map(name => el("option", { value: name }, name || "This repository")));
   item.disabled = waits;
   item.addEventListener("change", () => { if (item.selectedIndex) give(task, action, task.number, { repo: item.value }); });
+  return item;
+}
+const SIZES = { small: "Small: Sonnet", medium: "Medium: Opus", large: "Large: Opus and two reviews" };
+let picked = {};
+// The owner can change the size before the session starts. The bot selects one from the number of results to check.
+function sizeChoice(task, waits) {
+  const size = picked.task === orderKey(task) ? picked.size : (task.draft || {}).size || "small";
+  const item = el("select", { class: "button", "aria-label": "Size and model" }, Object.entries(SIZES).map(([value, text]) => el("option", { value }, text)));
+  item.value = size;
+  item.disabled = waits;
+  picked = { task: orderKey(task), size };
+  item.addEventListener("change", () => { picked.size = item.value; });
   return item;
 }
 function repeated(task) {
@@ -565,12 +578,15 @@ function drawAdd() {
   addButton.textContent = order && order.waits ? "Works on the request" : "New request";
   document.getElementById("add-result").replaceChildren(...order && !order.waits ? [orderText(order)] : []);
 }
-// The stages of a task. The bot does not see the session, so the owner says when the task is done.
+// The stages of a task. The owner says when the task is done.
 function stages(task, style) {
-  const now = { working: 1, done: 3 }[task.state] ?? 0, stopped = task.column === "closed";
-  const kinds = ["Intake", "Claude Code", "Done"].map((name, index) => [name, index < now ? "done" : index > now || stopped ? "" : task.column === "working" ? "works" : "now"]);
+  // A task from an older version has no size, and its session has no stages.
+  const names = !task.size ? ["Intake", "Claude Code", "Done"] : ["Intake", "Plan", "Code", task.size === "large" ? "Check" : "", "Done"].filter(Boolean);
+  const inSession = task.size && task.session ? names.indexOf({ plan: "Plan", code: "Code", check: "Check" }[task.session.stage]) : 1;
+  const now = { working: inSession < 0 ? 2 : inSession, done: names.length }[task.state] ?? 0, stopped = task.column === "closed";
+  const kinds = names.map((name, index) => [name, index < now ? "done" : index > now || stopped ? "" : task.column === "working" ? "works" : "now"]);
   if (style === "mini") return el("span", { class: "mini", "aria-hidden": "true" }, kinds.map(([, kind]) => el("i", { class: kind })));
-  const words = { now: "Your turn", works: task.step ? "The bot works" : "Session is open" };
+  const words = { now: task.session && task.session.state === "limit" ? "Usage limit" : "Your turn", works: task.step ? "The bot works" : task.session ? "Claude Code works" : "Session is open" };
   return el("ol", { class: "steps" }, kinds.map(([name, kind]) => el("li", words[kind] ? { class: kind, "aria-current": "step" } : { class: kind },
     kind === "done" ? icon("check") : null, name, words[kind] ? el("small", null, words[kind]) : null)));
 }
@@ -584,6 +600,17 @@ function closedMark(task) {
   title.textContent = task.note;
   mark.append(title);
   return mark;
+}
+// What the session does now, and its last words. The owner answers in the session, and not here.
+function session(now) {
+  const place = "The session is in a window on this computer. On the phone, open Code in the Claude app. ";
+  const next = { works: "", waits: "Answer there, or select Done when the task is done.", asks: "Answer there.", plan: "Read the plan below, then approve it or say what to change there.", failed: "Look there for the error.", closed: "Select Open again to continue, or Done.",
+    limit: "While the window stays open, Claude Code continues by itself after the reset. If it does not, write \"continue\" there." };
+  return el("div", { class: "session" },
+    now ? el("p", { class: "muted" }, "Last sign of the session: " + when(now.at) + ".") : null,
+    now && now.text ? [el("strong", null, "Claude Code says"), el("p", { class: "said" }, now.text)] : null,
+    now && now.plan ? now.state === "plan" ? [el("strong", null, "Plan"), el("p", { class: "said" }, now.plan)] : el("details", null, el("summary", null, "Plan"), el("p", { class: "said" }, now.plan)) : null,
+    el("p", null, now && now.state === "closed" ? next.closed : place + (now ? next[now.state] : "Select Done when the task is done.")));
 }
 const plural = (number, one) => number + " " + one + (number === 1 ? "" : "s");
 
@@ -759,7 +786,7 @@ function drawDetail(task) {
     el("p", null, task.note),
     el("div", { class: "facts muted" }, facts.map(([mark, text]) => el("span", null, icon(mark), text))),
     stages(task, "full"),
-    task.state === "working" && !task.step ? el("p", { class: "session" }, "The session is in a window on this computer. On the phone, open Code in the Claude app. Matricis does not see the session, so select Done when the task is done.") : null,
+    task.state === "working" && !task.step ? session(task.session) : null,
     needs(task), note,
     cards("Warnings", many(draft.warnings).map(text => card("alert", "warning", text))),
     cards("Causes", many(draft.suspects).map(text => card("question", "maybe", text, "Possible. Check it before a repair."))),

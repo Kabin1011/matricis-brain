@@ -28,8 +28,9 @@ gives no such warning.
   - `agents`, beside `repos`, changes the agents of a step, for example `{"intake": ["haiku"]}`. The steps are in
     `proto/intake/agents.py`. An agent is `opus`, `sonnet`, `haiku` or `codex`.
 - Matricis does not write code (D-043). "Open in Claude Code" opens a normal session in the repository of the task, with
-  the full task as its first message. Use the session in its window, or in the Claude app on the phone. Then select
-  "Done" in Matricis. See `docs/milestones/I5-hand-over-to-claude-code.md`.
+  the full task as its first message. The session shows you a plan first, and changes no file before you approve it. The
+  size beside the button selects Sonnet, Opus, or Opus with two reviews (D-045). Use the session in its window, or in the Claude
+  app on the phone. Then select "Done" in Matricis. See `docs/milestones/I5-hand-over-to-claude-code.md`.
 - The bot also offers each repository that a session of Claude Code or Codex uses. "Repositories" in the window
   shows the list. Hide a repository there.
 - The session gets the task in ASD-STE100 English. A task in a different language is translated one time, and the first

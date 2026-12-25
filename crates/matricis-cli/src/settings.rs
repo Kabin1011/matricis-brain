@@ -19,6 +19,8 @@ pub const EVENTS: [&str; 6] = [
     "Stop",
     "SessionEnd",
 ];
+/// Events of Claude Code only. They say that a session waits for the owner (D-044).
+const CLAUDE_EVENTS: [&str; 3] = ["StopFailure", "Notification", "Interrupt"];
 /// Events that need a tool matcher.
 const TOOL_EVENTS: [&str; 2] = ["PreToolUse", "PostToolUse"];
 
@@ -146,7 +148,11 @@ fn count_ours(groups: &[Value]) -> Vec<&Value> {
 pub fn add_hooks(config: &mut Value, tool: Tool, command: &str) -> Result<Vec<String>, String> {
     let hooks = hooks_object(config)?;
     let mut changes = Vec::new();
-    for event in EVENTS {
+    let more: &[&str] = match tool {
+        Tool::ClaudeCode => &CLAUDE_EVENTS,
+        Tool::Codex => &[],
+    };
+    for event in EVENTS.iter().chain(more).copied() {
         let wanted = handler(tool, event, command);
         let slot = hooks
             .entry(event)
@@ -229,7 +235,7 @@ mod tests {
     fn add_to_empty_config() {
         let mut config = parse_config("").unwrap();
         let changes = add_hooks(&mut config, Tool::ClaudeCode, CMD).unwrap();
-        assert_eq!(changes.len(), EVENTS.len());
+        assert_eq!(changes.len(), EVENTS.len() + CLAUDE_EVENTS.len());
         let pre = &config["hooks"]["PreToolUse"][0];
         assert_eq!(pre["matcher"], "*");
         assert_eq!(pre["hooks"][0]["command"], CMD);
@@ -245,7 +251,7 @@ mod tests {
         let changes = add_hooks(&mut config, Tool::ClaudeCode, CMD).unwrap();
         assert!(changes.is_empty());
         assert_eq!(render(&config), first);
-        for event in EVENTS {
+        for event in EVENTS.iter().chain(&CLAUDE_EVENTS) {
             let groups = config["hooks"][event].as_array().unwrap();
             assert_eq!(count_ours(groups).len(), 1, "event {event}");
         }
@@ -294,6 +300,7 @@ mod tests {
         // Codex runs commandWindows in PowerShell: no quotes for a path with no space.
         assert_eq!(end["commandWindows"], "C:/bin/matricis-hook.exe codex");
         assert_eq!(config["hooks"]["Stop"][0]["hooks"][0]["timeout"], 5);
+        assert!(config["hooks"].get("StopFailure").is_none());
     }
 
     #[test]
@@ -315,7 +322,7 @@ mod tests {
         let original = config.clone();
         add_hooks(&mut config, Tool::ClaudeCode, CMD).unwrap();
         let changes = remove_hooks(&mut config).unwrap();
-        assert_eq!(changes.len(), EVENTS.len());
+        assert_eq!(changes.len(), EVENTS.len() + CLAUDE_EVENTS.len());
         assert_eq!(config, original);
         assert!(remove_hooks(&mut config).unwrap().is_empty());
     }
