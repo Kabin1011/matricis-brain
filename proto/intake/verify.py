@@ -6,7 +6,8 @@ small context. It gets the task, the answers of the owner and the first commit, 
 the checks of the repository, compares each requirement, and uses the changed parts in a browser.
 
 A first check that finds faults goes back to the author by itself. All other results wait for the owner, who decides about
-the push. The field `verify` of the task has the state: "runs", "passed", "failed" or "error".
+the push. The field `verify` of the task has the state: "runs", "passed", "failed" or "error". `commits` is the number of
+commits of the task, from git. Without a commit, the owner gets no button for a push.
 """
 from __future__ import annotations
 
@@ -114,11 +115,12 @@ def read_work(path: Path, repo: Path) -> dict:
         if not re.fullmatch(r"[0-9a-fA-F]{7,40}", base):
             raise BadWork(f'"base" must be the id of a commit, and not {base[:60]}.')
         base = git(folder, "rev-parse", "--verify", f"{base}^{{commit}}")
+        commits = int(git(folder, "rev-list", "--count", f"{base}..HEAD"))
     except (RepoError, OSError) as error:
         raise BadWork(f"The folder or the commit is not correct: {error}") from error
     text = {key: value if isinstance(value, str) else json.dumps(value, ensure_ascii=False, indent=1)
             for key in ("answers", "start", "notes") if (value := work.get(key))}
-    return {"folder": folder, "base": base, "answers": "", "start": "", "notes": "", **text}
+    return {"folder": folder, "base": base, "commits": commits, "answers": "", "start": "", "notes": "", **text}
 
 
 def _shared(folder: Path) -> Path:
@@ -263,13 +265,13 @@ class Checker:
             text = (folder / "task.md").read_text(encoding="utf-8")
             task = text[text.find("\n# ") + 1:]  # The first part is an instruction to the author.
         except BadWork as error:
-            self._finish(row, dict(verify, state="failed", items=[], summary=str(error)))
+            self._finish(row, dict(verify, state="failed", items=[], commits=0, summary=str(error)))
             return
         except (RepoError, OSError) as error:
             self._finish(row, dict(verify, state="error", items=[], summary=f"Not checked. {error}"))
             return
         self._save(row, {**{key: verify[key] for key in ("work", "returns")}, "state": "runs", "at": self._clock(), "commit": head,
-                         "session": session, "items": [], "summary": "A separate session checks the work."})
+                         "session": session, "commits": work["commits"], "items": [], "summary": "A separate session checks the work."})
         self._job, self._stopped = (row["number"], verify["work"]), False
         threading.Thread(target=self._thread, args=(self._job, row, work, prompt(row, work, task) if not again else CONTINUE, session, again), daemon=True).start()
 
@@ -280,6 +282,8 @@ class Checker:
             verify = judge(row["draft"]["done_when"], result)
             if _state(work["folder"]) != before:
                 verify["summary"] += "\nThe files or the commit changed during the check, so the result can be for older code."
+            if not work["commits"]:
+                verify["summary"] += "\nThere is no commit, so there is nothing to push."
             verify["cost_usd"] = round(stats["cost_usd"], 2)
         except LimitError as error:
             verify = {"state": "error", "items": [], "summary": "Not checked. Claude has no quota now."}

@@ -160,8 +160,13 @@ class SessionsTest(unittest.TestCase):
         self.show(waits(report, verify={"state": "runs"}), waits(ask("2", "report", ""), 3))
         self.assertEqual(self.api.calls, [], "the check runs, and the other session has nothing to say")
         self.show(waits(report))
-        self.assertIn(cards.NOT_CHECKED, self.last()[0])
+        self.assertIn(cards.NO_COMMIT, self.last()[0])
         self.assertIn("done:2", self.last()[1].values())
+        for verify in (None, {"state": "passed", "commits": 0}):
+            self.show(waits(report, verify=verify))
+            self.assertNotIn("Push", self.last()[1])
+            self.assertEqual(self.phone.button(self.store, "1:push"), "closed", "there is nothing to push")
+        self.show(waits(report, verify={"state": "passed", "commits": 1}))
         self.press("Push")
         self.assertEqual(self.orders(), [("1", {"do": "say", "text": "The owner says: " + sessions.PUSH})])
         lost = {**waits(None), "session": {"ask": None, "message": {"text": "The owner says: go", "lost": True}}}

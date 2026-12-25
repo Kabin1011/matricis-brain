@@ -85,7 +85,7 @@ class CheckTests(CheckBase):
         self.write(number, report="All is perfect.", answers=[{"question": "Which clock?", "answer": "The new one"}])
         found = self.check(number)
         self.assertEqual((found["state"], found["cost_usd"], found["session"]), ("passed", 0.32, self.calls[0]["session"]))
-        self.assertEqual(found["commit"], repo.git(self.repo, "rev-parse", "HEAD"))
+        self.assertEqual((found["commit"], found["commits"]), (repo.git(self.repo, "rev-parse", "HEAD"), 1))
         self.assertEqual([(item["text"], item["result"]) for item in found["items"]], list(zip(DONE_WHEN, ("met", "cannot tell"))))
         self.assertIn("1 of 2 requirements met, 1 not confirmed.", found["summary"])
         self.assertIn("Also seen: An old fault.", found["summary"])
@@ -111,6 +111,13 @@ class CheckTests(CheckBase):
         self.assertEqual((found["state"], len(self.told), self.calls[1]["work"]["notes"]), ("failed", 1, "The hour 25 is correct."))
         self.write(number)  # The owner asked for a change, so this is new work.
         self.assertEqual((self.check(number)["state"], len(self.told)), ("runs", 2))
+
+    def test_a_work_without_a_commit_says_that_there_is_nothing_to_push(self):
+        number, self.results = self.add(), [result()]
+        self.write(number, base=repo.git(self.repo, "rev-parse", "HEAD"))
+        found = self.check(number)
+        self.assertEqual((found["state"], found["commits"]), ("passed", 0))
+        self.assertIn("nothing to push", found["summary"])
 
     def test_the_owner_gets_the_faults_when_the_author_does_nothing(self):
         number, self.results = self.add(), [result(good=False)]

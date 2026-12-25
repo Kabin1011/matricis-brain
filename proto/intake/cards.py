@@ -592,6 +592,7 @@ SESSION_HOW = {"question": "Muốn trả lời bằng lời của bạn: reply v
 CHECK_STATE = {"runs": "Phiên kiểm tra độc lập đang chạy. Chưa push được cho tới khi nó xong.", "passed": "Kiểm tra độc lập: ĐẠT.",
                "failed": "Kiểm tra độc lập: CÓ LỖI.", "error": "Kiểm tra độc lập: không chạy được."}
 NOT_CHECKED = "Chưa có kiểm tra độc lập."
+NO_COMMIT = "Phiên không báo có commit nào, nên chưa có gì để push."
 CHECK_RESULT = {"met": "đạt", "not met": "KHÔNG đạt", "cannot tell": "không rõ"}
 LONGEST_SHOWN = 3000  # A longer text also comes as a file.
 IS_PUSH = re.compile(r"\bgit\b.*\bpush\b|\bgh\s+pr\s+merge\b", re.DOTALL)
@@ -603,6 +604,12 @@ def _ask_of(item: dict) -> dict:
 
 def check_runs(item: dict) -> bool:
     return (item.get("verify") or {}).get("state") == "runs"
+
+
+def can_push(item: dict) -> bool:
+    """True if the task has a commit. The session writes `work.json` only after a change of code (verify.py)."""
+    result = item.get("verify")
+    return bool(result) and result.get("commits") != 0 and not check_runs(item) and item["session"].get("stage") != "plan"
 
 
 def is_push(item: dict) -> bool:
@@ -636,7 +643,7 @@ def _check_lines(item: dict, scale: float) -> list[str]:
     if not (is_push(item) or (_ask_of(item)["kind"] == "report" and item["session"].get("stage") != "plan")):
         return []
     if not result:
-        return ["", f"<b>{NOT_CHECKED}</b>"]
+        return ["", f"<b>{NOT_CHECKED if is_push(item) else NO_COMMIT}</b>"]
     lines = ["", f"<b>{CHECK_STATE.get(result.get('state'), NOT_CHECKED)}</b>", escape(_cut(result.get("summary") or "", int(1500 * scale)))]
     open_items = [one for one in result.get("items") or [] if one.get("result") != "met"]
     lines += [f"• {CHECK_RESULT.get(one.get('result'), '?')}: {escape(_cut(one.get('text', ''), 160))}" for one in open_items[:6]]
@@ -684,7 +691,7 @@ def session_buttons(name: str, item: dict, given: dict, picked: list) -> dict:
     elif ask["kind"] == "permission":
         rows = [[key("Do not allow", "deny")] + ([] if push_waits(item) else [key("Allow", "allow")])]
     elif ask["kind"] == "report":
-        push = [] if check_runs(item) or item["session"].get("stage") == "plan" else [key("Push", "push")]
+        push = [key("Push", "push")] if can_push(item) else []
         rows = [[key("Answer", "type"), *push], [{"text": "Done", "callback_data": f"done:{item['number']}"}]]
     else:
         question = session_question(item, given)
