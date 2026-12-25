@@ -14,7 +14,7 @@ a message. Select the message, or "Update" in the menu of the icon. If a new ver
 comes back with its data. The old version stays in `%LOCALAPPDATA%\matricis\previous`.
 
 Windows can show a warning for the file from the browser, because it has no paid signature. An update from the menu
-gives no such warning.
+gives no such warning. If an update is not possible, the message offers the page of the release.
 
 ## The Windows app
 

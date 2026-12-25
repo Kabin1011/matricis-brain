@@ -7,7 +7,7 @@ use crate::supervisor::{self, Order, State};
 use crate::theme::Theme;
 use crate::updates::{News, Updates};
 use crate::win32::*;
-use matricis_cli::{daemon, open_dashboard};
+use matricis_cli::{daemon, open_dashboard, update};
 use raw_window_handle::{
     HandleError, HasWindowHandle, RawWindowHandle, Win32WindowHandle, WindowHandle,
 };
@@ -268,18 +268,7 @@ impl App {
             return;
         }
         if let Some(link) = supervisor::web_link(&text) {
-            let (verb, link) = (wide("open"), wide(link));
-            // SAFETY: the texts live during the call. `web_link` permits only an address with https.
-            unsafe {
-                ShellExecuteW(
-                    self.window.get(),
-                    verb.as_ptr(),
-                    link.as_ptr(),
-                    null(),
-                    null(),
-                    SW_SHOW,
-                )
-            };
+            self.open_in_browser(link);
             return;
         }
         let Some(order) = supervisor::page_order(&text) else {
@@ -315,6 +304,22 @@ impl App {
         if let Err(error) = result {
             self.tell(&error);
         }
+    }
+
+    /// Give only an address with https that this program or `web_link` checked.
+    fn open_in_browser(&self, link: &str) {
+        let (verb, link) = (wide("open"), wide(link));
+        // SAFETY: the texts live during the call.
+        unsafe {
+            ShellExecuteW(
+                self.window.get(),
+                verb.as_ptr(),
+                link.as_ptr(),
+                null(),
+                null(),
+                SW_SHOW,
+            )
+        };
     }
 
     fn tell(&self, text: &str) {
@@ -465,7 +470,13 @@ impl App {
                 "Version {} is the newest version.",
                 matricis_core::VERSION
             )),
-            Some(News::Failed(error)) => self.tell(&format!("The update is not possible: {error}")),
+            Some(News::Failed(error)) => {
+                if ask(&format!(
+                    "The update is not possible now.\n\n{error}\n\nDo you want to open the download page? There you can get MatricisSetup.exe and start it."
+                )) {
+                    self.open_in_browser(update::PAGE);
+                }
+            }
             Some(News::Ready(setup)) => {
                 if !self.may_stop_the_bot() {
                     return;
