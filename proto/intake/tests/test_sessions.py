@@ -147,7 +147,7 @@ class SessionsTest(unittest.TestCase):
         self.show(waits(push, verify={"state": "failed", "summary": "One fault", "items": [
             {"text": "A", "result": "met"}, {"text": "B <b>", "result": "not met"}]}))
         self.assertEqual([method for method, _ in self.api.calls[-2:]], ["deleteMessage", "sendMessage"], "the result makes a sound")
-        self.assertIn("1/2 yêu cầu đạt", self.last()[0])
+        self.assertIn("One fault", self.last()[0])
         self.assertIn("KHÔNG đạt: B &lt;b&gt;", self.last()[0])
         self.press("Allow")
         self.assertEqual(self.orders(), [("1", {"do": "allow"})])

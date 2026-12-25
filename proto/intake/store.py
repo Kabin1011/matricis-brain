@@ -283,6 +283,12 @@ class Store:
             self.db.execute("UPDATE draft SET state='working', body=json_set(body,'$.session',?,'$.size',?), changed=? "
                             "WHERE id=? AND state IN ('draft','working')", (session, size, time.time(), number))
 
+    def set_verify(self, number: int, verify: dict) -> None:
+        """Keep the state of the check of a finished work."""
+        with self.db:
+            self.db.execute("UPDATE draft SET body=json_set(body,'$.verify',json(?)), changed=? WHERE id=? AND state='working'",
+                            (json.dumps(verify), time.time(), number))
+
     def pictures_of(self, rows: list[dict]) -> tuple[bytes, ...]:
         """Return the pictures of tasks. A form names its own ones. A chat gives all its pictures to each of its tasks."""
         items = []

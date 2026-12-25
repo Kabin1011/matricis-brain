@@ -630,18 +630,15 @@ def session_question(item: dict, given: dict) -> dict:
     return _ask_of(item)["questions"][len(given)]
 
 
-def _check_lines(item: dict) -> list[str]:
+def _check_lines(item: dict, scale: float) -> list[str]:
     """Return the result of the independent check. The owner sees it before a push."""
     result = item.get("verify")
     if not (is_push(item) or (_ask_of(item)["kind"] == "report" and item["session"].get("stage") != "plan")):
         return []
     if not result:
         return ["", f"<b>{NOT_CHECKED}</b>"]
-    lines = ["", f"<b>{CHECK_STATE.get(result.get('state'), NOT_CHECKED)}</b>", escape(_cut(result.get("summary") or "", 500))]
-    items = result.get("items") or []
-    open_items = [one for one in items if one.get("result") != "met"]
-    if items:
-        lines.append(f"{len(items) - len(open_items)}/{len(items)} yêu cầu đạt.")
+    lines = ["", f"<b>{CHECK_STATE.get(result.get('state'), NOT_CHECKED)}</b>", escape(_cut(result.get("summary") or "", int(1500 * scale)))]
+    open_items = [one for one in result.get("items") or [] if one.get("result") != "met"]
     lines += [f"• {CHECK_RESULT.get(one.get('result'), '?')}: {escape(_cut(one.get('text', ''), 160))}" for one in open_items[:6]]
     return [line for line in lines if line or line == lines[0]]
 
@@ -670,7 +667,7 @@ def session_card(item: dict, given: dict, picked: list, late: bool = False) -> s
             lines.append(escape(_cut(ask["text"], int(LONGEST_SHOWN * scale))))
         if session_file(item):
             lines.append("(Bản đầy đủ trong file ở trên.)" + (f" File thiếu {ask['cut']} ký tự cuối." if ask.get("cut") else ""))
-        lines += _check_lines(item) + (["", f"<b>{SESSION_LATE}</b>"] if late else []) + ["", SESSION_HOW[ask["kind"]]]
+        lines += _check_lines(item, scale) + (["", f"<b>{SESSION_LATE}</b>"] if late else []) + ["", SESSION_HOW[ask["kind"]]]
         return "\n".join(lines)
 
     return _fit(make)

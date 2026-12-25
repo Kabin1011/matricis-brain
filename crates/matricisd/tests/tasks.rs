@@ -660,14 +660,7 @@ async fn a_task_shows_its_stage_and_the_plan() {
             "code",
             Some(plan),
         ),
-        (
-            "PreToolUse",
-            json!({"tool_name": "Agent", "tool_input": {"subagent_type": "requirement-check"}}),
-            "works",
-            "check",
-            Some(plan),
-        ),
-        ("Stop", json!({}), "waits", "check", Some(plan)),
+        ("Stop", json!({}), "waits", "code", Some(plan)),
     ];
     for (name, more, state, stage, plan) in steps {
         hook(&app, name, more).await;
@@ -684,6 +677,30 @@ async fn a_task_shows_its_stage_and_the_plan() {
             state == "plan"
         );
     }
+    // The author waits while a separate session checks its work. A fault in the author still needs the owner.
+    let set = |state: &str| {
+        conn.execute(
+            "UPDATE draft SET body = json_set(body, '$.verify', json_object('state', ?1))",
+            [state],
+        )
+        .unwrap()
+    };
+    set("runs");
+    let task = app.get("/v0/ui/tasks/1").await;
+    assert_eq!(
+        (&task["column"], &task["note"], &task["verify"]),
+        (
+            &json!("working"),
+            &json!("A separate session checks the work."),
+            &json!({"state": "runs"})
+        )
+    );
+    hook(&app, "StopFailure", json!({"error": "unknown"})).await;
+    assert_eq!(app.get("/v0/ui/tasks/1").await["column"], "waiting");
+    hook(&app, "Stop", json!({})).await;
+    set("passed");
+    assert_eq!(app.get("/v0/ui/tasks/1").await["column"], "waiting");
+
     // After a new start, the event log says that the owner approved the plan. A new event keeps this stage.
     let state = matricisd::init_state(&app.home.path).unwrap();
     state.set_intake_dir(app.home.path.clone());

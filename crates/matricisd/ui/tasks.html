@@ -502,7 +502,7 @@ function repoChoiceFor(task, waits, text, action, names) {
   return item;
 }
 // The bot selects the model from the size and the importance of the task (D-049).
-const SIZES = { small: "Sonnet", medium: "Opus, because the task is important", large: "Opus with two reviews, because the task is large" };
+const SIZES = { small: "Sonnet", medium: "Opus, because the task is important", large: "Opus with a review of the plan, because the task is large" };
 function repeated(task) {
   return many(task.repeats).map(item => {
     const text = item.id + ": " + (many(item.adds).join("; ") || "no new facts");
@@ -593,12 +593,12 @@ function drawAdd() {
 // The stages of a task. The owner says when the task is done.
 function stages(task, style) {
   // A task from an older version has no size, and its session has no stages.
-  const names = !task.size ? ["Intake", "Claude Code", "Done"] : ["Intake", "Plan", "Code", task.size === "large" ? "Check" : "", "Done"].filter(Boolean);
-  const inSession = task.size && task.session ? names.indexOf({ plan: "Plan", code: "Code", check: "Check" }[task.session.stage]) : 1;
-  const now = { working: inSession < 0 ? 2 : inSession, done: names.length }[task.state] ?? 0, stopped = task.column === "closed";
+  const names = !task.size ? ["Intake", "Claude Code", "Done"] : ["Intake", "Plan", "Code", "Check", "Done"];
+  const inSession = !task.size ? 1 : task.verify ? 3 : task.session && task.session.stage === "code" ? 2 : 1;
+  const now = { working: inSession, done: names.length }[task.state] ?? 0, stopped = task.column === "closed";
   const kinds = names.map((name, index) => [name, index < now ? "done" : index > now || stopped ? "" : task.column === "working" ? "works" : "now"]);
   if (style === "mini") return el("span", { class: "mini", "aria-hidden": "true" }, kinds.map(([, kind]) => el("i", { class: kind })));
-  const words = { now: task.session && task.session.state === "limit" ? "Usage limit" : "Your turn", works: task.step ? "The bot works" : task.session ? "Claude Code works" : "Session is open" };
+  const words = { now: task.session && task.session.state === "limit" ? "Usage limit" : "Your turn", works: task.step ? "The bot works" : checkRuns(task) ? "A separate session" : task.session ? "Claude Code works" : "Session is open" };
   return el("ol", { class: "steps" }, kinds.map(([name, kind]) => el("li", words[kind] ? { class: kind, "aria-current": "step" } : { class: kind },
     kind === "done" ? icon("check") : null, name, words[kind] ? el("small", null, words[kind]) : null)));
 }

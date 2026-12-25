@@ -413,6 +413,9 @@ fn place(draft: &Draft, now: Option<&Now>) -> (&'static str, String) {
             count(open, "question for you", "questions for you"),
         ),
         "draft" => ("waiting", "Ready for Claude Code.".into()),
+        "working" if checks(draft, now) => {
+            ("working", "A separate session checks the work.".into())
+        }
         // The owner says when the task is done. A session that waits needs the owner.
         "working" => match now.map(|now| now.doing) {
             // A crash or a lost hook gives no event, so only the time can show it.
@@ -448,6 +451,15 @@ fn place(draft: &Draft, now: Option<&Now>) -> (&'static str, String) {
         "approved" => ("closed", "Closed in an older version.".into()),
         other => ("closed", other.to_owned()),
     }
+}
+
+/// True while a separate session checks the work (`verify.py`) and the author waits. Its check has a time limit.
+fn checks(draft: &Draft, now: Option<&Now>) -> bool {
+    draft.body["verify"]["state"] == "runs"
+        && matches!(
+            now.map(|now| now.doing),
+            None | Some(Doing::Waits | Doing::Closed)
+        )
 }
 
 /// Return the time since the last event of the session, or since the start of the task if there was no event.
