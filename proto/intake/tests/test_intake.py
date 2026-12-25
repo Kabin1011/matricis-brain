@@ -340,6 +340,7 @@ class PipelineTests(Base):
         self.assertIn("chỉ sửa trên mobile", ask.calls[0]["text"])
         self.assertEqual(self.store.draft(numbers[0])["state"], "replaced")
         self.assertEqual(self.store.draft(new)["quotes"], ["đồng hồ bị trễ"])
+        self.assertEqual(self.store.draft(new)["draft"]["notes"], ["chỉ sửa trên mobile"], "the session gets the exact words")
         self.assertFalse(self.store.decide(numbers[0], "rejected"))
 
     def test_questions_skip_rejected_drafts(self):
@@ -468,6 +469,10 @@ class HandoffTests(Base):
         again = Store(self.store.folder)
         self.addCleanup(again.close)
         self.assertEqual(again.draft(1)["draft"]["size"], "large")
+        for size, kept in (("S", "large"), ("medium", "medium")):  # "S" is a size of the plans before D-043.
+            again.set_size(1, size)
+            Store(self.store.folder).close()
+            self.assertEqual(again.draft(1)["draft"]["size"], kept)
 
     def test_the_rule_to_read_the_files_has_the_form_of_claude_code(self):
         self.assertEqual(handoff._read_rule(PurePosixPath("/home/me/T-0001")), "Read(//home/me/T-0001/**)")

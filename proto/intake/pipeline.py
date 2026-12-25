@@ -171,6 +171,8 @@ def revise(store: Store, config: Config, number: int, note: str, ask, pictures=(
         raise ClaudeError("The new version has no draft.")
     kept = {key: row["draft"][key] for key in ("evidence", "same", "not_same", "repo", "earlier", "notes") if key in row["draft"]}
     draft = {**result["drafts"][0], **kept}
+    if not note.startswith(ANSWER_NOTE):
+        draft["notes"] = draft.get("notes", []) + [note]  # The session also gets the exact words of the owner.
     return store.replace(number, _with_pictures(draft, pictures), said)
 
 

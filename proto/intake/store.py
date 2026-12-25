@@ -50,8 +50,9 @@ class Store:
         self.db = sqlite3.connect(folder / "intake.db")
         self.db.row_factory = sqlite3.Row
         self.db.executescript(_SCHEMA)
-        with self.db:  # A task from before D-045 that is not in a session has no size.
-            for row in self.db.execute("SELECT id, body FROM draft WHERE state='draft' AND json_extract(body,'$.size') IS NULL").fetchall():
+        with self.db:  # A task from before D-045 that is not in a session has no size, or a size of the old plans, such as "S".
+            for row in self.db.execute("SELECT id, body FROM draft WHERE state='draft' AND "
+                                       "coalesce(json_extract(body,'$.size'),'') NOT IN ('small','medium','large')").fetchall():
                 self.db.execute("UPDATE draft SET body=? WHERE id=?", (_body(json.loads(row["body"])), row["id"]))
 
     def close(self) -> None:

@@ -283,6 +283,11 @@ impl App {
             return;
         }
         let Some(order) = supervisor::page_order(&text) else {
+            // Without this, the page waits for a dialog that never opens.
+            self.tell("Matricis cannot do this order, and nothing changed. Look for an update of the app.");
+            if let Some(view) = self.view.borrow().as_ref() {
+                let _ = view.evaluate_script("orderStopped()");
+            }
             return;
         };
         let state = self.state();

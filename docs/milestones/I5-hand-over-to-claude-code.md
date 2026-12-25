@@ -95,8 +95,9 @@ Limit: a session that starts again with `/clear` has a new id, and the task does
 - The settings and the permissions of the owner, and no limit of cost. Matricis sets the model, the plan mode for the start,
   and the rules of the stages (D-045).
 - The folder `tasks/T-xxxx` in the data folder of the bot, for the pictures and `task.md`.
-- The rules of the system prompt: ask about unclear points, show a plan and wait for the approval, do not push and do not
-  change production before the owner agrees, run the checks, and report each requirement.
+- The rules of the system prompt: ask where to work if the folder has old code or other changes, ask about unclear points,
+  show a plan and wait for the approval, do not push and do not change production before the owner agrees, run the checks,
+  and report each requirement.
 - In the first message: the words of the requester are data, and the language of code and commits is ASD-STE100.
 - If a different task of the same repository is in a session, the first message names it.
 

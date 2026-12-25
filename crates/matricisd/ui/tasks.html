@@ -389,8 +389,8 @@ function give(task, action, number, { note = "", name = orderKey(task), repo = "
   redraw();
   setTimeout(poll, 700);
 }
-// The app calls this function when the owner answers "No", or when the bot is paused.
-window.orderStopped = id => { for (const [key, order] of orders) if (order.id === id) orders.delete(key); redraw(); };
+// The app calls this function when the owner answers "No", or when the bot is paused. An order that the app does not know has no id.
+window.orderStopped = id => { for (const [key, order] of orders) if (id ? order.id === id : order.at === Infinity) orders.delete(key); redraw(); };
 // The app calls this function when the bot has the order.
 window.orderSent = id => { for (const order of orders.values()) if (order.id === id && order.waits) Object.assign(order, { at: Date.now(), text: "Sent to the bot." }); redraw(); };
 // Read the results of the bot. Select the new task or the new version.
