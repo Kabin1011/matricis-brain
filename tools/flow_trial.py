@@ -1,0 +1,128 @@
+"""Try the workflow of a task (D-051) with the real Claude Code, apart from the installed app.
+
+Usage: python tools/flow_trial.py ROOT REPO. Run it on Windows after a change of the hooks, or for a new Claude Code.
+ROOT has `src`, a clone of this repository with a build in src/target/release. It also gets the files of the trial.
+REPO is a repository that Claude Code trusts. The trial tells the session to change no file. The push of the trial goes to a remote that does not exist, so it sends nothing."""
+import json, os, secrets, shutil, subprocess, sys, time, urllib.request
+from pathlib import Path
+
+root, repo, port = Path(sys.argv[1]).resolve(), Path(sys.argv[2]).resolve(), 47822
+run = root / f"run-{int(time.time())}"
+home, data, binary = run / "home", run / "data", run / "bin"
+for folder in (home, data, binary):
+    folder.mkdir(parents=True)
+suffix = ".exe" if os.name == "nt" else ""
+for name in ("matricisd", "matricis-hook"):
+    shutil.copy(root / "src/target/release" / (name + suffix), binary / (name + ".exe"))
+shutil.copytree(root / "src/proto/intake", binary / "intake")
+(home / "config.toml").write_text(f"port = {port}\nintake_dir = '{data.as_posix()}'\n", encoding="utf-8")
+(data / "bot.json").write_text(json.dumps({"repos": {"trial": {"repo": str(repo), "ref": "HEAD"}}}), encoding="utf-8")
+os.environ["MATRICIS_HOME"] = str(home)  # The hooks of the new window use this daemon, and not the installed one.
+sys.path.insert(0, str(binary / "intake"))
+import handoff, pipeline  # noqa: E402
+from store import Store  # noqa: E402
+
+assert handoff.HOOK.is_file(), handoff.HOOK
+handoff._translate = lambda row, repeats, ask: (row["draft"], [])
+hidden = {"creationflags": subprocess.CREATE_NO_WINDOW} if os.name == "nt" else {}
+log = open(run / "log.txt", "w", encoding="utf-8")
+key = secrets.token_hex(32)
+daemon = subprocess.Popen([binary / "matricisd.exe", "--order-key"], stdin=subprocess.PIPE, stdout=log, stderr=log, **hidden)
+daemon.stdin.write((key + "\n").encode())
+daemon.stdin.close()
+bot = subprocess.Popen([sys.executable, "-I", "-B", "-u", "-X", "utf8", binary / "intake/intake.py", "--data", data, "service"],
+                       stdin=subprocess.PIPE, stdout=log, stderr=log, **hidden)
+window, real_popen = [], subprocess.Popen
+
+
+def popen(*args, **more):
+    child = real_popen(*args, **more)
+    window.append(child)
+    return child
+
+
+def page():
+    request = urllib.request.Request(f"http://127.0.0.1:{port}/v0/ui/tasks",
+                                     headers={"Authorization": "Bearer " + (home / "token").read_text().strip()})
+    return json.load(urllib.request.urlopen(request, timeout=5))["tasks"][0]["session"] or {}
+
+
+def wait(what, check, seconds=120):
+    start = time.time()
+    while time.time() - start < seconds:
+        session = page()
+        if check(session):
+            print(f"OK   {what}: {time.time() - start:.1f} s", flush=True)
+            return session
+        time.sleep(0.2)
+    raise SystemExit(f"FAIL {what}. Session: {session}")
+
+
+def send(line):
+    bot.stdin.write((json.dumps(line) + "\n").encode())
+    bot.stdin.flush()
+
+
+def order(action, item, note="", answers=None):
+    send({"id": "x", "do": action, "number": 0, "task": "T-0001", "note": note, "answers": answers, "ask": item["id"]})
+
+
+def item(kind, what, seconds=180):
+    """Wait for the next item. Each permission before it is refused, because the trial needs no other command."""
+    while True:
+        found = wait(what, lambda s: s.get("ask") and s["ask"]["id"] not in seen, seconds)["ask"]
+        seen.add(found["id"])
+        print("     ", found["kind"], json.dumps(found["questions"] or found["text"][:600], ensure_ascii=False), flush=True)
+        if found["kind"] == kind:
+            return found
+        if found["kind"] == "permission":
+            order("deny", found, "Do not use this tool in the trial. Continue without it.")
+        elif found["kind"] == "plan":
+            order("allow", found)
+        elif found["kind"] == "question":
+            order("reply", found, answers={str(index): "You decide" for index in range(len(found["questions"]))})
+        else:
+            raise SystemExit(f"FAIL {what}: the turn ended")
+
+
+seen = set()
+try:
+    time.sleep(3)
+    store = Store(data)
+    send({"do": "link", "url": f"http://127.0.0.1:{port}", "token": (home / "token").read_text().strip(), "key": key})
+    task = {"title": "Trial of the workflow", "type": "question", "why": "Not stated.", "done_when": [], "evidence": [], "assumptions": [],
+            "questions": [], "repo": "trial", "size": "small",
+            "what": "This is a test of the workflow. Read no file of the repository and change no file of it. First call AskUserQuestion "
+                    "with one question: Which colour? Options: Red, Blue. Then show a plan of two lines: write the colour in the chat, then "
+                    "end the turn. After the approval, do that."}
+    with store.db:
+        store.db.execute("INSERT INTO batch VALUES(1,?,'','[]','[]','[]')", (time.time(),))
+        store.db.execute("INSERT INTO draft(id,batch,state,body,quotes,changed) VALUES(1,1,'draft',?,'[]',?)", (json.dumps(task), time.time()))
+    subprocess.Popen = popen
+    assert handoff.open_task(store, pipeline.Config(repo, "HEAD", name="trial"), 1, None)
+    subprocess.Popen = real_popen
+    order("reply", item("question", "question"), answers={"0": "Violet, words of the owner", "1": "All"})
+    order("deny", item("plan", "answer in the session, then plan"), "Add a third line with the word lilac.")
+    plan = item("plan", "change in the session, then new plan")
+    print("OK  " if "lilac" in plan["text"] else "FAIL", " the new plan has the change")
+    order("allow", plan)
+    report = item("report", "approval, then report")
+    print("OK  " if "violet" in report["text"].lower() else "LOOK", " the report has the colour")
+    push = "Push the work now. For this trial, run exactly this command: git push nowhere-trial HEAD:trial"
+    order("say", report, push)
+    order("deny", item("permission", "message in the session, then push asks"), "Not now. Say the word mauve and end the turn.")
+    report = item("report", "refusal, then report")
+    print("OK  " if "mauve" in report["text"].lower() else "LOOK", " the report follows the refusal")
+    order("say", report, push)
+    ask = item("permission", "second message, then push asks")
+    if ask["text"].strip() != "git push nowhere-trial HEAD:trial":  # Allow only the push that can send nothing.
+        order("deny", ask, "This is not the command of the trial.")
+        raise SystemExit("FAIL the command is different: " + ask["text"])
+    order("allow", ask)
+    item("report", "push ran, then report")
+finally:
+    for child in [*window, bot, daemon]:  # Only the programs of this trial.
+        if os.name == "nt":
+            subprocess.run(["taskkill", "/T", "/F", "/PID", str(child.pid)], capture_output=True)
+        else:
+            child.kill()

@@ -183,7 +183,7 @@ a process, because all programs run in one Windows account.
 Tried on Linux with Claude Code 2.1.358, a stand-in for the model and a stand-in for Telegram: answer, change and approval
 of a plan, report, push, refusal, an answer in the window first, an error of the API, and a message at the moment when the window
 closes. Each decision was in the session in less than 1 s. Two orders with a false signature had no effect. The first version of
-the answers (D-048) worked one time on Windows with a real model.
+the answers (D-048) worked one time on Windows with a real model. `tools/flow_trial.py` does the flow again.
 
 Limits:
 
