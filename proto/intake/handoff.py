@@ -6,7 +6,8 @@ can also use the session in the Claude app on the phone.
 
 One session does all stages: research, plan, code, check and report (D-045). It starts in the plan mode of Claude Code,
 which permits no change of a file before the owner approves the plan. The size of the task selects the model. Only a large
-task gets two subagents: each subagent starts without knowledge and reads the code again, and this costs the most.
+task always gets two subagents, for the reviews. The session can use more of them for independent parts. It does not split
+the work on the same files: a new subagent starts without knowledge and reads the code again, and this costs the most.
 
 The daemon sees the stages in the hooks. The owner says when the task is done.
 """
@@ -49,7 +50,9 @@ STAGES = """This session does one task of the owner. Do these stages in this ord
 4. Check. Run the checks of this repository.{check}
 5. Report. For each item of "Done when", say "met", "not met" or "cannot tell", with the test or the file and line that
    shows it. Say what no test shows. Do not hide a fault.
-Do the work yourself. Do not start {other}subagents, because each one reads the code again."""
+Do research, plan and code of the same files yourself, because a new subagent reads the code again. Use a subagent for a
+part that is independent and has a clear input and a short result: for example a wide search, or files that no other part
+changes. Give it the paths and the facts that you know. If I tell you to use subagents in a different way, obey me."""
 REVIEW = """Give the plan and the task one time to the subagent `plan-review`. End your turn if it works in the
    background: its answer starts you again. Do not show me the plan before this answer. Correct the faults that are real.
    """
@@ -175,7 +178,7 @@ def _read_rule(folder: Path) -> str:
 def _stages(size: str) -> list[str]:
     """Return the arguments for the model, the stages and the subagents."""
     large = size == "large"
-    rules = STAGES.format(review=REVIEW if large else "", check=CHECK if large else "", other="other " if large else "")
+    rules = STAGES.format(review=REVIEW if large else "", check=CHECK if large else "")
     return ["--model", MODELS[size], *(["--agents", json.dumps(AGENTS)] if large else []), "--append-system-prompt", rules]
 
 

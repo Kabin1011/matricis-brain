@@ -36,6 +36,10 @@ rules of the stages are in the system prompt, so they stay when Claude Code make
 when it has 10 results to check or more. The owner can select a different size beside the button. The size "medium" is
 a small task with Opus. Only the owner selects it.
 
+The session can start more subagents, the same as a normal session. The rules permit this for a part that is independent and
+has a short result, for example a wide search. They do not permit a split of research, plan and code of the same files,
+because each new subagent reads the code again. An instruction of the owner in the session is above these rules.
+
 The page shows a stage when a hook proves it: "Code" starts at the approval of the plan, and "Check" starts at the
 subagent `requirement-check`. A small task has no "Check" on the page, because no hook shows where it starts.
 
