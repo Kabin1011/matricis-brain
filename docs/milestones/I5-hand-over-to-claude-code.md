@@ -86,8 +86,22 @@ Risks that stay: the server of the product is outside the browser rule. The sess
 start command, and auto mode refuses many production changes, but no program proves that a command is safe. The answers of
 the owner come through the author, because the bot does not have the questions that the owner answered in the window.
 
-Reason for the new context: in the first real task (T-0002 on 25 December 2026), the author also used the product in a
-browser. This cost 2.97 of 4.25 USD at API prices, because each of the 73 calls read the full context of the work again.
+### The first real check
+
+T-0002 on 25 December 2026, on the laptop, with Sonnet. The author had also used the product in a browser, so there are two
+numbers for almost the same work. All costs are at API prices. One task is one sample only.
+
+| | In the session of the author | In the separate session |
+|---|---|---|
+| Parts | Browser only | All checks, 13 requirements, browser |
+| Cost | 2.97 USD | 0.98 USD |
+| Model calls | 73 | 31 |
+| Time | Not measured apart | 12.5 minutes |
+
+The separate check found 10 requirements met and 3 not confirmed. The 3 are about the way of work of the author, which the
+diff does not show. It found no fault of the work, and one real fault that was there before. The usage limit stopped it after
+7 minutes, and the same session continued after the reset. The author tried some cases that the check did not try, for
+example a completed project. A result that names what it did not try is thus important.
 
 ## Sonnet or Opus for a small task
 

@@ -66,6 +66,7 @@ Then give the result.
 - "checks_pass": false if a check fails because of this work. "checks": the commands and their results, in one line.
 - "used": what you did as a user, in one line, or why you did not.
 - "faults": only what gives a user or the data a wrong result, or breaks a requirement. Say how to see it again. No style.
+- "also": a fault that was there before this work, and each unusual thing that you saw but cannot explain.
 
 Requirements:
 {items}
@@ -82,13 +83,13 @@ text of the page in place of pictures where you can. If the diff changes no scre
 NO_BROWSER = """There is no browser tool here. Say "cannot tell" for a requirement that only the running product can show."""
 CONTINUE = "The usage limit stopped you. Continue the check from where you stopped, and give the result."
 SCHEMA = {
-    "type": "object", "additionalProperties": False, "required": ["items", "checks_pass", "checks", "used", "faults"],
+    "type": "object", "additionalProperties": False, "required": ["items", "checks_pass", "checks", "used", "faults", "also"],
     "properties": {
         "items": {"type": "array", "items": {
             "type": "object", "additionalProperties": False, "required": ["number", "result", "proof"],
             "properties": {"number": {"type": "integer"}, "result": {"type": "string", "enum": list(MET)}, "proof": {"type": "string"}}}},
         "checks_pass": {"type": "boolean"}, "checks": {"type": "string"}, "used": {"type": "string"},
-        "faults": {"type": "array", "items": {"type": "string"}}}}
+        "faults": {"type": "array", "items": {"type": "string"}}, "also": {"type": "array", "items": {"type": "string"}}}}
 
 
 class BadWork(Exception):
@@ -187,9 +188,9 @@ def judge(done_when: list[str], result: dict) -> dict:
              for number, text in enumerate(done_when, 1)]
     faults = [str(text)[:1000] for text in result["faults"]]
     good = result["checks_pass"] and not faults and all(item["result"] != "not met" for item in items)
-    met = sum(item["result"] == "met" for item in items)
-    lines = [f"{met} of {len(items)} requirements met." if items else "", f"Checks: {result['checks']}", f"Use: {result['used']}",
-             *(f"Fault: {text}" for text in faults)]
+    met, open_items = (sum(item["result"] == kind for item in items) for kind in ("met", "cannot tell"))
+    lines = [f"{met} of {len(items)} requirements met{f', {open_items} not confirmed' if open_items else ''}." if items else "", f"Checks: {result['checks']}", f"Use: {result['used']}",
+             *(f"Fault: {text}" for text in faults), *(f"Also seen: {str(text)[:1000]}" for text in result["also"])]
     return {"state": "passed" if good else "failed", "items": items, "summary": "\n".join(line for line in lines if line)}
 
 

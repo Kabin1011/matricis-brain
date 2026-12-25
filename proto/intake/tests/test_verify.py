@@ -20,7 +20,7 @@ DONE_WHEN = ["The clock is new", "The date stays"]
 
 def result(first="met", second="met", faults=(), good=True):
     return {"items": [{"number": 1, "result": first, "proof": "clock.py:1"}, {"number": 2, "result": second, "proof": "test"}],
-            "checks_pass": good, "checks": "npm test: pass", "used": "Opened the page.", "faults": list(faults)}
+            "checks_pass": good, "checks": "npm test: pass", "used": "Opened the page.", "faults": list(faults), "also": ["An old fault."]}
 
 
 class CheckBase(test_intake.Base):
@@ -85,7 +85,8 @@ class CheckTests(CheckBase):
         self.assertEqual((found["state"], found["cost_usd"], found["session"]), ("passed", 0.32, self.calls[0]["session"]))
         self.assertEqual(found["commit"], repo.git(self.repo, "rev-parse", "HEAD"))
         self.assertEqual([(item["text"], item["result"]) for item in found["items"]], list(zip(DONE_WHEN, ("met", "cannot tell"))))
-        self.assertIn("1 of 2 requirements met.", found["summary"])
+        self.assertIn("1 of 2 requirements met, 1 not confirmed.", found["summary"])
+        self.assertIn("Also seen: An old fault.", found["summary"])
         text = self.calls[0]["text"]
         for part in ("2. The date stays", "The new one", f"git diff {self.base}", "# Clock\n\nThe clock is late."):
             self.assertIn(part, text)
@@ -190,7 +191,7 @@ class CheckTests(CheckBase):
             self.assertEqual(verify.judge(DONE_WHEN, answer)["state"], state)
         missing = verify.judge([*DONE_WHEN, "Third"], result())
         self.assertEqual(missing["items"][2]["result"], "cannot tell")
-        self.assertIn("2 of 3", missing["summary"])
+        self.assertIn("2 of 3 requirements met, 1 not confirmed.", missing["summary"])
 
 
 FAKE = """import json, sys, time
