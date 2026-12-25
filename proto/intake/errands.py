@@ -146,17 +146,22 @@ def _short(text: str) -> str:
 
 
 def follow(store: Store, row: dict, note: str) -> int:
-    """Make the next errand from a note of the owner. The new one knows the result of the old one."""
+    """Make the next errand from a note of the owner. The new one knows the result of the old one.
+
+    A correction of work that did not end replaces that work and keeps its id. A note about finished work is new work.
+    """
     if row["kind"] == "research":
         old = {key: row[key] for key in ("answer", "advice", "findings", "unknown") if key in row}
     else:
         old = {"proposed": [{key: call[key] for key in ("tool", "input", "page", "state")} for call in row.get("calls", [])],
                "question": row.get("question", "")}
     before = row.get("before", []) + [{"result": old, "note_of_the_owner": note}]
+    first = {}
     if row["state"] in ("waiting", "failed"):
         store.move_errand(row["number"], row["state"], "replaced")
+        first = {"first": row.get("first", row["number"])}
     return store.add_errand(row["kind"], {"request": row["request"], "title": row["title"], "pictures": row["pictures"],
-                                         "auto": row.get("auto", False), "before": before})
+                                         "auto": row.get("auto", False), "before": before, **first})
 
 
 def as_request(row: dict) -> str:
@@ -348,7 +353,8 @@ def _cut(value, size: int = 80):
 
 
 def _guard_folder(store: Store, row: dict) -> Path:
-    return store.folder / "notion" / row["id"]
+    """Return the folder with the approved changes. It has the number of the version, so an old approval stays apart."""
+    return store.folder / "notion" / f"N-{row['number']:04d}"
 
 
 def write(store: Store, row: dict, ask) -> None:

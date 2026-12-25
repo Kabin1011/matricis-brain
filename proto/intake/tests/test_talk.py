@@ -408,6 +408,12 @@ class ListTests(TalkBase):
         self.assertEqual(self.store.draft(3)["state"], "draft")
         self.store.decide(3, "rejected")
         self.assertEqual(talk._closed(self.store, "T-0001")["state"], "rejected")
+        # The new version is row 3. The next new task is row 4, but its number follows the last task.
+        [number] = self.store.add_batch([], "c", [], [], [], [(self.store.draft(2)["draft"], [])])
+        self.assertEqual((number, self.store.draft(number)["id"]), (4, "T-0003"))
+        self.assertEqual(talk.named("T-0003", self.store), ["T-0003"], "a task goes before an old version with this number")
+        self.assertEqual(talk._closed(self.store, "T-0003")["state"], "draft")
+        self.assertEqual([talk._closed(self.store, name) for name in ("T-0000", "T-0004", "R-0001")], [None] * 3)
 
     def test_answer_does_not_go_to_a_new_question_with_the_same_number(self):
         """The owner sends the answers two times. The first order closes all questions, so number 1 is free again."""

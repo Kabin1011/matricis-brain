@@ -185,9 +185,7 @@ def overview(store: Store, named: list[str], repos: list[str], help_text: str) -
 
 def _closed(store: Store, name: str) -> dict | None:
     """Return a closed task or errand that the owner named."""
-    number = int(name[2:])
-    if name[0] == "T":
-        number = store.last_version(number)
+    number = (store.draft_of if name[0] == "T" else store.errand_of)(int(name[2:])) or 0
     row = store.draft(number) if name[0] == "T" else store.errand(number)
     if row is None or row["id"] != name:
         return None
@@ -198,10 +196,12 @@ def _closed(store: Store, name: str) -> dict | None:
 def named(text: str, store: Store | None = None) -> list[str]:
     """Return the ids of the tasks in a text, also when the owner writes "t2".
 
-    With `store`, the number of a later version gives the id of its task. Cards from before D-040 have such numbers.
+    With `store`, a number that no task has can be the number of a version. Cards from before D-040 have such numbers.
     """
-    found = [(letter.upper(), int(number)) for letter, number in _TASK.findall(text)]
-    return list(dict.fromkeys(store.task_id(number) if store and letter == "T" else f"{letter}-{number:04d}" for letter, number in found))
+    def name(letter: str, number: int) -> str:
+        old = store and letter == "T" and not store.draft_of(number) and store.draft(number)
+        return old["id"] if old else f"{letter}-{number:04d}"
+    return list(dict.fromkeys(name(letter.upper(), int(number)) for letter, number in _TASK.findall(text)))
 
 
 def _talk_before(store: Store, row: dict) -> list[dict]:

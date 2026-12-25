@@ -110,15 +110,16 @@ fn plans(conn: &Connection, draft: i64) -> Result<Vec<Plan>, String> {
     rows.collect::<Result<_, _>>().map_err(text_error)
 }
 
-/// Return the id of a task. Each answer of the owner makes a new version of a draft, and all versions have the id of the first.
+/// Return the id of a task. Each answer of the owner makes a new version of a draft. All versions have the id of the first
+/// one, and a new version uses no number. The bot has the same rule (`Store.task_id`).
 fn task_id(conn: &Connection, number: i64) -> Result<String, String> {
     conn.prepare_cached(
         "WITH RECURSIVE old(id, before) AS (SELECT id, replaces FROM draft WHERE id = ?1 UNION \
          SELECT draft.id, draft.replaces FROM draft JOIN old ON draft.id = old.before) \
-         SELECT coalesce(min(id), ?1) FROM old",
+         SELECT count(*) FROM draft WHERE replaces IS NULL AND id <= (SELECT coalesce(min(id), ?1) FROM old)",
     )
     .and_then(|mut stmt| stmt.query_row([number], |row| row.get::<_, i64>(0)))
-    .map(|first| format!("T-{first:04}"))
+    .map(|place| format!("T-{place:04}"))
     .map_err(text_error)
 }
 
@@ -147,7 +148,11 @@ const PRIVATE_ERRAND: [&str; 3] = ["request", "before", "pictures"];
 fn errands(conn: &Connection, bot: &Value) -> Result<Vec<Value>, String> {
     let mut stmt = conn
         .prepare(
-            "SELECT id, kind, state, body, changed FROM errand WHERE state <> 'replaced' ORDER BY id DESC LIMIT ?1",
+            // A correction has the number of the first version in `first`, and keeps the id of that version.
+            "SELECT id, kind, state, body, changed, (SELECT count(*) FROM errand AS old \
+             WHERE json_extract(iif(json_valid(old.body), old.body, '{}'), '$.first') IS NULL \
+             AND old.id <= coalesce(json_extract(iif(json_valid(errand.body), errand.body, '{}'), '$.first'), errand.id)) \
+             FROM errand WHERE state <> 'replaced' ORDER BY id DESC LIMIT ?1",
         )
         .map_err(text_error)?;
     let rows = stmt
@@ -158,14 +163,15 @@ fn errands(conn: &Connection, bot: &Value) -> Result<Vec<Value>, String> {
                 row.get::<_, String>(2)?,
                 parse(row.get(3)?),
                 row.get::<_, f64>(4)?,
+                row.get::<_, i64>(5)?,
             ))
         })
         .map_err(text_error)?;
     let mut found = Vec::new();
     for row in rows {
-        let (number, kind, state, mut body, changed) = row.map_err(text_error)?;
+        let (number, kind, state, mut body, changed, place) = row.map_err(text_error)?;
         let letter = if kind == "notion" { "N" } else { "R" };
-        let id = format!("{letter}-{number:04}");
+        let id = format!("{letter}-{place:04}");
         let held = items(&bot["held"])
             .iter()
             .find(|entry| entry["task"] == json!(id));

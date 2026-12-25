@@ -212,7 +212,7 @@ class Store:
                         (new, old, new))
 
     def first_version(self, number: int) -> int:
-        """Return the first version of a draft. Its number is the number of the task for the owner."""
+        """Return the first version of a draft. It does not change when the task gets a new version."""
         return self.db.execute(
             "WITH RECURSIVE old(id, before) AS (SELECT id, replaces FROM draft WHERE id=:n UNION "
             "SELECT draft.id, draft.replaces FROM draft JOIN old ON draft.id=old.before) "
@@ -225,8 +225,16 @@ class Store:
             "SELECT max(id) FROM new", {"n": number}).fetchone()[0]
 
     def task_id(self, number: int) -> str:
-        """Return the id of a task. All versions of a task have the same id."""
-        return f"T-{self.first_version(number):04d}"
+        """Return the id of a task. All versions of a task have the same id, and a new version uses no number."""
+        place = self.db.execute("SELECT count(*) FROM draft WHERE replaces IS NULL AND id<=?",
+                                (self.first_version(number),)).fetchone()[0]
+        return f"T-{place:04d}"
+
+    def draft_of(self, place: int) -> int | None:
+        """Return the newest version of the task with this number. This is the opposite of `task_id`."""
+        row = self.db.execute("SELECT id FROM draft WHERE replaces IS NULL ORDER BY id LIMIT 1 OFFSET ?",
+                              (place - 1,)).fetchone() if place > 0 else None
+        return self.last_version(row["id"]) if row else None
 
     def drafts(self, state: str | None = None) -> list[dict]:
         rows = self.db.execute(
@@ -343,15 +351,24 @@ class Store:
             return self.db.execute("INSERT INTO errand(kind,state,body,changed) VALUES(?,?,?,?)",
                                    (kind, state, json.dumps(body), time.time())).lastrowid
 
-    @staticmethod
-    def _errand(row: sqlite3.Row) -> dict:
+    # A correction of an errand makes a new row. Its field `first` has the number of the first row, so the id stays.
+    def _errand(self, row: sqlite3.Row) -> dict:
         body = json.loads(row["body"])
-        return {**body, "number": row["id"], "id": f"{row['kind'][0].upper()}-{row['id']:04d}", "kind": row["kind"],
+        place = self.db.execute("SELECT count(*) FROM errand WHERE json_extract(body,'$.first') IS NULL AND id<=?",
+                                (body.get("first", row["id"]),)).fetchone()[0]
+        return {**body, "number": row["id"], "id": f"{row['kind'][0].upper()}-{place:04d}", "kind": row["kind"],
                 "state": row["state"], "card": row["card"], "changed": row["changed"]}
 
     def errand(self, number: int) -> dict | None:
         row = self.db.execute("SELECT * FROM errand WHERE id=?", (number,)).fetchone()
         return row and self._errand(row)
+
+    def errand_of(self, place: int) -> int | None:
+        """Return the newest version of the errand with this number in its id."""
+        row = self.db.execute("SELECT id FROM errand WHERE json_extract(body,'$.first') IS NULL ORDER BY id LIMIT 1 OFFSET ?",
+                              (place - 1,)).fetchone() if place > 0 else None
+        return row and self.db.execute("SELECT max(id) FROM errand WHERE id=:n OR json_extract(body,'$.first')=:n",
+                                       {"n": row["id"]}).fetchone()[0]
 
     def errands(self, state: str) -> list[dict]:
         return [self._errand(row) for row in
