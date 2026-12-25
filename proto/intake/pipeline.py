@@ -155,6 +155,12 @@ def revise(store: Store, config: Config, number: int, note: str, ask, pictures=(
         draft = _revise_form(row["draft"], note)
         draft["pictures"] = draft.get("pictures", []) + list(pictures)
         return store.replace(number, draft, [forms.write(draft["form"])])
+    if note.startswith(open_questions.NOTE):
+        # The session gets the exact words of each answer, so a model does not write the task again.
+        answers = open_questions.pairs(note)
+        left = [item for item in row["draft"]["questions"] if not any(pair.startswith(f"Question: {item['text']}\n") for pair in answers)]
+        draft = dict(row["draft"], questions=left, notes=row["draft"].get("notes", []) + answers)
+        return store.replace(number, _with_pictures(draft, pictures), row["quotes"])
     said, shown = row["quotes"], store.pictures(list(pictures))
     if note.startswith(ANSWER_NOTE):
         said = said + [note.removeprefix(ANSWER_NOTE)]  # The task keeps the exact words of the answer.
@@ -163,16 +169,9 @@ def revise(store: Store, config: Config, number: int, note: str, ask, pictures=(
     result, _ = ask(EXTRACT_PROMPT, text, list(shown), model.EXTRACT_SCHEMA, step="intake")
     if not result["drafts"]:
         raise ClaudeError("The new version has no draft.")
-    kept = {key: row["draft"][key] for key in ("evidence", "same", "not_same", "repo", "earlier") if key in row["draft"]}
-    draft = _with_answers({**result["drafts"][0], **kept}, row["draft"], note)
+    kept = {key: row["draft"][key] for key in ("evidence", "same", "not_same", "repo", "earlier", "notes") if key in row["draft"]}
+    draft = {**result["drafts"][0], **kept}
     return store.replace(number, _with_pictures(draft, pictures), said)
-
-
-def _with_answers(draft: dict, old: dict, note: str) -> dict:
-    """Keep the answers of the owner in the task. The session gets the exact words."""
-    new = open_questions.pairs(note) if note.startswith(open_questions.NOTE) else []
-    notes = old.get("notes", []) + new
-    return dict(draft, notes=notes) if notes else draft
 
 
 def _with_pictures(draft: dict, pictures) -> dict:

@@ -16,8 +16,7 @@ from store import Store
 OWN, OPTION, DECIDE, REQUESTER = "own", "option", "decide", "requester"
 DECIDE_TEXT = "You decide. Write your choice down."
 # The start of a note with answers. The task keeps the answers as words of the owner.
-NOTE = ("The owner answered open questions. Obey each answer: put it in the task, and remove its question. Keep each question "
-        "that is not in this list, with the same words. The answers:\n")
+NOTE = "The owner answered open questions. The answers:\n"
 
 CLARIFY_SCHEMA = model._object({"questions": {"type": "array", "items": model._QUESTION}})
 CLARIFY_PROMPT = """You rewrite the open questions of one work task, so that its owner can answer them on a phone in a few seconds.
