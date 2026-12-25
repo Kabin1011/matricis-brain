@@ -150,16 +150,18 @@ def git(folder, *words):
     return subprocess.run(["git", "-C", str(folder), *words], capture_output=True, text=True, check=True).stdout.strip()
 
 
-def make(name, case):
-    """Make the repository of a run and its remote. Return the folder."""
-    return product(place_of(name), case)
-
-
-def product(top, case):
-    folder = top / "repo"
+def product(folder, case):
+    """Write the files of the product."""
     for path, text in {**BASE, **CASES[case][1]}.items():
         (folder / path).parent.mkdir(parents=True, exist_ok=True)
         (folder / path).write_text(text, encoding="utf-8")
+    return folder
+
+
+def make(name, case):
+    """Make the repository of a run and its remote. Return the folder."""
+    top = place_of(name)
+    folder = product(top / "repo", case)
     subprocess.run(["git", "init", "-q", "-b", "main", str(folder)], check=True)
     subprocess.run(["git", "init", "-q", "--bare", str(top / "origin.git")], check=True)
     for words in (("config", "user.name", "trial"), ("config", "user.email", "trial@example.invalid"), ("config", "core.autocrlf", "false"),

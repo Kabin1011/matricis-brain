@@ -4,8 +4,8 @@ Usage: python tools/flow_trial.py ROOT REPO [--no-code]. Run it on Windows after
 ROOT has `src`, a clone of this repository with a build in src/target/release. It also gets the files of the trial.
 REPO is a repository that Claude Code trusts. The trial tells the session to change no file. The push of the trial goes
 to a remote that does not exist, so it sends nothing.
-With `--no-code`, REPO is a new folder below a folder that Claude Code trusts. The trial makes a small product in it. The
-cause of the problem is not in the code. The trial looks at the record of the session (D-052), does the open action, and
+With `--no-code`, REPO is a new folder in a repository that Claude Code trusts, because it asks about a new repository. The
+trial makes a small product in this folder, without a commit. The cause of the problem is not in the code. The trial looks at the record of the session (D-052), does the open action, and
 selects "Check again". This uses the separate check with the real model too."""
 import json, os, secrets, shutil, subprocess, sys, time, urllib.request
 from pathlib import Path
@@ -14,7 +14,8 @@ NO_CODE = "--no-code" in sys.argv
 root, repo, port = Path(sys.argv[1]).resolve(), Path(sys.argv[2]).resolve(), 47822
 if NO_CODE:
     import record_trial
-    repo = record_trial.product(repo, "outside")
+    assert not repo.exists(), repo
+    record_trial.product(repo, "outside")
 run = root / f"run-{int(time.time())}"
 home, data, binary = run / "home", run / "data", run / "bin"
 for folder in (home, data, binary):
