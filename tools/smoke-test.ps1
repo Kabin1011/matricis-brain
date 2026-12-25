@@ -87,7 +87,9 @@ function Test-Light($point) { (Get-Screen).GetPixel($point[0], $point[1]).GetBri
 try {
     Write-Host '== first install'
     Assert ((Invoke-Program $Setup '--quiet') -eq 0) 'the setup program succeeds'
-    Assert ((Get-Health).version -eq $Version) "the daemon has version $Version"
+    # The app stops the daemon of the installer one time, and starts it again with the key for the orders (D-051).
+    # The value e3b0c442 is the fingerprint of an empty key.
+    Wait-For "the daemon has version $Version and the key of the app" { try { $health = Get-Health; $health.version -eq $Version -and $health.order_key -notin $null, 'e3b0c442' } catch { $false } }
     foreach ($file in $Setup, (Join-Path $bin 'matricis-tray.exe')) {
         $properties = (Get-Item $file).VersionInfo
         Assert ($properties.FileVersion -eq $Version -and $properties.FileVersionRaw -eq "$Version.0") "the properties of $(Split-Path $file -Leaf) show the version"

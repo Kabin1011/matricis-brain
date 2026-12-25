@@ -7,6 +7,7 @@
 //!   For this reason, the page does not get the fields `request` and `before` of an errand.
 //! - The bot can be older than this program. A missing file or a missing `errand` table is not an error.
 
+use crate::asks::Order;
 use crate::sessions::{Doing, Now};
 use rusqlite::{Connection, OpenFlags, OptionalExtension};
 use serde_json::{json, Value};
@@ -276,6 +277,65 @@ fn errand_place(kind: &str, state: &str, body: &Value, held: bool) -> (&'static 
     }
 }
 
+/// Return the order of the owner for one item of a session: `Some(None)` if there is no order yet. Return `None` if no open
+/// task has this session.
+pub fn order_for(
+    folder: &Path,
+    key: &[u8],
+    session: &str,
+    id: &str,
+) -> Result<Option<Option<Order>>, String> {
+    let Some(conn) = open(folder)? else {
+        return Ok(None);
+    };
+    let known: bool = conn
+        .query_row(
+            "SELECT EXISTS(SELECT 1 FROM draft WHERE state = 'working' \
+             AND json_extract(iif(json_valid(body), body, '{}'), '$.session') = ?1)",
+            [session],
+            |row| row.get(0),
+        )
+        .map_err(text_error)?;
+    if !known {
+        return Ok(None);
+    }
+    let orders = parse(setting(&conn, "session_orders")?);
+    // The newest order counts.
+    let order = items(&orders).iter().rev().find(|order| order["id"] == id);
+    Ok(Some(order.and_then(|order| Order::read(key, order))))
+}
+
+/// Return all that waits for the owner in the sessions of the open tasks, for the bot.
+pub fn waiting(folder: &Path, look: &Look) -> Result<Value, String> {
+    let Some(conn) = open(folder)? else {
+        return Ok(json!([]));
+    };
+    let mut found = Vec::new();
+    for draft in drafts(&conn, None)? {
+        let session = (draft.state == "working").then(|| draft.body["session"].as_str());
+        let Some(now) = session.flatten().and_then(look) else {
+            continue;
+        };
+        // The owner must also know that a session did not take a message.
+        let lost = now
+            .message
+            .as_ref()
+            .is_some_and(|message| message["lost"] == true);
+        if now.ask.is_some() || lost {
+            found.push(json!({"number": draft.number, "id": task_id(&conn, draft.number)?, "title": draft.body["title"],
+                "repo": draft.body["repo"], "verify": draft.body["verify"], "session": now.view()}));
+        }
+    }
+    Ok(json!(found))
+}
+
+fn bot_runs(alive: &str) -> bool {
+    let now = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map_or(0.0, |time| time.as_secs_f64());
+    now - alive.parse().unwrap_or(0.0) < ALIVE_S
+}
+
 fn setting(conn: &Connection, name: &str) -> Result<String, String> {
     conn.query_row("SELECT value FROM setting WHERE name=?1", [name], |row| {
         row.get(0)
@@ -289,11 +349,7 @@ fn setting(conn: &Connection, name: &str) -> Result<String, String> {
 /// owner connected Telegram, and the results of the last orders from the app.
 fn bot(folder: &Path, conn: Option<&Connection>) -> Result<Value, String> {
     let read = |name| conn.map_or(Ok(String::new()), |conn| setting(conn, name));
-    let alive: f64 = read("alive")?.parse().unwrap_or(0.0);
-    let now = SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map_or(0.0, |time| time.as_secs_f64());
-    let running = now - alive < ALIVE_S;
+    let running = bot_runs(&read("alive")?);
     let state = if running {
         "running"
     } else if folder.join("bot.json").is_file() {
@@ -357,6 +413,9 @@ fn place(draft: &Draft, now: Option<&Now>) -> (&'static str, String) {
             count(open, "question for you", "questions for you"),
         ),
         "draft" => ("waiting", "Ready for Claude Code.".into()),
+        "working" if checks(draft, now) => {
+            ("working", "A separate session checks the work.".into())
+        }
         // The owner says when the task is done. A session that waits needs the owner.
         "working" => match now.map(|now| now.doing) {
             // A crash or a lost hook gives no event, so only the time can show it.
@@ -375,7 +434,12 @@ fn place(draft: &Draft, now: Option<&Now>) -> (&'static str, String) {
             Some(Doing::Waits) => ("waiting", "Claude Code waits for your answer.".into()),
             Some(Doing::Asks) => (
                 "waiting",
-                "Claude Code asks a question or asks for permission.".into(),
+                match now.and_then(|now| now.ask.as_ref()) {
+                    Some(ask) if ask["kind"] == "question" => "Claude Code asks a question.",
+                    Some(_) => "Claude Code asks for a permission.",
+                    None => "Claude Code asks a question or asks for permission.",
+                }
+                .into(),
             ),
             Some(Doing::Plan) => ("waiting", "The plan waits for your approval.".into()),
             Some(Doing::Limit) => ("waiting", "Claude Code is at the usage limit.".into()),
@@ -387,6 +451,15 @@ fn place(draft: &Draft, now: Option<&Now>) -> (&'static str, String) {
         "approved" => ("closed", "Closed in an older version.".into()),
         other => ("closed", other.to_owned()),
     }
+}
+
+/// True while a separate session checks the work (`verify.py`) and the author waits. Its check has a time limit.
+fn checks(draft: &Draft, now: Option<&Now>) -> bool {
+    draft.body["verify"]["state"] == "runs"
+        && matches!(
+            now.map(|now| now.doing),
+            None | Some(Doing::Waits | Doing::Closed)
+        )
 }
 
 /// Return the time since the last event of the session, or since the start of the task if there was no event.
@@ -421,6 +494,7 @@ fn summary(id: &str, draft: &Draft, bot: &Value, look: &Look) -> Value {
         "state": draft.state,
         "size": draft.body["size"],
         "session": now.map(|now| now.view()),
+        "verify": draft.body["verify"],
         "changed": draft.changed,
     })
 }

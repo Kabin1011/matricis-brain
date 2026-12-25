@@ -7,7 +7,8 @@ for Telegram. It keeps each update in the store, and it does only what needs no 
   - it says that a pressed button waits for the present job,
   - it shows what the bot does now, and the list of tasks,
   - it goes through the open questions of a task with the owner, or lists the questions of all tasks,
-  - it keeps a question to Claude for the thread that answers (talk.py).
+  - it keeps a question to Claude for the thread that answers (talk.py),
+  - it gives a decision of the owner to a session of Claude Code (sessions.py).
 """
 from __future__ import annotations
 
@@ -52,8 +53,9 @@ def content(message: dict) -> str:
 class Desk:
     """`api` can be None: the app works without Telegram. Each thread needs a `Desk` with a store of its own."""
 
-    def __init__(self, api, store: Store, owner: int, clock=time.time):
+    def __init__(self, api, store: Store, owner: int, clock=time.time, phone=None):
         self.api, self.store, self.owner, self._clock = api, store, owner, clock
+        self._phone = phone  # The cards of the sessions (sessions.py). Only the desk that gets the updates has it.
 
     def mine(self, update: dict) -> bool:
         """True for a button and for a private message of the owner."""
@@ -89,7 +91,7 @@ class Desk:
 
     BUTTONS = {"card": "_show", "list": "_turn", "q": "_question", "qpick": "_pick", "qtype": "_type", "qcopy": "_copy",
                "qlist": "_list_questions", "qall": "_type_all", "qreview": "review", "talkrest": "_rest",
-               "talk": "_ask_inbox", "talkagain": "_ask_again", "talkrepo": "_ask_repo", "talktask": "_to_inbox"}
+               "talk": "_ask_inbox", "talkagain": "_ask_again", "talkrepo": "_ask_repo", "talktask": "_to_inbox", "s": "_session"}
 
     def _answer_now(self, message: dict, update_id: int) -> bool:
         """Answer a message that needs no work of the bot. Return False for the other messages."""
@@ -113,7 +115,11 @@ class Desk:
         waits, self_made = self._expected(), not forwarded
         if waits.get("forwarded") and self_made:
             waits = {}  # Only the other parts of the forwarded reply belong to it.
-        if place := questions.by_card(self.store, card):
+        name = self._phone.of_card(card) if self._phone else ""
+        if self_made and (name := name or (waits.get("ask", "") if waits.get("for") == "session" else "")):
+            if not self._phone.typed(self.store, name, text):
+                self._send(cards.SESSION_CLOSED)
+        elif place := questions.by_card(self.store, card):
             self._own_answer(*place, text)
         elif (card and card in json.loads(self.store.get("list_cards") or "[]")) or waits.get("for") == "answers":
             self._all_answers(text, message, update_id)
@@ -267,6 +273,15 @@ class Desk:
         key, index = value.split(":")
         self._expect({"for": "answer", "key": key, "index": int(index)})
         self._send(cards.TYPE_ANSWER)
+
+    def _session(self, value: str, _card: int) -> None:
+        """Use a button on the card of a session."""
+        result = self._phone.button(self.store, value) if self._phone else "closed"
+        if result == "type":
+            self._expect({"for": "session", "ask": value.split(":")[0]})
+            self._send(cards.TYPE_ANSWER)
+        elif result:
+            self._send(cards.SESSION_CLOSED)
 
     def _own_answer(self, key: str, index: int, text: str) -> None:
         questions.give(self.store, key, index, questions.OWN, text)

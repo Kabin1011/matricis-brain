@@ -52,6 +52,7 @@ EXTRACT_SCHEMA = _object({
         "what": _TEXT,
         "why": _TEXT,
         "done_when": _TEXTS,
+        "important": {"type": "boolean"},
         "evidence": _TEXTS,
         "assumptions": _TEXTS,
         "questions": {"type": "array", "items": _QUESTION},
@@ -86,8 +87,10 @@ def quotes(draft: dict, messages: list[dict]) -> list[str]:
 
 
 def size(draft: dict) -> str:
-    """Return the size of a task from its number of results to check. The owner can select the other one (D-045)."""
-    return "large" if len(draft.get("done_when", [])) >= LARGE else "small"
+    """Return the size of a task. It selects the model (D-049): "medium" is a small task that is important."""
+    if len(draft.get("done_when", [])) >= LARGE:
+        return "large"
+    return "medium" if draft.get("important") else "small"
 
 
 def bullets(items: list[str]) -> list[str]:
