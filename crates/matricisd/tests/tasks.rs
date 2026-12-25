@@ -100,6 +100,8 @@ async fn each_state_goes_to_its_column() {
     let ask = json!([{"text": "Which zone?", "blocking": true}, {"text": "Which colour?", "blocking": false}]);
     add_draft(&conn, 5, "draft", json!({"title": "ask", "questions": ask}));
     add_draft(&conn, 6, "working", json!({"title": "s", "session": "u"}));
+    conn.execute("UPDATE draft SET changed = unixepoch() WHERE id = 6", [])
+        .unwrap();
     add_draft(&conn, 7, "done", draft("done"));
     add_draft(&conn, 8, "approved", draft("older version"));
 
@@ -682,4 +684,54 @@ async fn a_task_shows_its_stage_and_the_plan() {
     let task = app.get("/v0/ui/tasks/1").await;
     assert_eq!(task["session"]["stage"], "code");
     assert_eq!(task["session"]["plan"], Value::Null);
+}
+
+#[tokio::test]
+async fn a_session_without_a_sign_does_not_show_as_work() {
+    let mut app = app();
+    let conn = bot_db(&app.home.path);
+    for (number, session) in [(1, "u"), (2, "no-hooks")] {
+        add_draft(
+            &conn,
+            number,
+            "working",
+            json!({"title": "Clock", "session": session}),
+        );
+    }
+    conn.execute("UPDATE draft SET changed = unixepoch() WHERE id = 2", [])
+        .unwrap();
+    hook(&app, "UserPromptSubmit", json!({})).await;
+    for number in [1, 2] {
+        let task = app.get(&format!("/v0/ui/tasks/{number}")).await;
+        assert_eq!(task["column"], "working", "{task}");
+    }
+    // Only the time changes. Task 1 has an old event, and task 2 has no event.
+    let old = chrono::Utc::now() - chrono::Duration::minutes(12);
+    let log = Connection::open(app.home.path.join("matricis.db")).unwrap();
+    log.execute("UPDATE event SET at = ?1", [old.to_rfc3339()])
+        .unwrap();
+    conn.execute(
+        "UPDATE draft SET changed = unixepoch() - 10800 WHERE id = 2",
+        [],
+    )
+    .unwrap();
+    let state = matricisd::init_state(&app.home.path).unwrap();
+    state.set_intake_dir(app.home.path.clone());
+    app.router = matricisd::api::app(state);
+    for (number, time) in [(1, "12 minutes"), (2, "3 hours")] {
+        let task = app.get(&format!("/v0/ui/tasks/{number}")).await;
+        assert_eq!(task["column"], "waiting", "{task}");
+        assert_eq!(
+            task["note"],
+            format!("No sign from Claude Code for {time}. Look at its window.")
+        );
+    }
+    // A new event makes the task normal again.
+    hook(
+        &app,
+        "PostToolUse",
+        json!({"tool_name": "Read", "tool_input": {}}),
+    )
+    .await;
+    assert_eq!(app.get("/v0/ui/tasks/1").await["column"], "working");
 }

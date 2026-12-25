@@ -17,6 +17,8 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 const MAX_TASKS: usize = 200;
 const MAX_ERRANDS: usize = 50;
 const MAX_TALKS: usize = 30;
+/// A session that works and gives no sign for this time can be stopped. Claude Code stops most commands after 10 minutes.
+const QUIET_MINUTES: i64 = 10;
 /// Time that a read waits for the bot, in milliseconds.
 const BUSY_MS: u64 = 500;
 /// The bot writes the time each 15 s. After this time without a new value, the bot does not run.
@@ -357,6 +359,17 @@ fn place(draft: &Draft, now: Option<&Now>) -> (&'static str, String) {
         "draft" => ("waiting", "Ready for Claude Code.".into()),
         // The owner says when the task is done. A session that waits needs the owner.
         "working" => match now.map(|now| now.doing) {
+            // A crash or a lost hook gives no event, so only the time can show it.
+            None | Some(Doing::Works) if quiet_minutes(draft, now) >= QUIET_MINUTES => (
+                "waiting",
+                format!(
+                    "No sign from Claude Code for {}. Look at its window.",
+                    match quiet_minutes(draft, now) {
+                        minutes if minutes < 120 => format!("{minutes} minutes"),
+                        minutes => format!("{} hours", minutes / 60),
+                    }
+                ),
+            ),
             None => ("working", "In a Claude Code session.".into()),
             Some(Doing::Works) => ("working", "Claude Code works.".into()),
             Some(Doing::Waits) => ("waiting", "Claude Code waits for your answer.".into()),
@@ -374,6 +387,14 @@ fn place(draft: &Draft, now: Option<&Now>) -> (&'static str, String) {
         "approved" => ("closed", "Closed in an older version.".into()),
         other => ("closed", other.to_owned()),
     }
+}
+
+/// Return the time since the last event of the session, or since the start of the task if there was no event.
+fn quiet_minutes(draft: &Draft, now: Option<&Now>) -> i64 {
+    let last = now
+        .and_then(|now| chrono::DateTime::parse_from_rfc3339(&now.at).ok())
+        .map_or(draft.changed as i64, |time| time.timestamp());
+    (chrono::Utc::now().timestamp() - last) / 60
 }
 
 fn summary(id: &str, draft: &Draft, bot: &Value, look: &Look) -> Value {

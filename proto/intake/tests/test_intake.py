@@ -423,7 +423,7 @@ class HandoffTests(Base):
         row, text = self.store.draft(1), command[-1]
         self.assertEqual((command[5:-1], place), ([*handoff._stages("small"), "--permission-mode", "plan", "--session-id", row["draft"]["session"]], self.config.repo))
         self.assertEqual((row["state"], (folder / "task.md").read_text(encoding="utf-8")), ("working", text))
-        for part in ("# The clock is late", "- The new time", "> Tóm tắt: Đồng hồ bị trễ", "The task before the translation", "Do not push before I agree"):
+        for part in ("# The clock is late", "- The new time", "> Tóm tắt: Đồng hồ bị trễ", "The task before the translation"):
             self.assertIn(part, text)
         self.assertEqual((folder / "1.png").read_bytes(), PNG)
         self.assertIn(str(folder / "1.png"), text)
@@ -440,6 +440,7 @@ class HandoffTests(Base):
         for rules in (small[-1], large[-1]):
             self.assertNotRegex(rules, r"[{}]")
             self.assertIn("Change no file before I approve it", rules)
+            self.assertIn("Do not push, and do not change production or its data, before I agree", rules)
         # The daemon finds the stage "check" by this name.
         self.assertIn("requirement-check", agents)
         self.assertEqual([model.size({"done_when": ["x"] * n}) for n in (0, model.LARGE - 1, model.LARGE)], ["small", "small", "large"])
@@ -473,18 +474,28 @@ class HandoffTests(Base):
         self.assertEqual(handoff._read_rule(PureWindowsPath(r"C:\Users\me\T-0001")), "Read(//c/Users/me/T-0001/**)")
 
     def test_answers_open_questions_and_repeats_are_in_the_text(self):
-        number = self.add("chat", None, extraction())
+        number = self.add("chat", None, {**extraction(), "drafts": [
+            draft(questions=[{"text": text, "blocking": True} for text in ("Giờ nào?", "Which page?")])]})
         self.store.add_item(BUG_FORM, None)
         self.ask.same = [match("N1", "T-0001")]
         pipeline.run(self.store, self.config, self.ask)
         note = questions.NOTE + "Question: Giờ nào?\nAnswer: Dùng giờ mới"
-        new = pipeline.revise(self.store, self.config, number, note, FakeClaude(revised(questions=[{"text": "Which page?", "blocking": True}])))
+        new = pipeline.revise(self.store, self.config, number, note, FakeClaude())
         self.assertTrue(self.open(new))
         text = self.started[0][0][-1]
-        for part in ("Question: Giờ nào?", "Answer: Dùng giờ mới", "(important) Which page?", "ask me before you change a file",
-                     "The same request came again as T-0003", "bấm hai lần"):
+        for part in ("Question: Giờ nào?", "Answer: Dùng giờ mới", "(important) Which page?",
+                     "The same request came again as T-0002", "bấm hai lần"):
             self.assertIn(part, text)
         self.assertNotIn("The owner answered open questions", text, "these words are for the bot")
+        self.assertNotIn("(important) Giờ nào?", text)
+        self.assertNotIn("can also change this folder", text)
+
+    def test_session_knows_the_other_task_in_the_same_folder(self):
+        first = self.add("chat", None, extraction())
+        second = self.add("chat", None, extraction())
+        self.open(first)
+        self.open(second)
+        self.assertIn("- T-0001 can also change this folder now. Ask me if you must use a git worktree.", self.started[1][0][-1])
 
     def test_second_press_opens_the_same_session(self):
         self.add()
