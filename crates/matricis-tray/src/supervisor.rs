@@ -151,7 +151,7 @@ pub fn page_order(text: &str) -> Option<PageOrder> {
             && !known_task)
         || !match action {
             // The size of the task selects the model and the reviews.
-            "open" => matches!(kind, "" | "small" | "large"),
+            "open" => matches!(kind, "" | "simple" | "small" | "large"),
             _ => matches!(kind, "" | "research" | "notion"),
         }
         || (about_repo && repo.is_empty())
@@ -709,7 +709,12 @@ mod tests {
                     .to_string(),
             )
         };
-        assert!(size("large").unwrap().line.contains("\"kind\":\"large\""));
+        for name in ["simple", "small", "large"] {
+            assert!(size(name)
+                .unwrap()
+                .line
+                .contains(&format!("\"kind\":\"{name}\"")));
+        }
         assert_eq!(size("notion"), None);
         let long = json!({"id": "a", "do": "add", "note": "x".repeat(LONGEST_NOTE + 1)});
         assert_eq!(page_order(&long.to_string()), None);

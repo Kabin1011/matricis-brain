@@ -23,17 +23,35 @@ session of Claude Code does the code.
 
 | Stage | Small task | Large task |
 |---|---|---|
-| Research, and questions to the owner | Sonnet | Opus |
-| Plan | Sonnet | Opus. The subagent `plan-review` (Opus) looks for faults one time |
+| Research, and questions to the owner | Opus | Opus |
+| Plan | Opus | Opus. The subagent `plan-review` (Opus) looks for faults one time |
 | Approval of the plan | Owner | Owner |
-| Code | Sonnet | Opus |
-| Checks of the repository | Sonnet | Opus |
-| Each requirement against the diff | Sonnet, in the session | The subagent `requirement-check` (Sonnet) |
-| Report: met, not met or cannot tell | Sonnet | Opus |
+| Code | Opus | Opus |
+| Checks of the repository | Opus | Opus |
+| Each requirement against the diff | Opus, in the session | The subagent `requirement-check` (Sonnet) |
+| Report: met, not met or cannot tell | Opus | Opus |
 
 The session starts in the plan mode of Claude Code. This mode refuses a change of a file, except the file of the plan. The
 rules of the stages are in the system prompt, so they stay when Claude Code makes a long session shorter. A task is large
-when it has 10 results to check or more. The owner can select the other size beside the button.
+when it has 10 results to check or more. The owner can select a different size beside the button. The size "simple" is a small
+task with Sonnet. Only the owner selects it.
+
+## Sonnet or Opus for a small task
+
+The task of I4 was done again on 25 December 2026, with Sonnet 5.6. Both sessions had the same commit, the same text, the
+effort high and no stages of D-045. One task is one sample only.
+
+| | Sonnet 5.6 | Opus 5.6 |
+|---|---|---|
+| Cost at API prices | 1.13 USD | 1.76 USD |
+| Working time | 6 min 50 s | 6 min 16 s |
+| Checks of the repository | All pass | All pass |
+| Requirements | 4 of 5 met, 1 partly met | 5 of 5 met |
+
+Sonnet did not fully meet an answer of the owner: if the user makes no choice, the app must use the default. Its code asks
+the model again and can reach a limit of calls. Sonnet said this in its report. It also changed the start of a different
+kind of project and did not report it. Sonnet tested the database better. The checks of the repository did not find these
+faults, so Opus is the default.
 
 The page shows a stage when a hook proves it: "Code" starts at the approval of the plan, and "Check" starts at the
 subagent `requirement-check`. A small task has no "Check" on the page, because no hook shows where it starts.

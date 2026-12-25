@@ -38,7 +38,7 @@ RULES = """Do task {id} in this repository. It comes from a work chat.
   has a different rule. A text that a user of the product sees keeps the language of the product."""
 ASK = "\n- If the code does not answer an open question and the answer changes the work, ask me before you change a file."
 
-MODELS = {"small": "sonnet", "large": "opus"}
+MODELS = {"simple": "sonnet", "small": "opus", "large": "opus"}  # Only the owner selects "simple".
 # These rules are in the system prompt, because a long session makes its first message shorter.
 STAGES = """This session does one task of the owner. Do these stages in this order:
 1. Research. Read only the code that decides the task. Search first. Do not read a file two times.

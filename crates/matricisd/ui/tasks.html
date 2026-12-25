@@ -479,7 +479,7 @@ function repoChoiceFor(task, waits, text, action, names) {
   item.addEventListener("change", () => { if (item.selectedIndex) give(task, action, task.number, { repo: item.value }); });
   return item;
 }
-const SIZES = { small: "Small: Sonnet", large: "Large: Opus and two reviews" };
+const SIZES = { simple: "Simple: Sonnet", small: "Small: Opus", large: "Large: Opus and two reviews" };
 let picked = {};
 // The owner can change the size before the session starts. The bot selects one from the number of results to check.
 function sizeChoice(task, waits) {
