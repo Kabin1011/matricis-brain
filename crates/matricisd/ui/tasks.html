@@ -730,10 +730,12 @@ const ITEMS = { question: "Claude Code asks", plan: "The plan waits for you", pe
 const CHECKS = { runs: ["clock", "", "The independent check runs. A push waits for its result."], passed: ["check", "good", "The independent check passed."], failed: ["alert", "fail", "The independent check found faults."], error: ["alert", "warning", "The independent check did not end correctly."] };
 const RESULT_MARKS = { met: ["check", "good", "Met"], "not met": ["cross", "fail", "Not met"], "cannot tell": ["question", "maybe", "Cannot tell"] };
 const checkRuns = task => Boolean(task.verify && task.verify.state === "runs");
+// The session writes its result file only after a change of code. The bot then counts the commits with git (verify.py).
+const canPush = task => Boolean(task.verify) && task.verify.commits !== 0 && !checkRuns(task) && task.session.stage !== "plan";
 const isPush = ask => ask.kind === "permission" && /\bgit\b[\s\S]*\bpush\b|\bgh\s+pr\s+merge\b/.test(ask.text);
 // The result of the independent check. The owner sees it before a push.
 function checkOf(task) {
-  const check = task.verify, [mark, style, text] = check && CHECKS[check.state] || ["question", "maybe", "Not checked by an independent session."];
+  const check = task.verify, [mark, style, text] = check && CHECKS[check.state] || ["question", "maybe", check || isPush(task.session.ask) ? "Not checked by an independent session." : "The session reported no commit, so there is nothing to push."];
   return el("div", { class: "cards" }, card(mark, style, text, check && check.summary), many(check && check.items).map(item => {
     const [sign, look, word] = RESULT_MARKS[item.result] || RESULT_MARKS["cannot tell"];
     return card(sign, look, item.text, word + (item.proof ? ": " + item.proof : ""));
@@ -742,9 +744,9 @@ function checkOf(task) {
 function askFields(task, ask) {
   const own = el("textarea", { rows: "2", maxlength: "20000", "aria-label": "Your words" }), picked = {}, sendable = [];
   const send = (action, words, more = {}) => give({ id: "ask:" + ask.id }, action, 0, { note: action === "reply" ? "" : words, words, name: task.id, ask: ask.id, ...more });
-  const button = (text, style, action, ready = () => true) => {
+  const button = (text, style, action, ready = () => true, shows = () => true) => {
     const item = el("button", { class: "button " + style, type: "button", onclick: action }, text);
-    sendable.push([item, ready]);
+    sendable.push([item, ready, shows]);
     return item;
   };
   const words = () => own.value.trim(), text = ask.text ? el("p", { class: "said long" }, ask.text, ask.cut ? "\n\n" + ask.cut + " more characters are only in the window of Claude Code." : "") : null;
@@ -766,7 +768,7 @@ function askFields(task, ask) {
   } else {
     own.placeholder = "Write the next message to Claude Code";
     rows = [text, own];
-    buttons = [task.session.stage === "plan" ? null : button("Push", "", () => send("say", "Push the work now. This is a new decision, also if I refused a push before."), () => !words() && !checkRuns(shownFor(task))), button("Send message", "next", () => send("say", words()), () => Boolean(words()))];
+    buttons = [button("Push", "", () => send("say", "Push the work now. This is a new decision, also if I refused a push before."), () => !words(), () => canPush(shownFor(task))), button("Send message", "next", () => send("say", words()), () => Boolean(words()))];
   }
   return { rows, buttons, sendable, own };
 }
@@ -778,7 +780,7 @@ function sessionItem(task) {
   if (!asks.has(ask.id)) { const fields = askFields(task, ask); asks.set(ask.id, { ...fields, box: el("div", null, fields.rows) }); }
   const form = asks.get(ask.id), order = orders.get("ask:" + ask.id);
   if (order && order.waits) return sentWords("Sent to Claude Code", [["You", order.words || { allow: ask.kind === "plan" ? "Approved" : "Allowed", deny: "Not allowed" }[order.action]]]);
-  form.sendable.forEach(([button, ready]) => { button.disabled = !botRuns || !ready(); });
+  form.sendable.forEach(([button, ready, shows]) => { button.disabled = !botRuns || !ready(); button.hidden = !shows(); });
   const more = ask.more ? plural(ask.more, "more item") + " after this one. " : "", auto = ask.kind === "plan" ? "The approval also turns on auto mode. A push still asks you." : "";
   return el("section", { class: "ask", "aria-label": ITEMS[ask.kind] }, el("h4", null, ITEMS[ask.kind]), form.box,
     ask.kind === "report" && task.session.stage !== "plan" || isPush(ask) ? checkOf(task) : null,

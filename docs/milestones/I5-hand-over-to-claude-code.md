@@ -158,7 +158,7 @@ These items come to the page of the task and to Telegram. The first three are al
 | Question of the session | Select or write an answer for each question |
 | Plan | Approve, or say what to change. The approval turns on auto mode, so the session does not ask about each file |
 | Permission | Allow the command, or refuse it with a reason |
-| Report at the end of a turn | Send the next message, or "Push" |
+| Report at the end of a turn | Send the next message, or "Push" if git has a commit of the task |
 
 The dialog of Claude Code stays open at the same time, also on the phone. The first answer counts, and the other places close.
 
