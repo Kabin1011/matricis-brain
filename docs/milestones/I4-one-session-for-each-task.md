@@ -34,10 +34,23 @@ In the old flow, a new plan after an answer cost 3.00 to 4.34 USD (T-0017). A ca
 write, and an answer often comes later than one hour, so the bot selects 5 minutes. Send all answers of a task together:
 each send can cost one cold start.
 
+## Trial on the laptop, 25 December 2026
+
+Claude Code 2.1.357, Haiku, an invented repository with two small files. No build.
+
+| Part | Result | Cost (USD) |
+|---|---|---|
+| Plan | 3 steps, 1 question, 26.5 s | 0.0051 |
+| Order to change a file before the approval | The file did not change | 0.0014 |
+| Limit of cost for one turn | The session stopped | 0.0013 |
+| Answer after 5.5 minutes | Same session, new plan in 9.1 s. It read 0 tokens from the cache and wrote 20 678 | 0.0037 |
+
+The last cost is a calculation from the tokens. The bot shows 0.0050 there, because the cost of a stopped turn goes to the
+next good turn. The sum is correct. The trial confirms the mechanics and the cold start. It does not show the cost of a real task.
+
 ## Not proven
 
-- No real session went through this flow. The tests use a stand-in for Claude Code. A trial must show that Claude Code
-  refuses a change before the approval, stops at the limit, and continues the session after both.
+- No real session did the build after an approval, and no session used Opus or a real repository in this flow.
 - The goal is "less than one normal session". Only the same task in both ways can show that.
 - The step `intake` reads the code before the session starts, and also after each correction of a draft. This cost stays.
 
