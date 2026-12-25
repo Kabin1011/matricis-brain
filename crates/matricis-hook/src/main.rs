@@ -1,4 +1,5 @@
 //! matricis-hook: reads hook JSON on stdin and forwards it to matricisd.
+//! `matricis-hook claude_code ask` waits for the answer of the owner to a question of the session (D-048).
 //! It must fail open: exit 0 and write nothing when the daemon is off or has an error.
 use std::io::Write;
 use std::panic::{catch_unwind, AssertUnwindSafe};
@@ -17,6 +18,12 @@ fn main() {
         .and_then(serde_json::Value::as_str);
     let result = catch_unwind(AssertUnwindSafe(|| {
         let tool = std::env::args().nth(1);
+        if std::env::args().nth(2).as_deref() == Some("ask") {
+            let pause = matricis_hook::ASK_PAUSE;
+            // No event is lost here, so an error does not go to the log of lost events.
+            return matricis_hook::wait_for_answer(tool.as_deref(), &stdin, dir.as_deref(), pause)
+                .or(Ok(None));
+        }
         matricis_hook::run(
             tool.as_deref(),
             &stdin,

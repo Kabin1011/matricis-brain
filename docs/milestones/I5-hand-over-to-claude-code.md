@@ -1,6 +1,6 @@
 # I5: A normal session writes the code
 
-Date: 25 December 2026. Decisions: D-043, D-044, D-045, D-047. Code: `proto/intake/handoff.py`.
+Date: 25 December 2026. Decisions: D-043, D-044, D-045, D-047, D-048. Code: `proto/intake/handoff.py`.
 
 ## Reason
 
@@ -17,7 +17,8 @@ session of Claude Code does the code.
    open questions, repeated requests, and the paths of the pictures.
 3. The owner works in the window, or in the Claude app on the phone. Remote Control is on, and the session has the id and
    the title of the task as its name.
-4. The task shows what the session does, and its last words (D-044). The owner answers in the session, and not in Matricis.
+4. The task shows what the session does, and its last words (D-044). The owner answers
+   a question in the app or in the session. The approval of the plan and of a push is in the session only.
 5. The owner selects "Done".
 
 ## Stages of the session
@@ -89,6 +90,33 @@ Linux came to the page after 0.5 s (median, longest 0.9 s). With the old page it
 less than 1 % of one processor core for the two pages together. These are not times of the laptop.
 
 Limit: a session that starts again with `/clear` has a new id, and the task does not follow it.
+
+## Questions of the session in the app
+
+When the session asks with its question tool, the question is on the page of the task and in "All questions" (D-048). The
+answer of the owner goes directly into the session. No model reads it before.
+
+While the question waits in the app, the window of Claude Code and the phone do not show it. The window of Claude Code says
+"Claude asks a question. Answer it in Matricis". The question goes to Claude Code when one of these is true:
+
+- The owner selects "Answer in Claude Code".
+- There is no answer for 5 minutes. While the owner writes, the question stays up to 20 minutes.
+- The window of the app is closed. The daemon sees this after 70 seconds or less. If the window was closed before the
+  question, the question goes to Claude Code at once or after the same time.
+- The bot or the daemon does not run, or the task is closed.
+- The question has the word "push", "deploy" or "production". The owner gives such a permission in the session.
+
+The way of an answer: page, process of the app, standard input of the bot, `intake.db`, daemon, hook, Claude Code. The
+daemon has no route for an answer, because an agent can read its token (D-022). The bot takes an answer also during other
+work. The hook is in a settings file of the task (`--settings`), so the settings of the owner do not change, and other
+sessions do not have it.
+
+Tried on Linux with Claude Code 2.1.358 and a stand-in for the model: an answer from the page was in the session after
+0.5 s, and "Answer in Claude Code" showed the question after 0.4 s. When the daemon stopped, the session showed the
+question by itself. Not tried: Windows, the phone, and a real model.
+
+Limits: a question that Claude writes as normal text has no form in the app. A session that was opened before this version
+gets the hook after "Open again". The filter for permissions knows three words only.
 
 ## What the session gets
 

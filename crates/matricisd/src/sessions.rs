@@ -66,6 +66,8 @@ pub struct Now {
     /// `None` until a search in the event log.
     pub stage: Option<Stage>,
     pub plan: Option<String>,
+    /// The question that waits for an answer in the app (`asks`).
+    pub ask: Option<Value>,
 }
 
 impl Now {
@@ -85,7 +87,7 @@ impl Now {
             Some(Stage::Code) => "code",
             _ => "plan",
         };
-        json!({"state": state, "at": at.ok(), "text": self.text, "stage": stage, "plan": self.plan})
+        json!({"state": state, "at": at.ok(), "text": self.text, "stage": stage, "plan": self.plan, "ask": self.ask})
     }
 }
 
@@ -167,6 +169,7 @@ impl Sessions {
             plan: payload["tool_input"]["plan"]
                 .as_str()
                 .map(|plan| plan.chars().take(MAX_PLAN).collect()),
+            ask: None,
         };
         if let Some(before) = sessions.remove(key) {
             // The notice about a question or a plan comes after it, and has no text of its own.
@@ -228,6 +231,7 @@ fn from_log(conn: &Connection, key: &str) -> rusqlite::Result<Option<Now>> {
                 text: None,
                 stage: None,
                 plan: None,
+                ask: None,
             }));
         }
     }

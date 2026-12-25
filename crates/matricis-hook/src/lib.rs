@@ -20,6 +20,12 @@ pub const MAX_RESPONSE_BYTES: usize = 1024 * 1024;
 pub const MAX_CONTEXT_CHARS: usize = 1500;
 /// Total time budget for connect, write and read.
 pub const TOTAL_BUDGET: Duration = Duration::from_millis(300);
+/// Time budget of one request about a question of the session. Here a late answer is better than no answer.
+pub const ASK_BUDGET: Duration = Duration::from_secs(3);
+/// Pause between two requests about a question.
+pub const ASK_PAUSE: Duration = Duration::from_millis(500);
+/// The daemon ends the wait earlier (`asks.rs`). This limit is only for a fault in the daemon.
+pub const LONGEST_ASK: Duration = Duration::from_secs(21 * 60);
 
 /// A parsed HTTP response.
 #[derive(Debug, PartialEq, Eq)]
@@ -98,9 +104,9 @@ pub fn build_body(tool: &str, stdin: &[u8], route_inject: Option<bool>) -> Strin
 }
 
 /// Build the complete HTTP/1.1 request bytes.
-pub fn build_request(port: u16, token: &str, body: &str) -> Vec<u8> {
+pub fn build_request(port: u16, path: &str, token: &str, body: &str) -> Vec<u8> {
     let head = format!(
-        "POST /v0/hook HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nAuthorization: Bearer {token}\r\n\
+        "POST {path} HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nAuthorization: Bearer {token}\r\n\
          Content-Type: application/json\r\nContent-Length: {len}\r\nConnection: close\r\n\r\n",
         len = body.len()
     );
@@ -317,6 +323,21 @@ pub fn run(
     dir: Option<&Path>,
     budget: Duration,
 ) -> Result<Option<String>, String> {
+    let inject_env = std::env::var("MATRICIS_ROUTE_INJECT").ok();
+    let inject = parse_route_inject(inject_env.as_deref());
+    let reply = send("/v0/hook", tool, stdin, inject, dir, budget)?;
+    Ok(reply.and_then(|reply| map_reply(&reply, &parse_payload(stdin))))
+}
+
+/// Send the hook JSON to a route of the daemon. Return the body of the reply, or `None` if the daemon is off.
+fn send(
+    path: &str,
+    tool: Option<&str>,
+    stdin: &[u8],
+    inject: Option<bool>,
+    dir: Option<&Path>,
+    budget: Duration,
+) -> Result<Option<Vec<u8>>, String> {
     let tool = tool
         .filter(|t| valid_tool(t))
         .ok_or("missing or bad tool argument")?;
@@ -330,15 +351,50 @@ pub fn run(
     let token_text =
         std::fs::read_to_string(dir.join("token")).map_err(|e| format!("token: {e}"))?;
     let token = parse_token(&token_text).ok_or("token not usable")?;
-    let inject_env = std::env::var("MATRICIS_ROUTE_INJECT").ok();
-    let body = build_body(tool, stdin, parse_route_inject(inject_env.as_deref()));
-    let request = build_request(port, &token, &body);
+    let body = build_body(tool, stdin, inject);
+    let request = build_request(port, path, &token, &body);
     let response = post_hook(port, &request, Instant::now() + budget)?;
     if response.status != 200 {
         return Err(format!("status {}", response.status));
     }
-    let payload = parse_payload(stdin);
-    Ok(map_reply(&response.body, &payload))
+    Ok(Some(response.body))
+}
+
+/// Wait until the owner answers a question of the session in the app (D-048). Return the text for stdout.
+/// With `None` or an error, Claude Code shows the question, as it does without this hook.
+pub fn wait_for_answer(
+    tool: Option<&str>,
+    stdin: &[u8],
+    dir: Option<&Path>,
+    pause: Duration,
+) -> Result<Option<String>, String> {
+    let end = Instant::now() + LONGEST_ASK;
+    while Instant::now() < end {
+        let Some(body) = send("/v0/ask", tool, stdin, None, dir, ASK_BUDGET)? else {
+            return Ok(None);
+        };
+        let reply: Value = serde_json::from_slice(&body).map_err(|e| format!("reply: {e}"))?;
+        match reply["action"].as_str() {
+            Some("wait") => std::thread::sleep(pause),
+            Some("answer") => return Ok(answered(&parse_payload(stdin), &reply["answers"])),
+            _ => return Ok(None),
+        }
+    }
+    Ok(None)
+}
+
+/// Build the hook output that gives the answers to the tool `AskUserQuestion`.
+fn answered(payload: &Value, answers: &Value) -> Option<String> {
+    let mut input = payload.get("tool_input")?.as_object()?.clone();
+    input.insert("answers".into(), answers.as_object()?.clone().into());
+    Some(
+        json!({"hookSpecificOutput": {
+            "hookEventName": "PreToolUse",
+            "permissionDecision": "allow",
+            "updatedInput": input,
+        }})
+        .to_string(),
+    )
 }
 
 /// Read stdin with a size cap.
@@ -508,7 +564,7 @@ mod tests {
 
     #[test]
     fn build_request_has_headers_and_body() {
-        let request = build_request(47700, "tok", "{\"a\":1}");
+        let request = build_request(47700, "/v0/hook", "tok", "{\"a\":1}");
         let text = String::from_utf8(request).unwrap();
         assert!(text.starts_with("POST /v0/hook HTTP/1.1\r\n"));
         assert!(text.contains("Host: 127.0.0.1:47700\r\n"));

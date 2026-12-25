@@ -475,6 +475,10 @@ fn config_can_name_the_folder_of_the_bot() {
 
 /// Send one hook event of the session `u` to the daemon.
 async fn hook(app: &App, name: &str, more: Value) {
+    post(app, "/v0/hook", name, more).await;
+}
+
+async fn post(app: &App, path: &str, name: &str, more: Value) -> Value {
     let mut payload =
         json!({"session_id": "u", "cwd": env!("CARGO_MANIFEST_DIR"), "hook_event_name": name});
     for (key, value) in more.as_object().unwrap() {
@@ -482,7 +486,7 @@ async fn hook(app: &App, name: &str, more: Value) {
     }
     let request = Request::builder()
         .method("POST")
-        .uri("/v0/hook")
+        .uri(path)
         .header("host", "127.0.0.1:47700")
         .header("authorization", format!("Bearer {}", app.token))
         .header("content-type", "application/json")
@@ -492,6 +496,8 @@ async fn hook(app: &App, name: &str, more: Value) {
         .unwrap();
     let response = app.router.clone().oneshot(request).await.unwrap();
     assert_eq!(response.status(), StatusCode::OK);
+    let bytes = response.into_body().collect().await.unwrap().to_bytes();
+    serde_json::from_slice(&bytes).unwrap()
 }
 
 #[tokio::test]
@@ -734,4 +740,60 @@ async fn a_session_without_a_sign_does_not_show_as_work() {
     )
     .await;
     assert_eq!(app.get("/v0/ui/tasks/1").await["column"], "working");
+}
+
+#[tokio::test]
+async fn the_owner_answers_a_question_of_the_session_in_the_app() {
+    let app = app();
+    let conn = bot_db(&app.home.path);
+    let body = json!({"title": "Clock", "session": "u"});
+    add_draft(&conn, 1, "working", body);
+    let set = |name: &str, value: &str| {
+        conn.execute(
+            "INSERT OR REPLACE INTO setting(name, value) VALUES(?1, ?2)",
+            [name, value],
+        )
+        .unwrap();
+    };
+    let question = |id: &str| json!({"tool_name": "AskUserQuestion", "tool_use_id": id, "tool_input": {"questions": [{"question": "SECRET zone?"}]}});
+    let (first, none) = (question("t1"), json!({"action": "none"}));
+    let ask = |more: &Value| post(&app, "/v0/ask", "PreToolUse", more.clone());
+
+    hook(&app, "PreToolUse", first.clone()).await;
+    app.get("/v0/ui/tasks?app=true").await;
+    assert_eq!(ask(&first).await, none, "the bot does not run");
+    let now = std::time::UNIX_EPOCH.elapsed().unwrap().as_secs_f64();
+    set("alive", &now.to_string());
+    assert_eq!(ask(&first).await["action"], "wait");
+    let task = app.get("/v0/ui/tasks/1").await;
+    assert_eq!(task["session"]["ask"]["id"], "t1");
+    assert_eq!(
+        task["note"],
+        "Claude Code asks a question. You can answer it here."
+    );
+    let left = task["session"]["ask"]["until"].as_i64().unwrap() - now as i64;
+    assert!((265..=335).contains(&left), "{left}");
+    app.get("/v0/ui/tasks?app=true&writes=t1").await;
+
+    set(
+        "session_answers",
+        r#"[{"id":"t0","answers":{"0":"no"}},{"id":"t1","answers":{"0":"UTC"}},{"id":"t2","answers":null}]"#,
+    );
+    let answer = json!({"action": "answer", "answers": {"SECRET zone?": "UTC"}});
+    assert_eq!(ask(&first).await, answer);
+    let task = app.get("/v0/ui/tasks/1").await;
+    assert_eq!(task["session"]["ask"], Value::Null);
+    assert_eq!(
+        ask(&question("t2")).await,
+        none,
+        "the owner answers in Claude Code"
+    );
+    assert_eq!(ask(&question("t3")).await["action"], "wait");
+    let mut other = question("t4");
+    other["session_id"] = json!("not a task");
+    assert_eq!(ask(&other).await, none);
+    conn.execute("UPDATE draft SET state = 'done'", []).unwrap();
+    assert_eq!(ask(&question("t3")).await, none, "the task is closed");
+    let log = std::fs::read(app.home.path.join("matricis.db")).unwrap();
+    assert!(!String::from_utf8_lossy(&log).contains("SECRET "));
 }

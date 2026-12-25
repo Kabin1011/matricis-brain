@@ -9,6 +9,9 @@ which permits no change of a file before the owner approves the plan. The size o
 task always gets two subagents, for the reviews. The session decides if it uses more of them.
 
 The daemon sees the stages in the hooks. The owner says when the task is done.
+
+The owner can answer the questions of the session in the window of the app (D-048). A hook that only these sessions have
+waits for the answer. This module keeps the answer in the store, and the daemon gives it to the hook.
 """
 from __future__ import annotations
 
@@ -28,6 +31,9 @@ from repo import RepoError
 from store import Store
 
 LONGEST_TEXT = 20_000  # Windows permits 32,767 characters for all arguments of a program.
+HOOK = Path(__file__).resolve().parent.parent / "matricis-hook.exe"  # The installer puts the bot below the programs.
+HOOK_SECONDS = 22 * 60  # Longer than the longest wait in the hook (`LONGEST_ASK`).
+KEPT_ANSWERS = 20
 LOOK_SECONDS = 4  # A program that ends in this time did not start correctly.
 KEYS = ("title", "type", "what", "why", "done_when", "assumptions", "findings", "suspects", "notes")
 RULES = """Do task {id} in this repository. It comes from a work chat.
@@ -122,7 +128,6 @@ def _translate(row: dict, repeats: list[dict], ask) -> tuple[dict, list[str]]:
 
 def _write_files(store: Store, row: dict, repeats: list[dict], folder: Path) -> list[str]:
     """Write the pictures and the older work of the task in `folder`. Return one line about each file."""
-    folder.mkdir(parents=True, exist_ok=True)
     lines = []
     for number, data in enumerate(store.pictures_of([row, *repeats]), 1):
         path = folder / f"{number}.{claude_cli.media_type(data).partition('/')[2]}"
@@ -167,6 +172,35 @@ def _read_rule(folder: Path) -> str:
     return f"Read(//{drive.lower()}/{rest}/**)" if drive else f"Read(/{rest}/**)"
 
 
+def _ask_hook(folder: Path) -> list[str]:
+    """Return the arguments for the hook that waits for an answer in the app. The settings of the owner do not change."""
+    if not HOOK.is_file():
+        return []
+    hook = {"type": "command", "command": f'"{HOOK.as_posix()}" claude_code ask', "timeout": HOOK_SECONDS,
+            "statusMessage": "Claude asks a question. Answer it in Matricis"}
+    path = folder / "settings.json"
+    path.write_text(json.dumps({"hooks": {"PreToolUse": [{"matcher": "AskUserQuestion", "hooks": [hook]}]}}), encoding="utf-8")
+    return ["--settings", str(path)]
+
+
+def from_app(store: Store, line: str) -> bool:
+    """Keep the answer to a question of a session. Return False for each other order.
+
+    `reply` has the answers, and `hand_back` shows the question in Claude Code. The daemon reads them in the store.
+    """
+    try:
+        order = json.loads(line)
+        if order["do"] not in ("reply", "hand_back"):
+            return False
+        answers = {str(int(index)): str(text) for index, text in order["answers"].items()} if order["do"] == "reply" else None
+        new = {"id": str(order["note"]), "answers": answers}
+    except (ValueError, TypeError, KeyError, AttributeError):
+        return False
+    kept = json.loads(store.get("session_answers", "[]"))
+    store.set("session_answers", json.dumps([*kept, new][-KEPT_ANSWERS:]))
+    return True
+
+
 def _stages(size: str) -> list[str]:
     """Return the arguments for the model, the stages and the subagents."""
     large = size == "large"
@@ -182,12 +216,12 @@ def open_task(store: Store, config, number: int, ask, say=lambda text: None, sta
     if not config.repo:
         raise RepoError("This task has no repository.")
     folder = store.folder / "tasks" / row["id"]
-    command = [claude_cli.find_claude(), "--allowedTools", _read_rule(folder), "--remote-control", session_name(row)]
+    folder.mkdir(parents=True, exist_ok=True)
+    command = [claude_cli.find_claude(), "--allowedTools", _read_rule(folder), "--remote-control", session_name(row), *_ask_hook(folder)]
     size = row["draft"].get("size")
     if session := row["draft"].get("session"):
         # A session from before D-045 has no size, and it keeps its own model and rules.
         stages = _stages(size) if size else []
-        folder.mkdir(parents=True, exist_ok=True)
         try:
             start([*command, *stages, "--resume", session], config.repo)
             return True

@@ -117,6 +117,11 @@
 .ask .choices .button { height: auto; min-height: 32px; text-align: left; white-space: normal; }
 .ask .choices .button[aria-pressed="true"] { box-shadow: inset 0 0 0 2px var(--accent); }
 .ask input { width: 100%; }
+.ask .choices small { display: block; color: var(--muted); font-size: 12px; font-weight: 400; line-height: 16px; }
+.sheet > .session .ask { margin-top: 0; }
+.ask > h4:first-child { margin-top: 12px; }
+.ask + p { margin-top: 28px; }
+.ask > .row .muted { flex: 1 1 200px; }
 .sheet > .row, .note + p { margin-top: 12px; }
 .sheet > .session { display: grid; gap: 8px; max-width: 70ch; margin-top: 20px; }
 .said { max-height: 16em; overflow: auto; padding: 12px; border: 1px solid var(--line); border-radius: 8px; white-space: pre-wrap; }
@@ -401,6 +406,7 @@ function readReplies(data) {
   let changed = false;
   for (const [key, order] of orders) {
     const reply = replies.get(order.id);
+    if (key.startsWith("ask:") && !data.tasks.some(task => task.session && task.session.ask && "ask:" + task.session.ask.id === key)) { orders.delete(key); changed = true; continue; }
     if (!order.waits) continue;
     if (!reply) {
       // The bot can stop before it does the order. Then the owner must decide again.
@@ -601,8 +607,10 @@ function closedMark(task) {
   mark.append(title);
   return mark;
 }
-// What the session does now, and its last words. The owner answers in the session, and not here.
-function session(now) {
+// What the session does now, and its last words. The owner answers a question here, and all other things in the session.
+function session(task) {
+  const now = task.session, form = sessionQuestions(task);
+  if (form) return el("div", { class: "session" }, form);
   const place = "The session is in a window on this computer. On the phone, open Code in the Claude app. ";
   const next = { works: "", waits: "Answer there, or select Done when the task is done.", asks: "Answer there.", plan: "Read the plan below, then approve it or say what to change there.", failed: "Look there for the error.", closed: "Select Open again to continue, or Done.",
     limit: "While the window stays open, Claude Code continues by itself after the reset. If it does not, write \"continue\" there." };
@@ -665,11 +673,17 @@ function answerRow(item, title, field, change) {
   const own = el("input", { type: "text", maxlength: "4000", "aria-label": "Your answer", placeholder: field ? "Text of this field" : "Or write a different answer" });
   const ready = [...many(item.options).map(text => [text, text]), ...field ? [] : [["You decide", ""]]];
   const press = chosen => buttons.forEach(other => other.setAttribute("aria-pressed", String(other === chosen)));
-  const buttons = ready.map(([name, text]) => el("button", { class: "button", type: "button", "aria-pressed": "false", onclick: event => {
+  // With `item.many`, the owner can select more than one ready answer and also write words.
+  const all = () => [...ready.filter(([, text], at) => text && buttons[at].getAttribute("aria-pressed") === "true").map(([, text]) => text), own.value.trim()].filter(Boolean).join(", ") || null;
+  const buttons = ready.map(([name, text], at) => el("button", { class: "button", type: "button", "aria-pressed": "false", onclick: event => {
     const button = event.currentTarget, off = button.getAttribute("aria-pressed") === "true";
+    if (item.many && text) { button.setAttribute("aria-pressed", String(!off)); ready.forEach(([, other], place) => { if (!other) buttons[place].setAttribute("aria-pressed", "false"); }); change(all()); return; }
     own.value = ""; press(off ? null : button); change(off ? null : text);
-  } }, name));
-  own.addEventListener("input", () => { press(null); change(own.value.trim() || null); });
+  } }, name, many(item.about)[at] ? el("small", null, item.about[at]) : null));
+  own.addEventListener("input", () => {
+    if (!item.many) press(null); else ready.forEach(([, text], at) => { if (!text) buttons[at].setAttribute("aria-pressed", "false"); });
+    change(item.many ? all() : own.value.trim() || null);
+  });
   const set = text => { const at = text === null ? -1 : ready.findIndex(([, value]) => value === text); press(buttons[at]); own.value = at < 0 && text ? text : ""; };
   return { set, box: el("fieldset", null, el("legend", null, title),
     el("p", { class: "muted" }, [item.why, item.blocking && !field ? "This answer changes the work." : ""].filter(Boolean).join(" ")),
@@ -690,6 +704,31 @@ function answerForm(task, missing) {
   const ready = () => { const order = orders.get(orderKey(task)); answering.send.disabled = !answering.count || !botRuns || Boolean(order && order.waits); };
   ready();
   return answering.box;
+}
+// The question that a session asks now (D-048). The session waits for the answer. A push is never asked here.
+const asks = new Map();   // Id of a question: its fields. They stay the same elements, so a redraw does not remove the text.
+let writes = { id: "", at: 0 };
+const WRITES_MS = 10000;
+function sessionQuestions(task) {
+  const ask = app && task.session && task.session.ask, key = ask && "ask:" + ask.id;
+  if (!ask) return null;
+  if (!asks.has(ask.id)) {
+    const picked = {}, order = (action, answers = null) => give({ id: key }, action, 0, { note: ask.id, name: task.id, answers });
+    const send = el("button", { class: "button next", type: "button", onclick: () => order("reply", picked) }, "Send answer");
+    const back = el("button", { class: "button", type: "button", onclick: () => order("hand_back") }, "Answer in Claude Code");
+    const rows = many(ask.questions).map((item, index) => answerRow({ options: many(item.options).map(option => option.label), about: many(item.options).map(option => option.description), many: item.multiSelect,
+      why: item.multiSelect ? "You can select more than one." : "" }, item.question, false, text => {
+      if (text === null) delete picked[index]; else picked[index] = text;
+      writes = { id: ask.id, at: Date.now() }; redraw();
+    }).box);
+    const time = el("p", { class: "muted", role: "status" });
+    asks.set(ask.id, { picked, send, back, time, count: rows.length, box: el("section", { class: "ask", "aria-label": "Question of Claude Code" }, el("h4", null, "Claude Code asks"), rows, el("div", { class: "row" }, time, back, send)) });
+  }
+  const form = asks.get(ask.id), order = orders.get(key), waits = Boolean(order && order.waits);
+  form.send.disabled = !botRuns || waits || Object.keys(form.picked).length < form.count;
+  form.back.disabled = !botRuns || waits;
+  form.time.textContent = order ? order.text : "The question goes to Claude Code at " + new Date(ask.until * 1000).toLocaleTimeString([], { timeStyle: "short" }) + " if you do not answer it.";
+  return form.box;
 }
 // Questions to Claude. An answer changes nothing. The buttons below it open a task, or start work.
 const talkBox = el("textarea", { id: "talk-text", rows: "3", maxlength: "4000", placeholder: "For example: What stops T-0002? Which task is the most important one? Where does the app keep the settings?" });
@@ -764,8 +803,10 @@ function drawQuestions(view) {
   const result = !last || matching ? null : last.state === "failed" ? el("p", { class: "warn", role: "status" }, last.error === "quota" ? "No agent has quota now." : "No result: " + last.error)
     : [el("p", { role: "status" }, many(last.matched).length ? "The last reply answered " + (last.matched.length > 1 ? "questions " : "question ") + last.matched.join(", ") + ". Examine the fields below." : "The last reply has no clear answer to a question."),
       last.not_used ? lines("Not used from the last reply", last.not_used) : null];
+  // A session waits for these answers now, so they are the first ones.
+  const now = view.sessions.map(task => [el("h4", null, task.id + ": " + task.title), sessionQuestions(task)]);
   drawPanel(view, () => list.length ? [
-    el("h3", null, "All open questions"), sent, el("p", null, "Ask other people outside of this app, then put their reply here. No task changes before you send the answers."),
+    el("h3", null, "All open questions"), now, sent, el("p", null, "Ask other people outside of this app, then put their reply here. No task changes before you send the answers."),
     el("div", { class: "row" }, copy),
     app ? el("div", { class: "note" }, el("label", { for: "reply-text" }, "One reply for all questions"), replyBox,
       button("Match", !botRuns || matching, () => { const words = replyBox.value.trim(); if (!words) { replyBox.focus(); return; } give({ id: "match" }, "match", 0, { note: words, name: "" }); orders.get("match").note = replyBox; }, "next")) : null,
@@ -773,7 +814,7 @@ function drawQuestions(view) {
     form.box,
     app ? el("div", { class: "row" }, button(some ? "Send " + plural(some, "answer") : "Send answers", busy || !some, send, "next")) : null,
     sent.length ? null : orderText(order),
-  ] : [el("h3", null, "All open questions"), sent.length ? sent : el("p", null, "No task has an open question."), sent.length ? null : orderText(order)]);
+  ] : [el("h3", null, "All open questions"), now, sent.length ? sent : now.length ? null : el("p", null, "No task has an open question."), sent.length ? null : orderText(order)]);
 }
 function drawDetail(task) {
   if (task.questions) { drawQuestions(task); return; }
@@ -786,7 +827,7 @@ function drawDetail(task) {
     el("p", null, task.note),
     el("div", { class: "facts muted" }, facts.map(([mark, text]) => el("span", null, icon(mark), text))),
     stages(task, "full"),
-    task.state === "working" && !task.step ? session(task.session) : null,
+    task.state === "working" && !task.step ? session(task) : null,
     needs(task), note,
     cards("Warnings", many(draft.warnings).map(text => card("alert", "warning", text))),
     cards("Causes", many(draft.suspects).map(text => card("question", "maybe", text, "Possible. Check it before a repair."))),
@@ -859,7 +900,7 @@ function drawErrand(errand) {
 // Draw the toolbar and the text of a task or of an errand. Keep the focus, the open parts and the position.
 function drawPanel(task, content) {
   const open = new Set([...panel.querySelectorAll("details[open] > summary")].map(item => item.textContent));
-  const active = document.activeElement, typing = active === talkBox || active === replyBox || Boolean(together && together.box.contains(active)) || Boolean(composer && active === composer.box) || Boolean(answering && answering.box.contains(active));
+  const active = document.activeElement, typing = active === talkBox || active === replyBox || Boolean(together && together.box.contains(active)) || Boolean(composer && active === composer.box) || Boolean(answering && answering.box.contains(active)) || [...asks.values()].some(form => form.box.contains(active));
   const focused = panel.contains(active) ? [...panel.querySelectorAll("button, summary")].indexOf(active) : -1;
   const { status, buttons, note } = task.talks || task.questions ? {} : actions(task);
   panel.replaceChildren(el("div", { class: "toolbar glass" }, el("p", { class: "where" }, el("strong", null, task.questions ? "Questions" : task.talks ? "Ask Claude" : task.id), task.repo ? el("span", { class: "muted" }, task.repo) : null),
@@ -887,7 +928,7 @@ function redraw() { drawAdd(); drawRepoList(); if (shownTask) drawDetail(shownTa
 async function poll() {
   const mine = ++turn;
   try {
-    const [data, state] = await Promise.all([get("/v0/ui/tasks"), get("/v0/ui/state")]);
+    const [data, state] = await Promise.all([get("/v0/ui/tasks" + (app ? "?app=true" + (Date.now() - writes.at < WRITES_MS ? "&writes=" + encodeURIComponent(writes.id) : "") : "")), get("/v0/ui/state")]);
     if (mine !== turn) return;
     const ran = botRuns;
     botRuns = data.bot.state === "running";
@@ -895,7 +936,9 @@ async function poll() {
     ids = new Map(allItems(data).map(item => [keyOf(item), item.id]));
     if (JSON.stringify(many(data.bot.repos)) !== JSON.stringify(repos)) { repos = many(data.bot.repos); drawRepos(); lastDetail = ""; }
     if (readReplies(data) || ran !== botRuns || [...orders.values()].some(order => order.waits)) lastDetail = "";
-    const items = allItems(data), talks = selected === "ask" ? { id: "ask", talks: many(data.talks).filter(talk => !talk.answers) } : selected === "questions" ? { id: "questions", questions: many(data.questions), work: data.bot.work, talks: many(data.talks).filter(talk => talk.answers) } : null, found = talks ? null : items.find(item => keyOf(item) === selected) || COLUMNS.map(([key]) => items.find(item => item.column === key)).find(Boolean);
+    const asking = app ? data.tasks.filter(task => task.session && task.session.ask) : [];
+    for (const id of asks.keys()) if (!asking.some(task => task.session.ask.id === id)) asks.delete(id);
+    const items = allItems(data), talks = selected === "ask" ? { id: "ask", talks: many(data.talks).filter(talk => !talk.answers) } : selected === "questions" ? { id: "questions", questions: many(data.questions), sessions: asking, work: data.bot.work, talks: many(data.talks).filter(talk => talk.answers) } : null, found = talks ? null : items.find(item => keyOf(item) === selected) || COLUMNS.map(([key]) => items.find(item => item.column === key)).find(Boolean);
     selected = talks ? talks.id : found ? keyOf(found) : null;
     const task = found && !found.kind ? await get("/v0/ui/tasks/" + selected) : talks || found || null;
     if (mine !== turn) return;
@@ -911,8 +954,8 @@ async function poll() {
     message.hidden = true;
     empty.hidden = items.length > 0 || Boolean(talks);
     askButton.setAttribute("aria-pressed", String(selected === "ask"));
-    questionsButton.hidden = !many(data.questions).length && selected !== "questions";
-    questionsButton.textContent = "All questions (" + many(data.questions).filter(item => !item.sent).length + ")";
+    questionsButton.hidden = !many(data.questions).length && !asking.length && selected !== "questions";
+    questionsButton.textContent = "All questions (" + (many(data.questions).filter(item => !item.sent).length + asking.reduce((sum, task) => sum + many(task.session.ask.questions).length, 0)) + ")";
     questionsButton.setAttribute("aria-pressed", String(selected === "questions"));
     clearTimeout(soon);
     // An open session or an order can change the page at each moment.

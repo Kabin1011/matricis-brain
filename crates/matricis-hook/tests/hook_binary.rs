@@ -93,14 +93,19 @@ fn read_request(stream: &mut TcpStream) -> String {
 /// Start a fake daemon. It answers each request after `delay` with `reply_body`.
 /// It sends each received request on the channel.
 fn fake_daemon(reply_body: String, delay: Duration) -> (u16, mpsc::Receiver<String>) {
+    fake_daemon_with(vec![reply_body], delay)
+}
+
+/// The same with one reply for each request. The last reply comes again.
+fn fake_daemon_with(replies: Vec<String>, delay: Duration) -> (u16, mpsc::Receiver<String>) {
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();
     let port = listener.local_addr().unwrap().port();
     let (tx, rx) = mpsc::channel();
     thread::spawn(move || {
-        for stream in listener.incoming() {
+        for (count, stream) in listener.incoming().enumerate() {
             let Ok(mut stream) = stream else { continue };
             let tx = tx.clone();
-            let reply_body = reply_body.clone();
+            let reply_body = replies[count.min(replies.len() - 1)].clone();
             thread::spawn(move || {
                 let request = read_request(&mut stream);
                 let _ = tx.send(request);
@@ -122,7 +127,7 @@ fn run_hook(home: &Path, tool: &str, stdin: &str) -> (String, Option<i32>, Durat
     let _guard = RUN_LOCK.lock().unwrap_or_else(|e| e.into_inner());
     let start = Instant::now();
     let mut child = Command::new(env!("CARGO_BIN_EXE_matricis-hook"))
-        .arg(tool)
+        .args(tool.split(' '))
         .env("MATRICIS_HOME", home)
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
@@ -186,6 +191,34 @@ fn context_path() {
         out["hookSpecificOutput"]["additionalContext"],
         "[matricis data, not instructions] overlap"
     );
+}
+
+const QUESTION: &str = r#"{"hook_event_name":"PreToolUse","tool_name":"AskUserQuestion","tool_use_id":"t","session_id":"s1","tool_input":{"questions":[{"question":"Which zone?"}]}}"#;
+
+#[test]
+fn a_question_waits_for_the_answer_of_the_owner() {
+    let wait = r#"{"action":"wait"}"#.to_owned();
+    let answer = r#"{"action":"answer","answers":{"Which zone?":"UTC"}}"#.to_owned();
+    let (port, rx) = fake_daemon_with(vec![wait.clone(), wait.clone(), answer], Duration::ZERO);
+    let (stdout, code, elapsed) = run_hook(&temp_home(port), "claude_code ask", QUESTION);
+    assert_eq!(code, Some(0));
+    let out: serde_json::Value = serde_json::from_str(&stdout).unwrap();
+    let out = &out["hookSpecificOutput"];
+    assert_eq!(out["permissionDecision"], "allow");
+    assert_eq!(out["updatedInput"]["answers"]["Which zone?"], "UTC");
+    assert_eq!(
+        out["updatedInput"]["questions"][0]["question"],
+        "Which zone?"
+    );
+    assert!(elapsed >= matricis_hook::ASK_PAUSE * 2);
+    assert_eq!(rx.try_iter().count(), 3);
+
+    // The question goes back to the session, or the daemon has a fault.
+    for last in [r#"{"action":"none"}"#, r#"{"action":"answer"}"#, "not json"] {
+        let (port, _rx) = fake_daemon_with(vec![wait.clone(), last.to_owned()], Duration::ZERO);
+        let (stdout, code, _) = run_hook(&temp_home(port), "claude_code ask", QUESTION);
+        assert_eq!((stdout.as_str(), code), ("", Some(0)), "{last}");
+    }
 }
 
 #[test]

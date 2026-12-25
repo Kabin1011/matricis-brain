@@ -1,12 +1,14 @@
 //! HTTP layer of the daemon: state, middleware and endpoints (docs/api-v0.md).
 
 use crate::activity;
+use crate::asks::{Asks, Next as AskNext};
 use crate::config::constant_time_eq;
 use crate::hooks::{self, Engine, HookError, ShellStep};
 use crate::pages;
 use crate::paths;
 use crate::sessions::Sessions;
 use crate::shellwrite::{self, SnapshotStore};
+use crate::tasks;
 use axum::body::Bytes;
 use axum::extract::{DefaultBodyLimit, Request, State};
 use axum::http::{header, Method, StatusCode};
@@ -101,6 +103,8 @@ pub(crate) struct Shared {
     next_hook_id: AtomicU64,
     /// What each session does now. Only short locks use it.
     pub(crate) sessions: Sessions,
+    /// Questions that wait for an answer in the app. Only short locks use it.
+    pub(crate) asks: Asks,
     /// Signal for a graceful daemon stop.
     shutdown: Notify,
 }
@@ -139,6 +143,7 @@ impl AppState {
             hooks_in_flight: Mutex::new(HashMap::new()),
             next_hook_id: AtomicU64::new(1),
             sessions: Sessions::default(),
+            asks: Asks::default(),
             shutdown: Notify::new(),
         }))
     }
@@ -392,6 +397,7 @@ pub fn app(state: AppState) -> Router {
     Router::new()
         .route("/v0/health", get(health))
         .route("/v0/hook", post(hook))
+        .route("/v0/ask", post(ask))
         .route("/v0/route", post(route))
         .route("/v0/index", post(index))
         .route("/v0/status", get(status))
@@ -596,6 +602,30 @@ async fn hook(State(state): State<AppState>, body: Bytes) -> Response {
             None,
         ),
     }
+}
+
+/// Tell the hook of a question what it does next. Each error gives the question back to the session.
+/// This route takes no answer (D-022): the answer comes from the database of the bot.
+async fn ask(State(state): State<AppState>, body: Bytes) -> Response {
+    let Ok(request) = serde_json::from_slice::<HookRequest>(&body) else {
+        return invalid("", "Body is not a valid hook request.");
+    };
+    let work = move || {
+        let folder = lock(&state.0.intake_dir).clone();
+        let known = crate::asks::parts(&request.payload)
+            .filter(|_| request.tool == "claude_code")
+            .and_then(|(session, id, _)| tasks::reply_to(&folder, session, id).ok().flatten());
+        match known {
+            Some(reply) => state.0.asks.next(&request.payload, reply, Instant::now()),
+            None => AskNext::HandBack,
+        }
+    };
+    let reply = match tokio::task::spawn_blocking(work).await {
+        Ok(AskNext::Wait) => json!({"action": "wait"}),
+        Ok(AskNext::Answer(answers)) => json!({"action": "answer", "answers": answers}),
+        Ok(AskNext::HandBack) | Err(_) => json!({"action": "none"}),
+    };
+    Json(reply).into_response()
 }
 
 #[derive(Deserialize)]

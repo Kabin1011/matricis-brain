@@ -7,6 +7,7 @@
 //!   For this reason, the page does not get the fields `request` and `before` of an errand.
 //! - The bot can be older than this program. A missing file or a missing `errand` table is not an error.
 
+use crate::asks::Reply;
 use crate::sessions::{Doing, Now};
 use rusqlite::{Connection, OpenFlags, OptionalExtension};
 use serde_json::{json, Value};
@@ -276,6 +277,38 @@ fn errand_place(kind: &str, state: &str, body: &Value, held: bool) -> (&'static 
     }
 }
 
+/// Return what the owner did with a question of a session: `Some(None)` if there is no answer yet. Return `None` if the
+/// owner cannot answer it in the app: no open task has this session, or the bot does not run.
+pub fn reply_to(folder: &Path, session: &str, id: &str) -> Result<Option<Option<Reply>>, String> {
+    let Some(conn) = open(folder)? else {
+        return Ok(None);
+    };
+    let known: bool = conn
+        .query_row(
+            "SELECT EXISTS(SELECT 1 FROM draft WHERE state = 'working' \
+             AND json_extract(iif(json_valid(body), body, '{}'), '$.session') = ?1)",
+            [session],
+            |row| row.get(0),
+        )
+        .map_err(text_error)?;
+    if !known || !bot_runs(&setting(&conn, "alive")?) {
+        return Ok(None);
+    }
+    let replies = parse(setting(&conn, "session_answers")?);
+    let reply = items(&replies).iter().find(|reply| reply["id"] == id);
+    Ok(Some(reply.map(|reply| match &reply["answers"] {
+        Value::Null => Reply::HandBack,
+        answers => Reply::Answers(answers.clone()),
+    })))
+}
+
+fn bot_runs(alive: &str) -> bool {
+    let now = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map_or(0.0, |time| time.as_secs_f64());
+    now - alive.parse().unwrap_or(0.0) < ALIVE_S
+}
+
 fn setting(conn: &Connection, name: &str) -> Result<String, String> {
     conn.query_row("SELECT value FROM setting WHERE name=?1", [name], |row| {
         row.get(0)
@@ -289,11 +322,7 @@ fn setting(conn: &Connection, name: &str) -> Result<String, String> {
 /// owner connected Telegram, and the results of the last orders from the app.
 fn bot(folder: &Path, conn: Option<&Connection>) -> Result<Value, String> {
     let read = |name| conn.map_or(Ok(String::new()), |conn| setting(conn, name));
-    let alive: f64 = read("alive")?.parse().unwrap_or(0.0);
-    let now = SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map_or(0.0, |time| time.as_secs_f64());
-    let running = now - alive < ALIVE_S;
+    let running = bot_runs(&read("alive")?);
     let state = if running {
         "running"
     } else if folder.join("bot.json").is_file() {
@@ -373,6 +402,10 @@ fn place(draft: &Draft, now: Option<&Now>) -> (&'static str, String) {
             None => ("working", "In a Claude Code session.".into()),
             Some(Doing::Works) => ("working", "Claude Code works.".into()),
             Some(Doing::Waits) => ("waiting", "Claude Code waits for your answer.".into()),
+            Some(Doing::Asks) if now.is_some_and(|now| now.ask.is_some()) => (
+                "waiting",
+                "Claude Code asks a question. You can answer it here.".into(),
+            ),
             Some(Doing::Asks) => (
                 "waiting",
                 "Claude Code asks a question or asks for permission.".into(),

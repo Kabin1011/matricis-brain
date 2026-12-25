@@ -469,6 +469,30 @@ class HandoffTests(Base):
         self.addCleanup(again.close)
         self.assertEqual(again.draft(1)["draft"]["size"], "large")
 
+    def test_owner_can_answer_the_session_in_the_app(self):
+        self.add()
+        hook = self.store.folder / "matricis-hook.exe"
+        hook.write_bytes(b"")
+        with mock.patch.object(handoff, "HOOK", hook):
+            self.open()
+            self.open()
+        path = self.store.folder / "tasks" / "T-0001" / "settings.json"
+        for command, _ in self.started:  # A new session, and the same session again.
+            self.assertEqual(command[5:7], ["--settings", str(path)])
+        [group] = json.loads(path.read_text(encoding="utf-8"))["hooks"]["PreToolUse"]
+        self.assertEqual((group["matcher"], group["hooks"][0]["command"]), ("AskUserQuestion", f'"{hook.as_posix()}" claude_code ask'))
+
+        def give(action, note, answers=None):
+            return handoff.from_app(self.store, json.dumps({"id": "k", "do": action, "note": note, "answers": answers}))
+        self.assertTrue(give("reply", "t1", {"0": "UTC", "1": ""}))
+        self.assertTrue(give("hand_back", "t2"))
+        self.assertEqual(json.loads(self.store.get("session_answers")),
+                         [{"id": "t1", "answers": {"0": "UTC", "1": ""}}, {"id": "t2", "answers": None}])
+        self.assertFalse(give("reply", "t3") or give("correct", "t3", {"0": "x"}) or handoff.from_app(self.store, "no json"))
+        for number in range(30):
+            give("hand_back", f"n{number}")
+        self.assertEqual(len(json.loads(self.store.get("session_answers"))), handoff.KEPT_ANSWERS)
+
     def test_the_rule_to_read_the_files_has_the_form_of_claude_code(self):
         self.assertEqual(handoff._read_rule(PurePosixPath("/home/me/T-0001")), "Read(//home/me/T-0001/**)")
         self.assertEqual(handoff._read_rule(PureWindowsPath(r"C:\Users\me\T-0001")), "Read(//c/Users/me/T-0001/**)")

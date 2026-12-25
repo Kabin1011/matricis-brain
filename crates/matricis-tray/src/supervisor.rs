@@ -99,6 +99,12 @@ fn good_answers(answers: &Value) -> bool {
         })
 }
 
+/// True for the id of a question of a session.
+fn good_ask(id: &str) -> bool {
+    let plain = |b: u8| b.is_ascii_alphanumeric() || b"_-".contains(&b);
+    (1..=100).contains(&id.len()) && id.bytes().all(plain)
+}
+
 /// Read a message of the page. Return `None` if it is not an order that the app knows.
 pub fn page_order(text: &str) -> Option<PageOrder> {
     let order: Value = serde_json::from_str(text).ok()?;
@@ -116,6 +122,8 @@ pub fn page_order(text: &str) -> Option<PageOrder> {
         "errand" | "write" | "refuse" | "again" | "totask" | "tonotion"
     );
     let prefixes: &[&str] = if about_errand { &["R-", "N-"] } else { &["T-"] };
+    // The answer to a question of a session, or its way back to the session. `note` is the id that Claude Code gave it.
+    let about_ask = matches!(action, "reply" | "hand_back");
     let known_task = prefixes
         .iter()
         .find_map(|prefix| task.strip_prefix(prefix))
@@ -137,12 +145,15 @@ pub fn page_order(text: &str) -> Option<PageOrder> {
         // One reply that the bot puts below the open questions. The tasks change only after "answer_all".
         "match" if !note.trim().is_empty() => None,
         "answer_all" if order["answers"].as_object().is_some_and(|all| !all.is_empty()) => None,
+        "reply" if order["answers"].as_object().is_some_and(|all| !all.is_empty()) => None,
+        "hand_back" => None,
         _ => return None,
     };
     if id.is_empty()
         || id.len() > 40
         || !id.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-')
         || note.chars().count() > LONGEST_NOTE
+        || (about_ask && !good_ask(note))
         || (!(about_repo
             || matches!(
                 action,
@@ -748,6 +759,22 @@ mod tests {
         let seen: Value = serde_json::from_str(&line).unwrap();
         assert_eq!(seen["asked"], json!({"3": "Is it new?"}));
         assert_eq!(page("match", "1a, 2b", Value::Null), Some(None));
+
+        let ask = |action: &str, task: &str, note: &str, answers: Value| {
+            let order =
+                json!({"id": "a", "do": action, "task": task, "note": note, "answers": answers});
+            page_order(&order.to_string()).map(|order| order.question)
+        };
+        let yes = json!({"0": "UTC"});
+        assert_eq!(ask("reply", "T-0002", "toolu_1", yes.clone()), Some(None));
+        assert_eq!(
+            ask("hand_back", "T-0002", "toolu_1", Value::Null),
+            Some(None)
+        );
+        assert_eq!(ask("reply", "T-0002", "toolu_1", json!({})), None);
+        assert_eq!(ask("reply", "T-0002", "", yes.clone()), None);
+        assert_eq!(ask("reply", "T-0002", "a b", yes.clone()), None);
+        assert_eq!(ask("reply", "", "toolu_1", yes), None);
         assert_eq!(page("match", " ", Value::Null), None);
         for wrong in [
             json!(["a"]),

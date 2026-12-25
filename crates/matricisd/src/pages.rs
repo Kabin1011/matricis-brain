@@ -13,7 +13,7 @@ use rusqlite::{Connection, OptionalExtension};
 use serde::Deserialize;
 use serde_json::{json, Value};
 use std::path::Path;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 const DAY: Duration = Duration::from_secs(24 * 60 * 60);
 
@@ -235,7 +235,19 @@ fn last_event(conn: &Connection) -> rusqlite::Result<Option<i64>> {
         .map(|time| time.timestamp()))
 }
 
-async fn ui_tasks(State(state): State<AppState>) -> Response {
+/// What the page tells about the owner. Only the window of the app can take an answer, so only its page sends `app`.
+#[derive(Deserialize)]
+struct TasksQuery {
+    #[serde(default)]
+    app: bool,
+    /// The question of a session that the owner answers now.
+    writes: Option<String>,
+}
+
+async fn ui_tasks(State(state): State<AppState>, Query(query): Query<TasksQuery>) -> Response {
+    if query.app {
+        state.0.asks.page(query.writes.as_deref(), Instant::now());
+    }
     read_tasks(state, |folder, look| tasks::list(folder, look).map(Some)).await
 }
 
@@ -256,7 +268,9 @@ async fn read_tasks(
     let work = move || {
         read(&folder, &|session| {
             let key = format!("claude_code:{session}");
-            state.0.sessions.get(&key, &state.0.read_db)
+            let mut now = state.0.sessions.get(&key, &state.0.read_db)?;
+            now.ask = state.0.asks.of(session, Instant::now());
+            Some(now)
         })
     };
     let (status, code, message) = match tokio::task::spawn_blocking(work).await {

@@ -193,7 +193,8 @@ def _beat(folder: Path) -> None:
 def app_orders(folder: Path) -> queue.Queue:
     """Read the orders of the app from the standard input, in a thread.
 
-    A question to Claude goes directly to its own thread, so that the answer also comes during long work.
+    A question to Claude goes directly to its own thread, so that the answer also comes during long work. The answer to a
+    question of a session goes directly to the store, because the session waits.
     This pipe comes from the app process only. A different program on this computer cannot write to it.
     """
     events = queue.Queue()
@@ -207,7 +208,7 @@ def app_orders(folder: Path) -> queue.Queue:
         store = Store(folder)
         for line in iter(lines.readline, b""):
             text = line.decode("utf-8", errors="replace")
-            if not talk.from_app(store, text):
+            if not (talk.from_app(store, text) or handoff.from_app(store, text)):
                 gather.order_sent(store, text)
                 events.put(("order", text))
         store.close()
