@@ -202,8 +202,9 @@ def undo_unstaged(folder: Path) -> list[str]:
 
 
 def save(folder: Path, message: str) -> str:
-    """Commit the staged changes. Return the commit."""
-    git(folder, "commit", "-q", "-m", message, timeout=300)
+    """Commit the staged changes. Return the commit. When nothing is new, return the last one."""
+    if git(folder, "diff", "--cached", "--name-only", "HEAD"):
+        git(folder, "commit", "-q", "-m", message, timeout=300)
     return git(folder, "rev-parse", "HEAD")
 
 

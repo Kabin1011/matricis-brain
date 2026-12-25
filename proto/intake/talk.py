@@ -151,7 +151,7 @@ def _details(store: Store, key: str) -> dict:
 
 
 NEXT = {"answer": "Waits for the answers of the owner.",
-        "approve_task": "Waits for the owner. \"Research and plan\" reads the code and changes nothing.",
+        "approve_task": "Waits for the owner. \"Plan\" reads the code and changes nothing.",
         "approve_plan": "The plan waits for the owner. \"Approve plan and build\" starts the build on a new branch.",
         "approve_errand": "The change waits for the owner.",
         "retry": "It failed.",

@@ -53,9 +53,6 @@ class Store:
         row = self.db.execute("SELECT value FROM result WHERE scope=? AND key=?", (scope, key)).fetchone()
         return json.loads(row["value"]) if row else None
 
-    def has_results(self, scope: str) -> bool:
-        return self.db.execute("SELECT 1 FROM result WHERE scope=? LIMIT 1", (scope,)).fetchone() is not None
-
     def keep_result(self, scope: str, key: str, value) -> None:
         with self.db:
             self.db.execute("DELETE FROM result WHERE made<?", (time.time() - KEEP_RESULTS_SECONDS,))

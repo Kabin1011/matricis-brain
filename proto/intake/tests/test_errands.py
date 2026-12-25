@@ -10,7 +10,7 @@ from pathlib import Path
 from unittest import mock
 
 import test_intake as base
-from test_intake import BUG_FORM, OWNER, PASSES, PNG, draft, edit, extraction, git, grounding, plan, research, shown
+from test_intake import BUG_FORM, OWNER, PASSES, PNG, draft, edit, extraction, git, grounding, plan, shown
 
 import agents
 import cards
@@ -214,10 +214,10 @@ class DeskTests(ErrandBase):
         self.send(BUG_FORM)
         self.step("inbox:web")
         start = len(self.state["sent"])
-        self.step("plan:1", research(), plan())
+        self.step("plan:1", plan())
         steps = [(name, body) for name, body in self.state["sent"][start:] if name in ("sendMessage", "editMessageText", "deleteMessage")
                  and "đang" in body.get("text", "") or name == "deleteMessage"]
-        self.assertEqual([name for name, _ in steps], ["sendMessage", *["editMessageText"] * 3, "deleteMessage"])
+        self.assertEqual([name for name, _ in steps], ["sendMessage", "editMessageText", "deleteMessage"])
         self.assertTrue(steps[0][1]["disable_notification"])
 
     def test_menu_and_two_threads(self):
@@ -270,7 +270,7 @@ class AnswerTests(ErrandBase):
     def test_answer_goes_to_a_plan(self):
         self.send(BUG_FORM)
         self.step("inbox:web")
-        self.step("plan:1", research(), plan(blocking=True))
+        self.step("plan:1", plan(blocking=True))
         self.step("askplan:1")
         self.assertIn("<code>Múi giờ nào?</code>", self.texts()[-1])
         self.send("UTC+7")
@@ -641,7 +641,7 @@ class PushTests(ErrandBase):
         git(self.path, "remote", "add", "origin", str(self.root / "remote"))
         self.send(BUG_FORM)
         self.step("inbox:web")
-        self.step("plan:1", research(), plan())
+        self.step("plan:1", plan())
         self.step("build:1", edit())
 
     def github(self, visibility="PRIVATE", error=None):

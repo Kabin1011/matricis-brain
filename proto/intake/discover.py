@@ -168,7 +168,8 @@ class Finder:
                 return config  # The owner wrote it in the settings file later.
         commands = entry["commands"] if entry["allowed"] else {"setup": [], "check": []}
         return pipeline.Config(Path(entry["path"]), entry["ref"], setup=tuple(commands["setup"]),
-                               checks=tuple(commands["check"]), name=name)
+                               checks=tuple(commands["check"]), name=name,
+                               limit_usd=self._file[0].limit_usd if self._file else pipeline.Config.limit_usd)
 
     def configs(self) -> dict[str, pipeline.Config]:
         """Return the repositories that the owner can select."""

@@ -85,8 +85,8 @@ class Config:
     generate: tuple[str, ...] = ()  # Commands that write generated files. The commit includes these files.
     checks: tuple[str, ...] = ()  # Commands that must pass after the build step.
     when: tuple[tuple[str, tuple[str, ...]], ...] = ()  # More checks, only when a changed file matches the pattern.
-    browser: dict | None = None  # "start": command of the product, "url": its address, "when": patterns of files.
     name: str = ""  # Name of the repository for the owner. Each task has one.
+    limit_usd: float = 2.5  # Cost of the session of one task, at API prices. Then it stops and asks the owner.
 
 
 ANSWER_NOTE = ("The requester answered the open questions. Use the answer in the task, and remove each question that it "

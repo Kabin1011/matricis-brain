@@ -15,7 +15,6 @@ import json
 import queue
 import threading
 import time
-from pathlib import Path
 
 import board
 import cards
@@ -29,7 +28,7 @@ import questions
 import repeats
 import rpi
 import talk
-from agents import Agents, NoQuota
+from agents import Agents, NoBudget, NoQuota
 from claude_cli import ClaudeError
 from desk import Desk, content
 from repo import RepoError
@@ -161,9 +160,8 @@ class Bot:
         row = self.store.plan(number)
         self.api.send_file(self.owner, f"{row['id']}-plan-{number}.txt", rpi.plan_markdown(row).encode())
 
-    def _post_photo(self, path: str, caption: str) -> None:
-        if Path(path).is_file():
-            self.api.send_file(self.owner, "page.png", Path(path).read_bytes(), "photo", caption[:1000])
+    def _post_photo(self, _path: str, _caption: str) -> None:
+        """An old version kept pictures of its browser test for later. There is no such test now."""
 
     def _post_plan_refresh(self, number: int) -> None:
         row = self.store.plan(number)
@@ -435,8 +433,12 @@ class Bot:
     # Actions of the owner. Each one returns "" or the reason why it did nothing, a key of `cards.REFUSED`.
     def _act(self, action: str, number: int, *note) -> str:
         self._forget_result()
+        at_limit = any(entry["id"] == f"{action}:{number}" and "spent" in entry for entry in self._held())
         self._unhold(action, number)
         try:
+            if at_limit:  # This order of the owner permits the session to use more.
+                draft = self.store.plan(number)["draft"] if action in PLAN_ORDERS else number
+                rpi.permit_more(self.store, self._config(draft), draft)
             with self._ask.work(f"{action}:{number}"):
                 return getattr(self, f"_{action}")(number, *note)
         except NoQuota as error:
@@ -453,6 +455,11 @@ class Bot:
     def _hold(self, action: str, number: int, error: NoQuota, **more) -> None:
         name = self._name(action, number)
         entry = {"id": f"{action}:{number}", "task": name, "until": error.until, "step": error.step, "told": False, **more}
+        if isinstance(error, NoBudget):
+            limit = next(iter(self.configs.values())).limit_usd  # All repositories have the same limit.
+            self.store.set("held", json.dumps([*self._held(), dict(entry, told=True, spent=error.spent, limit=limit)]))
+            self._send(cards.AT_LIMIT.format(name=name, spent=error.spent, limit=limit), reply_markup=cards.go_button(entry["id"]))
+            return
         self.store.set("held", json.dumps([*self._held(), entry]))
         self._send(cards.HELD.format(name=name or cards.INBOX, step=cards.STEP_NAMES.get(error.step, error.step),
                                      time=self._when(error.until)))
@@ -884,11 +891,11 @@ class Bot:
         return ""
 
     def _plan(self, number: int) -> str:
-        """Research and plan. This changes no code."""
+        """Start the session of the task, and get its plan. This changes no code."""
         row = self.store.draft(number)
         if row is None:
             return "closed"
-        with self._working(row["id"], "research"):
+        with self._working(row["id"], "plan"):
             plan = rpi.make_plan(self.store, self._config(number), number, self._ask, self._progress(row["id"]))
         if plan is None:
             return "missing" if row["draft"].get("missing") else "closed"
@@ -912,8 +919,6 @@ class Bot:
         if result is None:
             return "answer_first" if rpi.blocked(row) and row["state"] == "waiting" else "closed"
         self._send(cards.result_card(self.store.plan(number)), parse_mode="HTML")
-        for path, caption in cards.pictures(self.store.plan(number)):
-            self._post("photo", path, caption)
         self._refresh_plan(number)
         return ""
 

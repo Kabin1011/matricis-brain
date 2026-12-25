@@ -9,7 +9,6 @@ import io
 import json
 import os
 import queue
-import socket
 import re
 import sqlite3
 import subprocess
@@ -26,7 +25,6 @@ INTAKE = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(INTAKE))
 
 import agents  # noqa: E402
-import browser  # noqa: E402
 import cards  # noqa: E402
 import claude_cli  # noqa: E402
 import codex_cli  # noqa: E402
@@ -97,21 +95,23 @@ class FakeClaude:
     """It gives prepared results and records the calls."""
 
     def __init__(self, *results):
-        self.results, self.calls, self.review = list(results), [], []
+        self.results, self.calls = list(results), []
         self.same, self.compared = [], []
-        self.verdicts, self.verified, self.watch = [], [], lambda: None
+        self.watch = lambda: None
         self.wrote, self.write_english, self.unclear = [], in_quotes, []
 
     def work(self, scope):
         return contextlib.nullcontext()
 
-    def once(self, name, make):
-        return make()
+    def turn(self, state, system, text, pictures, schema, *, limit, folder, write=False, unread=()):
+        """Do a turn of the session of a task. Only a session that exists already gets a second turn."""
+        new = not state.get("id")
+        state["id"] = state.get("id") or "s1"
+        answer = self(system, text, pictures, schema, step="task", folder=folder, write=write)
+        self.calls[-1]["new"] = new
+        return answer
 
-    def has_results(self):
-        return False
-
-    def __call__(self, system, text, pictures, schema, *, step, folder=None, write=False, timeout=0, not_by=(), reach=None):
+    def __call__(self, system, text, pictures, schema, *, step, folder=None, write=False, timeout=0, reach=None, turn=None):
         self.watch()
         if schema is repeats.SCHEMA:
             self.compared.append(json.loads(text))
@@ -122,21 +122,16 @@ class FakeClaude:
             self.wrote.append(json.loads(text)["texts"])
             return {"texts": [{"id": item["id"], "text": self.write_english(item["text"])} for item in self.wrote[-1]],
                     "unclear": self.unclear}, {"cost_usd": 0.01}
-        if schema is rpi.VERIFY_SCHEMA:
-            self.verified.append({"text": text, "not_by": not_by, "write": write})
-            return self.verdicts.pop(0) if self.verdicts else {"requirements": [], "problems": []}, {"cost_usd": 0.01}
-        if schema is rpi.REPORT_SCHEMA:
-            self.reported = text
-            return {"result": "It is done.", "proof": ["The test passes."], "look_at": [], "new_tasks": [],
-                    "owner": {"result": "Xong.", "proof": ["Test đạt."], "look_at": [], "new_tasks": []}, "reply": "Anh ơi, đồng hồ đã đúng, chờ duyệt."}, {"cost_usd": 0.01}
-        self.calls.append({"text": text, "pictures": pictures, "folder": folder, "write": write, "reach": reach})
-        result = {"problems": self.review} if schema is rpi.REVIEW_SCHEMA else self.results.pop(0)
+        self.calls.append({"text": text, "pictures": pictures, "folder": folder, "write": write, "reach": reach, "turn": turn, "system": system})
+        result = self.results.pop(0)
         if result is KeyboardInterrupt:
             raise KeyboardInterrupt
         if callable(result):
             result = result(folder)
         if isinstance(result, Exception):
             raise result
+        if schema is rpi.SCHEMA:
+            result = {"plan": result if "approach" in result else None, "report": None if "approach" in result else result}
         if reach:  # The result comes with the list of the tool calls.
             return result[0], {"cost_usd": 0.01, "trace": result[1]}
         return result, {"cost_usd": 0.01}
@@ -246,9 +241,31 @@ class ClaudeTests(unittest.TestCase):
             line = claude_cli.command("claude", "sonnet", "f", {}, tools)
             self.assertIn("--restricted", line)
             self.assertEqual(line[line.index("--tools") + 1], tools)
-        self.assertIn("acceptEdits", claude_cli.command("claude", "sonnet", "f", {}, claude_cli.WRITE_TOOLS))
         self.assertNotIn("Bash", claude_cli.WRITE_TOOLS)
         self.assertFalse({"Bash", "Write", "Edit", "WebFetch"} & set(claude_cli.READ_TOOLS.split(",")))
+
+    def test_turns_of_a_session_differ_only_in_the_permission(self):
+        """A different tool, schema or system prompt makes the prompt cache of the session useless."""
+        def line(resume, write):
+            return claude_cli.command("claude", "opus", "f", {"a": 1}, claude_cli.WRITE_TOOLS, None, "s",
+                                      claude_cli.Turn("id-1", resume, 1.234), write)
+        first, answer, build = line(False, False), line(True, False), line(True, True)
+        self.assertEqual(first[first.index("--session-id") + 1], "id-1")
+        self.assertEqual([part for part in first if part != "--session-id"], [part for part in answer if part != "--resume"])
+        self.assertNotIn("acceptEdits", answer)
+        self.assertEqual([part for part in build if part not in ("--permission-mode", "acceptEdits")], answer)
+        self.assertEqual(answer[answer.index("--max-budget-usd") + 1], "1.23")
+        self.assertNotIn("--no-session-persistence", answer)
+
+    def test_limit_of_cost_and_lost_session(self):
+        with self.assertRaises(claude_cli.BudgetError) as caught:
+            claude_cli.parse('{"type":"result","subtype":"error_max_budget_usd","is_error":true,"total_cost_usd":1.2}')
+        self.assertEqual(caught.exception.cost_usd, 1.2)
+        done = mock.Mock(stdout=b"", stderr=b"No conversation found with session ID: x")
+        with mock.patch.object(claude_cli, "find_claude", return_value="claude"), \
+                mock.patch("subprocess.run", return_value=done) as run, self.assertRaises(claude_cli.SessionLost):
+            claude_cli.ask("", "", [], {}, folder=Path("."), turn=claude_cli.Turn("x", True, 1.0))
+        self.assertEqual(run.call_args.kwargs["env"]["CLAUDE_CODE_PROMPT_CACHE_TTL"], "5m")
 
     def test_npm_batch_file_gives_the_native_program(self):
         with tempfile.TemporaryDirectory() as temp:
@@ -411,12 +428,6 @@ class PipelineTests(Base):
         self.assertEqual(len(pipeline.questions(self.store, 1)), 1)
 
 
-def research(path="src/clock.py"):
-    return {"summary": "The clock adds one.", "flow": [{"path": path, "line": 1, "fact": "It adds one."}],
-            "causes": [{"cause": "One hour too much.", "state": "possible", "evidence": "Line 1.", "check": "Open it."}],
-            "exists_already": [], "rules": [], "tests": [], "unknown": []}
-
-
 def plan(blocking=False, files=("src/clock.py",)):
     return {"title": "Repair the clock", "size": "S", "approach": "Remove the offset.",
             "requirements": [{"id": "R1", "text": "When the page opens, the system must show the time.", "source": "Giờ mới"}],
@@ -425,11 +436,13 @@ def plan(blocking=False, files=("src/clock.py",)):
             "not_in_scope": [], "risks": [], "questions": [{"text": "Múi giờ nào?", "blocking": blocking}]}
 
 
-def edit(text="a = 2\n", name="src/clock.py"):
+def edit(text="a = 2\n", name="src/clock.py", met="met"):
     def work(folder):
         (folder / name).write_text(text)
         return {"summary": "Done.", "steps": [{"number": 1, "state": "done", "note": ""}],
-                "differences": [], "not_checked": []}
+                "requirements": [{"id": "R1", "state": met, "evidence": "src/clock.py:1"}],
+                "differences": [], "not_checked": [], "look_at": [], "new_tasks": [],
+                "owner": {"result": "Xong.", "look_at": [], "new_tasks": []}, "reply": "Anh ơi, đồng hồ đã đúng, chờ duyệt."}
     return work
 
 
@@ -454,32 +467,19 @@ class RpiTests(PlanBase):
         return [repo.git(path, *line.split()) for line in ("status --porcelain", "for-each-ref", "rev-parse HEAD")]
 
     def test_plan_reads_only_and_keeps_the_pictures(self):
-        ask, steps = FakeClaude(research(), plan()), []
+        ask, steps = FakeClaude(plan()), []
         number = rpi.make_plan(self.store, self.config, 1, ask, steps.append)
-        self.assertEqual(steps, ["english", "research", "plan", "review"])
-        self.assertEqual([(call["write"], call["pictures"]) for call in ask.calls], [(False, [PNG])] * 3)
+        self.assertEqual(steps, ["english", "plan"])
+        self.assertEqual([(call["write"], call["pictures"]) for call in ask.calls], [(False, [PNG])])
         self.assertNotIn(str(self.clone), str(ask.calls[0]["folder"]))
         row = self.store.plan(number)
-        self.assertEqual((row["branch"], row["base"], row["warnings"]), ("fix/t-0001-repair-the-clock", "origin/main", []))
+        self.assertEqual((row["branch"], row["base"], row["warnings"]), ("fix/t-0001-dong-ho-bi-tre", "origin/main", []))
         self.assertEqual(self.store.draft(1)["state"], "approved")
         self.assertIn("R1: When the page opens", (self.store.folder / "plans" / "T-0001-plan-1.md").read_text("utf-8"))
 
-    def test_serious_problem_in_the_review_gives_a_new_version(self):
-        ask = FakeClaude(research(), plan(), dict(plan(), title="Second version"))
-        ask.review = [{"problem": "The button does nothing.", "effect": "wrong_result", "evidence": "src/clock.py:1"}]
-        rpi.make_plan(self.store, self.config, 1, ask)
-        self.assertIn("The button does nothing.", ask.calls[-1]["text"])
-        row = self.store.plan(1)
-        self.assertEqual((row["plan"]["title"], len(row["stats"])), ("Second version", 5))
-        self.assertIn("The button does nothing.", cards.plan_card(row))
-        ask = FakeClaude(plan())
-        ask.review = [dict(ask_problem, effect="minor") for ask_problem in row["review"]]
-        rpi.revise_plan(self.store, self.config, 1, "ok", ask)
-        self.assertEqual(len(ask.calls), 2)
-
     def test_failed_step_leaves_the_draft_open(self):
         with self.assertRaises(claude_cli.ClaudeError):
-            rpi.make_plan(self.store, self.config, 1, FakeClaude(research(), claude_cli.ClaudeError("limit")))
+            rpi.make_plan(self.store, self.config, 1, FakeClaude(claude_cli.ClaudeError("limit")))
         self.assertEqual((self.store.draft(1)["state"], self.store.plan(1)), ("draft", None))
 
     def test_requirement_can_quote_the_expected_result(self):
@@ -494,9 +494,9 @@ class RpiTests(PlanBase):
         bad = plan()
         bad["steps"][0].update(requirements=["R9"], files=["src"])
         bad["requirements"][0]["source"], bad["tests"] = "Giờ mới (và nhanh hơn)", []
-        rpi.make_plan(self.store, self.config, 1, FakeClaude(research("ghost.py"), bad))
+        rpi.make_plan(self.store, self.config, 1, FakeClaude(bad))
         text = " ".join(self.store.plan(1)["warnings"])
-        for part in ("ghost.py", "R1 has no step", "R1 has no test", "R9", "one file: src",
+        for part in ("R1 has no step", "R1 has no test", "R9", "one file: src",
                      "words that are not in the task: Giờ mới (và"):
             self.assertIn(part, text)
 
@@ -510,11 +510,11 @@ class RpiTests(PlanBase):
         (self.origin / "new.txt").write_text("x")
         git(self.origin, "add", ".")
         git(self.origin, "commit", "-qm", "second")
-        rpi.make_plan(self.store, self.config, 1, FakeClaude(research(), plan()))
+        rpi.make_plan(self.store, self.config, 1, FakeClaude(plan()))
         self.assertIn("git fetch", self.store.plan(1)["warnings"][0])
 
     def test_blocking_question_stops_the_build_until_the_answer(self):
-        rpi.make_plan(self.store, self.config, 1, FakeClaude(research(), plan(blocking=True)))
+        rpi.make_plan(self.store, self.config, 1, FakeClaude(plan(blocking=True)))
         ask = FakeClaude()
         self.assertIsNone(rpi.build(self.store, self.config, 1, ask))
         ask.results = [plan()]
@@ -525,7 +525,7 @@ class RpiTests(PlanBase):
         self.assertEqual(self.store.plan(2)["task"]["notes"], ["UTC+7"])
 
     def test_build_and_push(self):
-        rpi.make_plan(self.store, self.config, 1, FakeClaude(research(), plan()))
+        rpi.make_plan(self.store, self.config, 1, FakeClaude(plan()))
         before, remote = self.state(self.clone), self.state(self.origin)
         self.assertFalse(rpi.push(self.store, 1))
         ask = FakeClaude(edit())
@@ -536,16 +536,17 @@ class RpiTests(PlanBase):
         self.assertEqual((self.state(self.clone), self.state(self.origin)), (before, remote))
         self.assertIsNone(rpi.build(self.store, self.config, 1, ask))
         self.assertTrue(rpi.push(self.store, 1))
-        self.assertEqual(repo.git(self.origin, "show", "fix/t-0001-repair-the-clock:src/clock.py"), "a = 2")
+        self.assertEqual(repo.git(self.origin, "show", "fix/t-0001-dong-ho-bi-tre:src/clock.py"), "a = 2")
         self.assertEqual(repo.git(self.origin, "rev-parse", "main"), remote[2])
 
     def test_failed_check_goes_back_to_the_model_and_then_stops(self):
-        rpi.make_plan(self.store, self.config, 1, FakeClaude(research(), plan()))
+        rpi.make_plan(self.store, self.config, 1, FakeClaude(plan()))
         ask = FakeClaude(edit("bad"), edit())
         self.assertTrue(rpi.build(self.store, self.config, 1, ask)["passed"])
         self.assertIn("failed_checks", ask.calls[1]["text"])
         self.store.move_plan(1, "built", "waiting")
-        ask = FakeClaude(*[edit("bad", "other.py")] * (rpi.REPAIRS + 1))
+        both = lambda folder: edit("bad", "other.py")(folder) and edit("bad")(folder)
+        ask = FakeClaude(*[both] * (rpi.REPAIRS + 1))
         result = rpi.build(self.store, self.config, 1, ask)
         self.assertEqual((result["passed"], result["outside_plan"]), (False, ["other.py"]))
         self.assertEqual(self.store.plan(1)["state"], "waiting")
@@ -553,7 +554,6 @@ class RpiTests(PlanBase):
         self.assertIn("CHƯA ĐẠT", cards.result_card(self.store.plan(1)))
 
     def test_commit_has_generated_files_but_not_the_waste_of_a_check(self):
-        rpi.make_plan(self.store, self.config, 1, FakeClaude(research(), plan()))
         write = f'"{sys.executable}" -c "open(\'{{}}\', \'w\').write(\'x\')"'
         config = pipeline.Config(self.clone, setup=(write.format("cache 1.tmp"),), generate=(write.format("made.sql"),),
                                  checks=(PASSES, write.format("waste.tmp"), write.format("other.txt")))
@@ -561,10 +561,8 @@ class RpiTests(PlanBase):
         git(self.origin, "add", ".")
         git(self.origin, "commit", "-qm", "second")
         git(self.clone, "pull", "-q")
-        self.store.move_plan(1, "waiting", "replaced")
-        self.store.db.execute("UPDATE draft SET state='draft'")
-        rpi.make_plan(self.store, config, 1, FakeClaude(research(), plan()))
-        result = rpi.build(self.store, config, 2, FakeClaude(edit()))
+        rpi.make_plan(self.store, config, 1, FakeClaude(plan()))
+        result = rpi.build(self.store, config, 1, FakeClaude(edit()))
         self.assertTrue(result["passed"], result["checks"])
         self.assertEqual([path for _, path in result["files"]], ["made.sql", "src/clock.py"])
         self.assertEqual(result["changed_by_checks"], ["other.txt"])
@@ -572,85 +570,62 @@ class RpiTests(PlanBase):
         self.assertEqual(shown, ["made.sql", "src/clock.py"])
 
     def test_build_without_a_check_is_refused(self):
-        rpi.make_plan(self.store, self.config, 1, FakeClaude(research(), plan()))
+        rpi.make_plan(self.store, self.config, 1, FakeClaude(plan()))
         with self.assertRaisesRegex(repo.RepoError, "--check"):
             rpi.build(self.store, pipeline.Config(self.clone), 1, FakeClaude())
         self.assertEqual(self.store.plan(1)["state"], "waiting")
 
-    def test_fault_from_the_verification_goes_back_to_the_author(self):
-        rpi.make_plan(self.store, self.config, 1, FakeClaude(research(), plan()))
-        bad = {"requirements": [{"id": "R1", "state": "not_met", "evidence": "src/clock.py:1"}], "problems": []}
-        ask, steps = FakeClaude(edit(), edit("a = 2\nc = 3\n")), []
-        ask.verdicts = [bad]
-        result = rpi.build(self.store, self.config, 1, ask, steps.append)
-        self.assertTrue(result["passed"])
-        self.assertIn("src/clock.py:1", ask.calls[1]["text"])
-        self.assertIn("+c = 3", ask.verified[1]["text"])
-        self.assertEqual(steps, ["build", "check", "verify"] * 2 + ["report"])
-        self.assertEqual(result["verification"]["requirements"][0]["state"], "cannot_tell", "the agent said nothing")
-        self.assertIn("Test đạt.", cards.result_card(self.store.plan(1)))
-        self.store.move_plan(1, "built", "waiting")
-        ask = FakeClaude(*[edit()] * (rpi.REPAIRS + 1))
-        ask.verdicts = [bad] * (rpi.REPAIRS + 1)
-        self.assertFalse(rpi.build(self.store, self.config, 1, ask)["passed"])
-        self.assertIn("KHÔNG ĐẠT: R1", cards.result_card(self.store.plan(1)))
+    def test_one_session_does_the_plan_the_answer_and_the_build(self):
+        ask = FakeClaude(plan(blocking=True), plan(), edit())
+        rpi.make_plan(self.store, self.config, 1, ask)
+        rpi.revise_plan(self.store, self.config, 1, "UTC+7", ask)
+        self.assertTrue(rpi.build(self.store, self.config, 2, ask)["passed"])
+        self.assertEqual([call["new"] for call in ask.calls], [True, False, False])
+        self.assertEqual(["words_of_the_requester" in call["text"] for call in ask.calls], [True, False, False])
+        self.assertEqual([call["write"] for call in ask.calls], [False, False, True])
+        self.assertEqual(len({(call["system"], call["folder"]) for call in ask.calls}), 1)
+
+    def test_change_of_a_file_before_the_approval_is_removed(self):
+        ask = FakeClaude(lambda folder: edit()(folder) and plan(), plan())
+        with self.assertRaisesRegex(claude_cli.ClaudeError, "before the approval"):
+            rpi.make_plan(self.store, self.config, 1, ask)
+        self.assertEqual(self.store.draft(1)["state"], "draft")
+        rpi.make_plan(self.store, self.config, 1, ask)
+        self.assertEqual((ask.calls[1]["folder"] / "src" / "clock.py").read_text(), "a = 1\nb = 2\n")
+
+    def test_plan_of_an_older_version_starts_a_session_from_its_research(self):
+        rpi.make_plan(self.store, self.config, 1, FakeClaude(plan()))
+        repo._remove(self.store.folder / "work")
+        self.store.set("session:1", "")
+        self.store.add_to_plan(1, "research", {"summary": "The clock adds one."})
+        ask = FakeClaude(edit())
+        self.assertTrue(rpi.build(self.store, self.config, 1, ask)["passed"])
+        for part in ("The clock adds one.", "plan_that_the_owner_read", "Remove the offset."):
+            self.assertIn(part, ask.calls[0]["text"])
+
+    def test_session_reports_a_requirement_that_is_not_met(self):
+        rpi.make_plan(self.store, self.config, 1, FakeClaude(plan()))
+        self.assertFalse(rpi.build(self.store, self.config, 1, FakeClaude(edit(met="not_met")))["passed"])
+        card = cards.result_card(self.store.plan(1))
+        self.assertIn("KHÔNG ĐẠT: R1", card)
+        self.assertIn("không có agent khác kiểm lại", card)
+        silent = lambda folder: dict(edit()(folder), requirements=[])
+        result = rpi.build(self.store, self.config, 1, FakeClaude(silent))
+        self.assertEqual(result["requirements"][0]["state"], "cannot_tell")
+        self.assertIn("by the author of the code", rpi.request_text(self.store.plan(1), False))
 
     def test_more_checks_when_a_file_matches(self):
-        rpi.make_plan(self.store, self.config, 1, FakeClaude(research(), plan()))
+        rpi.make_plan(self.store, self.config, 1, FakeClaude(plan()))
         config = pipeline.Config(self.clone, checks=(PASSES,), when=(("src/*", ("echo formal",)), ("docs/*", ("exit 1",))))
         result = rpi.build(self.store, config, 1, FakeClaude(edit()))
         self.assertEqual([item["command"] for item in result["checks"]], [PASSES, "echo formal"])
 
-    def use(self, *answers, files="src/*", error=None):
-        """Build with a browser that does not exist. Return the result and the actions."""
-        rpi.make_plan(self.store, self.config, 1, FakeClaude(research(), plan()))
-        page, acts = mock.MagicMock(), []
-        page.__enter__.return_value = page
-        page.look.return_value, page.picture.return_value = {"text": "giờ mới", "controls": ["", "", "", "3 | button | Lưu"]}, PNG
-        page.act.side_effect = lambda action: acts.append((action["do"], action["control"]))
-        product = mock.MagicMock(side_effect=error)
-        config = pipeline.Config(self.clone, checks=(PASSES,), browser={"start": "x", "url": "http://localhost:1", "when": [files]})
-        self.ask = FakeClaude(*answers)
-        with mock.patch.object(browser, "Browser", return_value=page), mock.patch.object(browser, "product", product):
-            return rpi.build(self.store, config, 1, self.ask), acts
-
-    @staticmethod
-    def seen(state="works", *actions, done=True):
-        return {"actions": [{"do": do, "control": 3, "text": ""} for do in actions], "done": done, "problems": [],
-                "results": [{"id": "R1", "state": state, "evidence": "The page shows the new time.", "picture": 1}]}
-
-    def test_browser_uses_the_changed_part(self):
-        result, acts = self.use(edit(), self.seen("cannot_tell", "click", "wait", done=False), self.seen())
-        self.assertEqual(acts, [("open", -1), ("click", 3), ("wait", 3)])
-        self.assertTrue(result["passed"])
-        self.assertEqual(result["browser"]["actions"][0], {"do": "click", "control": 3, "text": "", "on": "3 | button | Lưu", "result": "done"})
-        self.assertIn("The page shows the new time.", self.ask.reported)
-        self.assertIn("actions_before", self.ask.calls[-1]["text"])
-        [(path, caption)] = cards.pictures(self.store.plan(1))
-        self.assertEqual(Path(path).read_bytes(), PNG)
-        self.assertIn("Chạy đúng: R1", caption)
-        self.assertIn("Chạy đúng: R1", cards.result_card(self.store.plan(1)))
-
-    def test_fault_in_the_browser_goes_back_to_the_author(self):
-        result, _ = self.use(edit(), self.seen("fails"), edit("a = 2\nc = 3\n"), self.seen())
-        self.assertIn("fails_in_the_browser", self.ask.calls[2]["text"])
-        self.assertTrue(result["passed"])
-
-    def test_no_browser_test_for_other_files_or_without_the_product(self):
-        self.assertIsNone(self.use(edit(), files="web/*")[0]["browser"])
-        self.store.move_plan(1, "built", "waiting")
-
-    def test_product_that_does_not_start_is_reported(self):
-        result, _ = self.use(edit(), error=browser.BrowserError("The product did not start."))
-        self.assertTrue(result["passed"])
-        self.assertIn("Chưa thử được: The product did not start.", cards.result_card(self.store.plan(1)))
-
     def test_error_in_a_build_leaves_the_plan_open(self):
-        rpi.make_plan(self.store, self.config, 1, FakeClaude(research(), plan()))
-        with self.assertRaises(claude_cli.ClaudeError):
-            rpi.build(self.store, self.config, 1, FakeClaude(claude_cli.ClaudeError("limit")))
+        rpi.make_plan(self.store, self.config, 1, FakeClaude(plan()))
         with self.assertRaises(repo.RepoError):
             rpi.build(self.store, pipeline.Config(self.clone, setup=("exit 3",), checks=(PASSES,)), 1, FakeClaude())
+        with self.assertRaises(claude_cli.ClaudeError):
+            rpi.build(self.store, self.config, 1, FakeClaude(claude_cli.ClaudeError("limit")))
         self.assertEqual(self.store.plan(1)["state"], "waiting")
 
 
@@ -679,17 +654,14 @@ class EnglishTests(PlanBase):
         body["requirements"][0]["source"] = "The new time"
         return body
 
-    def test_agents_read_the_translation_and_the_review_reads_both(self):
-        self.make(research(), self.english_plan(), unclear=['"bấm hai lần" is a fault, or a step.'])
+    def test_session_reads_the_translation_and_the_first_words(self):
+        self.make(self.english_plan(), unclear=['"bấm hai lần" is a fault, or a step.'])
         self.assertEqual(len(self.ask.wrote), 1)
-        for number, call in enumerate(self.ask.calls):
-            data = json.loads(call["text"])
-            with self.subTest(number):
-                self.assertEqual((data["task"]["title"], data["task"]["done_when"]), ("The clock is late", ["The new time"]))
-                self.assertIn("unclear", data["task"])
-                self.assertEqual("words_before_translation" in data, number == 2)
+        [call] = self.ask.calls
+        data, _ = json.JSONDecoder().raw_decode(call["text"])
+        self.assertEqual((data["task"]["title"], data["task"]["done_when"]), ("The clock is late", ["The new time"]))
+        self.assertIn("unclear", data["task"])
         self.assertEqual(data["words_before_translation"]["title"], "Đồng hồ bị trễ")
-        self.assertEqual(data["plan"]["questions"], ["Which time zone is correct?"])
         row = self.store.plan(1)
         self.assertEqual(row["warnings"], [])
         self.assertEqual(row["words_before_translation"]["title"], "Đồng hồ bị trễ")
@@ -727,32 +699,18 @@ class EnglishTests(PlanBase):
             with self.subTest(text):
                 self.assertEqual(english.faults(text), [])
 
-    def test_faulty_text_of_a_step_is_written_again(self):
-        better = {"It should not add one.": "It must not add one.", "It could fail on port 80.": "It can fail.",
-                  "Users shouldn't see it.": "Users see it."}
-        ask = FakeClaude()
-        ask.write_english = lambda text: better[text]
-        value = {"rules": list(better), "source": "Đồng hồ", "files": ["src/may.py"]}
-        result, count, _ = english.enforce(value, ask)
-        # The second text lost a number, and the third one lost a "not". The old text is better than a wrong one.
-        self.assertEqual(result["rules"], ["It must not add one.", "It could fail on port 80.", "Users shouldn't see it."])
-        self.assertEqual(count, {"texts": 3, "rewritten": 1, "open": 2})
-        self.assertEqual((result["source"], result["files"]), (value["source"], value["files"]))
-        with mock.patch.object(english, "_write", side_effect=claude_cli.ClaudeError("limit")):
-            self.assertEqual(english.enforce(value, ask)[0], value)
-
     def test_answer_of_the_owner_is_translated(self):
-        self.make(research(), self.english_plan())
+        self.make(self.english_plan())
         self.TRANSLATED = {**self.TRANSLATED, "Dùng giờ mới": "Use the new time."}
         self.ask.results = [self.english_plan()]
         self.assertEqual(rpi.revise_plan(self.store, self.config, 1, "Dùng giờ mới", self.ask), 2)
         self.assertEqual([item["text"] for item in self.ask.wrote[-1]], ["Dùng giờ mới"], "the task is in English already")
-        self.assertTrue(self.ask.calls[-2]["text"].endswith("Use the new time."))
+        self.assertIn("Use the new time.", self.ask.calls[-1]["text"])
         row = self.store.plan(2)
         self.assertEqual((row["task"]["notes"], row["words_before_translation"]["notes"]), (["Use the new time."], ["Dùng giờ mới"]))
 
     def test_plan_of_an_older_version_is_translated_at_the_next_answer(self):
-        self.make(research(), self.english_plan())
+        self.make(self.english_plan())
         body = json.loads(self.store.db.execute("SELECT body FROM plan").fetchone()[0])
         body["task"] = body.pop("words_before_translation")
         body.pop("translation_warnings")
@@ -762,14 +720,10 @@ class EnglishTests(PlanBase):
         rpi.revise_plan(self.store, self.config, 1, "ok", self.ask)
         self.assertEqual(self.store.plan(2)["task"]["title"], "The clock is late")
 
-    def test_report_is_in_english_and_the_phone_gets_the_words_of_the_owner(self):
-        self.make(research(), self.english_plan())
-        work = edit()
-        self.ask.results = [lambda folder: dict(work(folder), summary="It should work.")]
-        self.TRANSLATED = {"It should work.": "It works."}
-        result = rpi.build(self.store, self.config, 1, self.ask)
-        self.assertEqual((result["summary"]["result"], result["report"]["summary"]), ("It is done.", "It works."))
-        self.assertNotIn("Múi giờ", self.ask.calls[-1]["text"] + self.ask.verified[-1]["text"] + self.ask.reported)
+    def test_phone_gets_the_words_of_the_owner(self):
+        self.make(self.english_plan())
+        self.ask.results = [edit()]
+        self.assertEqual(rpi.build(self.store, self.config, 1, self.ask)["summary"]["result"], "Done.")
         self.assertIn("Xong.", cards.result_card(self.store.plan(1)))
 
 
@@ -1361,9 +1315,9 @@ class AgentTests(Base):
         super().setUp()
         self.now = 1000.0
         self.run = FakeAgents(lambda system, text, *args, **options: ({"text": text}, {"cost_usd": 0}))
-        self.agents = agents.Agents(self.store, {"build": ["codex", "sonnet"]}, run=self.run, clock=lambda: self.now)
+        self.agents = agents.Agents(self.store, {"look": ["opus", "codex"]}, run=self.run, clock=lambda: self.now)
 
-    def ask(self, step="research", **options):
+    def ask(self, step="look", **options):
         return self.agents("", "x", [], {}, step=step, **options)
 
     def test_next_agent_does_the_step_when_one_has_no_quota(self):
@@ -1379,39 +1333,94 @@ class AgentTests(Base):
         self.run.limits = {"opus": 5000.0, "codex": 3000.0}
         with self.assertRaises(agents.NoQuota) as caught:
             self.ask()
-        self.assertEqual((caught.exception.until, caught.exception.step), (3000.0, "research"))
+        self.assertEqual((caught.exception.until, caught.exception.step), (3000.0, "look"))
         self.run.limits = {"sonnet": None, "codex": 3000.0}
         with self.assertRaises(agents.NoQuota) as caught:
             self.ask("intake")
         self.assertEqual(self.agents.free_at("haiku"), self.now + agents.UNKNOWN_SECONDS, "the limit is for all of Claude")
 
-    def test_agent_that_fails_or_wrote_the_code_is_not_used(self):
-        self.run.broken = {"codex"}
-        result, stats = self.ask("build", write=True)
-        self.assertEqual(stats["agent"], "sonnet")
-        self.assertIn("different agent started", result["text"])
-        self.assertEqual(self.ask("verify", not_by=("sonnet",))[1]["agent"], "opus")
+    def test_agent_that_fails_is_not_used(self):
+        self.run.broken = {"opus"}
+        self.assertEqual(self.ask()[1]["agent"], "codex")
         self.run.broken = {"codex", "opus"}
         with self.assertRaisesRegex(claude_cli.ClaudeError, "not installed"):
             self.ask()
 
+    def turn(self, state, *costs, limit=1.0):
+        """Do one turn for each cost. An error is also a cost. Return the options of the last call."""
+        seen = []
+        for cost in costs:
+            def answer(system, text, *args, **options):
+                seen.append(options["turn"])
+                if isinstance(cost, Exception):
+                    raise cost
+                return {}, {"cost_usd": cost}
+            self.run.ask = answer
+            result = self.agents.turn(state, "", "x", [], {}, limit=limit, folder=self.root)
+        return seen[-1], result[1]["cost_usd"]
+
+    @staticmethod
+    def failed(kind, cost, *more):
+        error = kind("stopped", *more)
+        error.cost_usd = cost
+        return error
+
+    def test_session_counts_its_cost_to_the_limit(self):
+        state = {}
+        first, _ = self.turn(state, 0.25)
+        self.assertEqual((first.resume, first.budget_usd), (False, 1.0))
+        second, cost = self.turn(state, 0.375)  # Claude Code gives the cost of all turns.
+        self.assertEqual((second.resume, second.session, second.budget_usd, cost), (True, first.session, 0.75, 0.125))
+        self.turn(state, 0.125)
+        self.assertEqual(state["spent"], 0.5, "after a crash, Claude Code counts again from zero")
+        with self.assertRaises(agents.NoBudget) as caught:
+            self.turn(state, self.failed(claude_cli.BudgetError, 0.75))
+        self.assertEqual((caught.exception.spent, state["spent"]), (1.125, 1.125))
+        self.run.names.clear()
+        with self.assertRaises(agents.NoBudget):
+            self.turn(state, 0.1)
+        self.assertEqual(self.run.names, [], "no call without the permission of the owner")
+        state["until"] = 2.125
+        third, cost = self.turn(state, 1.0)
+        self.assertEqual((third.session, third.budget_usd, cost), (first.session, 1.0, 0.875), "the stopped turn is in the cost")
+
+    def test_new_session_of_a_task_keeps_the_cost(self):
+        state = {}
+        self.turn(state, 0.5, limit=2.0)
+        state["id"] = ""  # Claude Code lost the session.
+        self.turn(state, 0.625, 0.75)
+        self.assertEqual(state["spent"], 1.25)
+
+    def test_session_waits_for_the_quota_of_its_model(self):
+        state = {}
+        with self.assertRaises(agents.NoQuota) as caught:
+            self.turn(state, self.failed(claude_cli.LimitError, 0.25, 5000.0, "opus"))
+        self.assertEqual((caught.exception.until, state["agent"], state["spent"]), (5000.0, "opus", 0.25))
+        self.assertNotIsInstance(caught.exception, agents.NoBudget)
+        with self.assertRaises(agents.NoQuota):
+            self.turn(state, 0.5)
+        self.now = 5001.0
+        self.assertTrue(self.turn(state, 0.5)[0].resume)
+
     def test_finished_steps_do_not_run_again(self):
+        def kept():
+            return self.store.db.execute("SELECT count(*) FROM result").fetchone()[0]
+
         def work():
             with self.agents.work("plan:1"):
-                first = self.ask("intake"), self.agents.once("commit", lambda: [len(self.run.names)])
+                self.ask("intake")
                 self.ask()
-                return first
         self.run.limits = {"opus": 2000.0, "codex": 2000.0}
         with self.assertRaises(agents.NoQuota):
             work()
         self.now, self.run.limits = 2001.0, {}
-        self.assertEqual(work()[1], [1])
+        work()
         self.assertEqual(self.run.names, ["sonnet", "opus"])
-        self.assertFalse(self.store.has_results("plan:1"))
+        self.assertEqual(kept(), 0)
         with self.assertRaises(ValueError), self.agents.work("plan:1"):
             self.ask()
             raise ValueError
-        self.assertFalse(self.store.has_results("plan:1"), "an old result can be the cause of the error")
+        self.assertEqual(kept(), 0, "an old result can be the cause of the error")
 
     def test_limit_of_claude(self):
         def output(final, **info):
@@ -1445,74 +1454,15 @@ class AgentTests(Base):
 
     def test_codex_program_gets_the_files_and_the_text(self):
         def run(call, **options):
-            self.assertEqual(call[call.index("--sandbox") + 1], "workspace-write")
+            self.assertEqual(call[call.index("--sandbox") + 1], "read-only")
             self.assertEqual(Path(call[call.index("-i") + 1]).read_bytes(), PNG)
             self.assertEqual(json.loads(Path(call[call.index("--output-schema") + 1]).read_text()), {"type": "object"})
             self.assertIn("đồng hồ", options["input"].decode())
             Path(call[call.index("-o") + 1]).write_text('{"a": "ồ"}', encoding="utf-8")
             return mock.Mock(stdout=b'{"type": "turn.completed"}', stderr=b"")
         with mock.patch("shutil.which", return_value="codex"), mock.patch("subprocess.run", run):
-            result, _ = codex_cli.ask("", "đồng hồ", [PNG], {"type": "object"}, folder=self.root, write=True)
+            result, _ = codex_cli.ask("", "đồng hồ", [PNG], {"type": "object"}, folder=self.root)
         self.assertEqual(result, {"a": "ồ"})
-
-
-PAGE = """<!doctype html><meta charset="utf-8"><title>Clock</title><label>Tên <input></label>
-<select aria-label="Zone"><option>UTC<option>VN</select>
-<button onclick="out.textContent = document.querySelector('input').value + '!'; alert('hi')">Save</button><p id="out"></p>
-<button onclick="fetch('https://example.com').catch(() => out.textContent = 'no network')">Send</button>
-<button onclick="throw new Error('boom')">Break</button>"""
-
-
-def has_browser():
-    try:
-        return bool(browser.find_browser())
-    except browser.BrowserError:
-        return False
-
-
-class BrowserTests(unittest.TestCase):
-    def setUp(self):
-        temp = tempfile.TemporaryDirectory(ignore_cleanup_errors=True)
-        self.addCleanup(temp.cleanup)
-        self.folder = Path(temp.name)
-        (self.folder / "index.html").write_text(PAGE, encoding="utf-8")
-        with socket.create_server(("127.0.0.1", 0)) as free:
-            self.port = free.getsockname()[1]
-        self.url = f"http://127.0.0.1:{self.port}"
-        self.command = f'"{sys.executable}" -m http.server {self.port} --bind 127.0.0.1'
-
-    @unittest.skipUnless(has_browser(), "needs Edge or Chrome")
-    def test_real_browser(self):
-        with browser.product(self.command, self.url, self.folder), browser.Browser(self.url) as page:
-            def act(do, control=-1, text=""):
-                page.act({"do": do, "control": control, "text": text})
-                return page.look()
-            view = act("open", text="/index.html")
-            self.assertEqual(view["controls"][0], "0 | input | Tên")
-            self.assertIn("VN", act("choose", 1, "VN")["controls"][1])
-            self.assertIn("giờ mới", act("type", 0, "giờ mới")["controls"][0])
-            view = act("click", 2)
-            self.assertIn("giờ mới!", view["text"])
-            self.assertIn("dialog", view["errors"][0])
-            self.assertIn("no network", act("click", 3)["text"])
-            self.assertIn("boom", " ".join(act("click", 4)["errors"]))
-            self.assertTrue(page.picture().startswith(PNG[:4]))
-            for do, control, text in (("open", -1, "//example.com"), ("click", 99, ""), ("press", -1, "F1"), ("choose", 1, "x")):
-                with self.subTest(do), self.assertRaises(browser.ActionError):
-                    act(do, control, text)
-        self.assertFalse(browser._answers(self.url), "the product stopped")
-
-    def test_product_that_cannot_be_used(self):
-        for command, url, text in (("exit 3", self.url, "did not start"), ("x", "http://example.com", "on this computer")):
-            with self.subTest(url), self.assertRaisesRegex(browser.BrowserError, text):
-                with browser.product(command, url, self.folder):
-                    self.fail("must not start")
-        with ThreadingHTTPServer(("127.0.0.1", self.port), BaseHTTPRequestHandler) as server:
-            threading.Thread(target=server.serve_forever, daemon=True).start()
-            with self.assertRaisesRegex(browser.BrowserError, "already uses"):
-                with browser.product(self.command, self.url, self.folder):
-                    self.fail("must not use the other program")
-            server.shutdown()
 
 
 class QuotaTests(BotBase):
@@ -1532,15 +1482,15 @@ class QuotaTests(BotBase):
             self.press(data)
         self.bot.step()
 
-    def test_plan_continues_after_the_last_finished_step(self):
+    def test_plan_waits_for_quota_and_then_continues(self):
         self.push(text=BUG_FORM)
         self.do()
         self.now += telegram.QUIET_SECONDS
         self.do()
         self.fake.limits = {"codex": self.now + 9000}
-        self.ask.watch = lambda: self.ask.wrote and self.fake.limits.update(opus=self.now + 3600)
-        self.do("plan:1", research())
-        self.assertIn("tạm dừng ở bước viết plan", self.texts()[-1])
+        self.ask.watch = lambda: self.fake.limits.update(opus=self.now + 3600)
+        self.do("plan:1", plan())
+        self.assertIn("tạm dừng ở bước làm task", self.texts()[-1])
         [held] = json.loads(self.store.get("held"))
         self.assertEqual((held["id"], held["task"], held["until"]), ("plan:1", "T-0001", self.now + 3600))
         self.ask.watch, self.fake.limits = lambda: None, {}
@@ -1553,9 +1503,9 @@ class QuotaTests(BotBase):
         self.assertEqual(sum("có thể đã có hạn mức lại" in text for text in self.texts()), 1)
         self.assertEqual(len(self.ask.calls), count, "the bot does not start the work")
         self.do("go:plan:1", plan())
-        self.assertEqual(len(self.ask.calls), count + 2, "plan and review, no research")
+        self.assertEqual((len(self.ask.calls), len(self.ask.wrote)), (count + 1, 1), "no second translation")
         self.assertEqual(self.store.plan(1)["state"], "waiting")
-        self.assertIn("nghiên cứu: opus", self.texts()[-1])
+        self.assertIn("viết plan: opus", self.texts()[-1])
         self.assertEqual(self.store.get("held"), "[]")
         self.do("go:plan:1")
         self.assertIn("đã được xử lý", self.texts()[-1])
@@ -1565,16 +1515,34 @@ class QuotaTests(BotBase):
         pipeline.run(self.store, self.configs[0], FakeClaude())
         for name, value in (("user.name", "t"), ("user.email", "t@t"), ("commit.gpgsign", "false")):
             git(self.configs[0].repo, "config", name, value)
-        rpi.make_plan(self.store, self.configs[0], 1, FakeClaude(research(), plan()))
-        self.fake.limits = {name: self.now + 60 for name in ("codex", "opus")}
-        self.do("build:1", edit())
-        self.assertIn("đối chiếu yêu cầu", self.texts()[-1])
+        self.do("plan:1", plan())
+
+        def stop(kind, *more):
+            def work(folder):
+                edit("a = 2\nc = 3\n")(folder)
+                error = kind("stopped", *more)
+                error.cost_usd = 2.5
+                raise error
+            return work
+        self.do("build:1", stop(claude_cli.LimitError, self.now + 60))
+        self.assertIn("tạm dừng ở bước làm task", self.texts()[-1])
         self.assertEqual(self.store.plan(1)["state"], "waiting")
-        self.now, self.fake.limits = self.now + 61, {}
+        self.now += 61
+        self.do()
         self.do("go:build:1")
+        self.assertIn("đã dùng 2.50 USD", self.texts()[-1])
+        self.assertIn("go:build:1", json.dumps(self.state["sent"][-1][1]))
+        count = len(self.ask.calls)
+        self.do()
+        self.do()
+        self.assertEqual(len(self.ask.calls), count, "only the owner permits more")
+        silent = edit("a = 2\nc = 3\n")
+        self.do("go:build:1", silent)
+        self.assertIn("The program stopped you", self.ask.calls[-1]["text"])
+        self.assertEqual(json.loads(self.store.get("session:1"))["until"], 5.0)
         row = self.store.plan(1)
         self.assertEqual((row["state"], row["result"]["files"]), ("built", [["M", "src/clock.py"]]))
-        self.assertEqual([item["agent"] for item in row["result"]["stats"]], ["sonnet", "codex", "opus"])
+        self.assertEqual([item["agent"] for item in row["result"]["stats"]], ["opus"])
         self.assertIn("Claude <noreply", repo.git(self.store.folder / "work" / "T-0001", "log", "-1", "--format=%B"))
 
     def test_messages_stay_in_the_inbox(self):
@@ -1686,7 +1654,7 @@ class DiscoverTests(BotBase):
         self.look()
         self.store.add_item(BUG_FORM, None)
         pipeline.run(self.store, self.finder.get("app"), self.ask)
-        self.ask.results = [research(), plan()]
+        self.ask.results = [plan()]
         self.press("plan:1")
         self.bot.step()
         self.press("build:1")
@@ -1796,7 +1764,7 @@ class BotPlanTests(BotBase):
         self.send_form()
         self.assertEqual(self.ask.calls, [])
         self.assertIn("plan:1", json.dumps(self.state["sent"][-1][1]["reply_markup"]))
-        self.press_and_step("plan:1", research(), plan(blocking=True))
+        self.press_and_step("plan:1", plan(blocking=True))
         self.assertEqual(self.state["files"], 1)
         markup = [json.dumps(body["reply_markup"]) for name, body in self.state["sent"] if "reply_markup" in body][-1]
         self.assertNotIn("build:", markup)
@@ -1815,7 +1783,7 @@ class BotPlanTests(BotBase):
     def test_button_does_not_start_two_times_after_a_crash(self):
         self.ask.results = []
         self.send_form()
-        self.press_and_step("plan:1", research(), plan())
+        self.press_and_step("plan:1", plan())
         with self.assertRaises(KeyboardInterrupt):
             self.press_and_step("build:1", KeyboardInterrupt)
         self.store.move_plan(1, "waiting", "running")  # A power cut leaves this state.
@@ -1831,9 +1799,9 @@ class BotPlanTests(BotBase):
         self.send_form()
         seen = []
         self.ask.watch = lambda: seen.append(json.loads(self.store.get("work")))
-        self.press_and_step("plan:1", research(), plan())
+        self.press_and_step("plan:1", plan())
         self.assertEqual([(work["id"], work["step"]) for work in seen],
-                         [("T-0001", "english"), ("T-0001", "research"), ("T-0001", "plan"), ("T-0001", "review")])
+                         [("T-0001", "english"), ("T-0001", "plan")])
         self.assertEqual(self.store.get("work"), "")
         self.press_and_step("build:1", claude_cli.ClaudeError("limit"))
         self.assertEqual(seen[-1]["step"], "build")
@@ -1866,7 +1834,7 @@ class AppOrderTests(BotPlanTests):
         self.assertEqual(self.order("add", note=BUG_FORM), ("done", 1))
         self.assertEqual(self.order("correct", 1, note="Chỉ sửa web"), ("done", 2))
         self.assertEqual(self.order("plan", 1), ("closed", 0))
-        self.assertEqual(self.order("plan", 2, "T-0001", research(), plan(blocking=True))[0], "done")
+        self.assertEqual(self.order("plan", 2, "T-0001", plan(blocking=True))[0], "done")
         self.assertEqual(self.order("build", 1, "T-0001")[0], "answer_first")
         self.assertEqual(self.order("answer", 1, "T-0001", plan(), note="UTC+7")[0], "done")
         self.assertFalse(any(call["write"] for call in self.ask.calls))
@@ -1885,7 +1853,7 @@ class AppOrderTests(BotPlanTests):
     def test_build_ends_when_the_connection_breaks(self):
         self.ask.results = []
         self.send_form()
-        self.press_and_step("plan:1", research(), plan())
+        self.press_and_step("plan:1", plan())
         self.state["fail"] = {"sendMessage": 502, "editMessageText": 502}
         self.assertEqual(self.order("build", 1, "T-0001", edit())[0], "done")
         self.assertEqual(self.store.plan(1)["state"], "built")
@@ -1896,7 +1864,7 @@ class AppOrderTests(BotPlanTests):
     def test_plan_of_a_different_task_does_not_start(self):
         self.ask.results = []
         self.send_form()
-        self.press_and_step("plan:1", research(), plan())
+        self.press_and_step("plan:1", plan())
         self.assertEqual(self.order("build", 1, "T-0007")[0], "closed")
         self.assertEqual(self.order("forever", 1)[0], "closed")
         self.assertEqual(self.store.plan(1)["state"], "waiting")
@@ -1940,10 +1908,11 @@ class CommandLineTests(Base):
                                 ({"repo": ".", "check": "npm test"}, "list of texts"),
                                 ({"repos": {}}, "an object for each"), ({"repos": {"a:b": {"repo": "."}}}, "only letters"),
                                 ({"repos": {"a": {"repo": "/no"}}}, "repo is not a folder"),
-                                ({"repo": ".", "agents": {"plan": ["gpt"]}}, "agents, plan"),
+                                ({"repo": ".", "agents": {"look": ["gpt"]}}, "agents, look"),
                                 ({"repo": ".", "agents": {"push": ["opus"]}}, "unknown step"),
                                 ({"repo": ".", "when": {"src/*": "npm test"}}, "list of commands"),
-                                ({"repo": ".", "browser": {"start": "x", "url": "https://example.com"}}, "on this computer")]:
+                                ({"repo": ".", "agents": {"task": ["codex"]}}, "Codex cannot"),
+                                ({"repo": ".", "limit_usd": 0}, "more than 0"), ({"repo": ".", "limit_usd": "2"}, "a number")]:
             code, error = self.service(settings)
             self.assertEqual(code, intake.NOT_READY)
             self.assertIn(words, error)

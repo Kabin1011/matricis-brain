@@ -13,7 +13,7 @@
   python proto/intake/intake.py service
   python proto/intake/intake.py form <file.html>
 
-The command "plan" does the research and writes the plan. It changes no code.
+The command "plan" starts the session of the task and writes the plan. It changes no code.
 The command "build" is your approval of the plan. It changes code in the folder "work" of the data folder only.
 
 The command "service" is the bot for the Matricis app. It asks no question. It reads its options from the file
@@ -40,13 +40,11 @@ import sqlite3
 import sys
 import threading
 import time
-import urllib.parse
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 import agents  # noqa: E402
-import browser  # noqa: E402
 import cards  # noqa: E402
 import discover  # noqa: E402
 import forms  # noqa: E402
@@ -136,7 +134,8 @@ class SettingsError(Exception):
 REPO_NAME = re.compile(r"[A-Za-z0-9_.-]{1,30}")  # It must fit in a button of Telegram.
 REPO_KEYS = {"repo": str, "ref": str, "skip": list, "setup": list, "generate": list, "check": list,
              "when": dict, "browser": dict}
-SHARED_KEYS = {"model": str, "form_url": str, "agents": dict}  # "model" is from an older version. It has no effect.
+SHARED_KEYS = {"model": str, "form_url": str, "agents": dict, "limit_usd": (int, float)}
+# "model" and "browser" are from an older version. They have no effect.
 
 
 def _check_values(values, allowed: dict, place: str) -> None:
@@ -147,27 +146,26 @@ def _check_values(values, allowed: dict, place: str) -> None:
             raise SettingsError(f"{place} has an unknown name: {key}")
         texts = value if isinstance(value, list) else [value] if isinstance(value, str) else []
         if not isinstance(value, allowed[key]) or not all(isinstance(text, str) for text in texts):
-            kind = {str: "a text", list: "a list of texts", dict: "an object"}[allowed[key]]
+            kind = {str: "a text", list: "a list of texts", dict: "an object"}.get(allowed[key], "a number")
             raise SettingsError(f"In {place}, {key} must be {kind}.")
 
 
-def _check_parts(name: str, own: dict) -> None:
-    """Check the two options that have parts: "when" and "browser"."""
+def _check_when(name: str, own: dict) -> None:
     for pattern, commands in own.get("when", {}).items():
         if not isinstance(commands, list) or not all(isinstance(command, str) for command in commands):
             raise SettingsError(f"In bot.json, {name}, when, {pattern} must be a list of commands.")
-    if part := own.get("browser"):
-        _check_values(part, {"start": str, "url": str, "when": list}, f"bot.json, {name}, browser")
-        if not part.get("start") or urllib.parse.urlsplit(part.get("url", "")).hostname not in browser.LOCAL:
-            raise SettingsError(f"In bot.json, {name}, browser needs a start command and a url on this computer.")
 
 
 def _check_agents(steps: dict) -> None:
     for step, names in steps.items():
+        if step in agents.OLD_STEPS:
+            continue
         if step not in agents.STEPS:
             raise SettingsError(f"In bot.json, agents has an unknown step: {step}. The steps are {', '.join(agents.STEPS)}.")
         if not isinstance(names, list) or not names or not all(isinstance(name, str) and agents.known(name) for name in names):
             raise SettingsError(f"In bot.json, agents, {step} must be a list with opus, sonnet, haiku or codex.")
+        if step == "task" and not all(name in agents.CLAUDE for name in names):
+            raise SettingsError("In bot.json, agents, task must be a list with opus, sonnet or haiku. Codex cannot do it.")
 
 
 def read_settings(path: Path) -> tuple[list[pipeline.Config], str, dict]:
@@ -186,19 +184,21 @@ def read_settings(path: Path) -> tuple[list[pipeline.Config], str, dict]:
         repos = {name or "repo": {key: value for key, value in values.items() if key in REPO_KEYS}}
     if not isinstance(repos, dict) or not repos:
         raise SettingsError("In bot.json, repos must hold an object for each repository.")
-    configs = []
+    configs, limit = [], values.get("limit_usd", pipeline.Config.limit_usd)
+    if isinstance(limit, bool) or limit <= 0:
+        raise SettingsError("In bot.json, limit_usd must be more than 0.")
     for name, own in repos.items():
         if not REPO_NAME.fullmatch(name):
             raise SettingsError(f"In bot.json, use only letters, digits, hyphens and dots in the name of a repository: {name}")
         _check_values(own, REPO_KEYS, f"bot.json, {name}")
-        _check_parts(name, own)
+        _check_when(name, own)
         folder = own.get("repo", "")
         if not folder or not Path(folder).is_dir():
             raise SettingsError(f"In bot.json, repo is not a folder: {folder or '(empty)'}")
         lists = [tuple(own.get(key, ())) for key in ("skip", "setup", "generate", "check")]
         configs.append(pipeline.Config(Path(folder), own.get("ref", "origin/main"), *lists,
                                        tuple((key, tuple(value)) for key, value in own.get("when", {}).items()),
-                                       own.get("browser") or None, name=name))
+                                       name, limit))
     _check_agents(values.get("agents", {}))
     return configs, values.get("form_url", ""), values.get("agents", {})
 

@@ -336,7 +336,7 @@ fn bot(folder: &Path, conn: Option<&Connection>) -> Result<Value, String> {
         "repo_info": parse(read("repo_info")?),
         // Number of messages for which the bot does not know the repository.
         "inbox": read("inbox")?.parse().unwrap_or(0),
-        // Work without quota: `id`, `task`, `step`, and `until` (Unix seconds).
+        // Work without quota: `id`, `task`, `step`, and `until` (Unix seconds). A session at its limit has `spent` and `limit`.
         "held": parse(read("held")?),
     }))
 }
@@ -344,14 +344,9 @@ fn bot(folder: &Path, conn: Option<&Connection>) -> Result<Value, String> {
 /// Say what the bot does now with a task.
 fn step_text(step: &str) -> &'static str {
     match step {
-        "research" => "The bot reads the code.",
-        "plan" => "The bot writes the plan.",
-        "review" => "The bot looks for faults in the plan.",
+        "plan" => "The bot reads the code and writes the plan.",
         "build" => "The bot changes the code on a new branch.",
         "check" => "The bot runs the checks.",
-        "verify" => "A different agent compares the code with the requirements.",
-        "browser" => "The bot uses the changed part in a browser.",
-        "report" => "The bot writes the report.",
         "research_web" => "The bot searches and reads the web.",
         "notion" => "The bot reads Notion and prepares the changes.",
         "write" => "The bot writes the approved changes to Notion.",
