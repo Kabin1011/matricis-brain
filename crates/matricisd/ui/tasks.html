@@ -915,7 +915,8 @@ async function poll() {
     questionsButton.textContent = "All questions (" + many(data.questions).filter(item => !item.sent).length + ")";
     questionsButton.setAttribute("aria-pressed", String(selected === "questions"));
     clearTimeout(soon);
-    if (talks && (["ask", "match", "all"].some(name => orders.has(name)) || talks.talks.some(talk => talk.state === "waiting"))) soon = setTimeout(poll, 1000);
+    // An open session or an order can change the page at each moment.
+    if (many(data.tasks).some(task => task.state === "working") || [...orders.values()].some(order => order.waits) || talks && talks.talks.some(talk => talk.state === "waiting")) soon = setTimeout(poll, 1000);
     fresh = new Date().toLocaleTimeString();
   } catch (error) {
     if (mine !== turn) return;
