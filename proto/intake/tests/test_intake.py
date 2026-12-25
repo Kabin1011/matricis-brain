@@ -267,6 +267,12 @@ class ClaudeTests(unittest.TestCase):
             claude_cli.ask("", "", [], {}, folder=Path("."), turn=claude_cli.Turn("x", True, 1.0))
         self.assertEqual(run.call_args.kwargs["env"]["CLAUDE_CODE_PROMPT_CACHE_TTL"], "5m")
 
+    def test_path_that_a_session_must_not_read_has_its_full_place(self):
+        with tempfile.TemporaryDirectory() as temp:
+            rule = claude_cli._deny(Path(temp), "/api/")
+            place = re.sub("^([a-z]):", lambda drive: "/" + drive[1], Path(temp, "api").resolve().as_posix(), flags=re.I)
+            self.assertEqual(rule.lower(), f"Read(/{place})".lower())
+
     def test_npm_batch_file_gives_the_native_program(self):
         with tempfile.TemporaryDirectory() as temp:
             batch = Path(temp, "claude.cmd")

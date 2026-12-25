@@ -106,6 +106,16 @@ def command(exe: str, model: str, system_file: str, schema: dict, tools: str, re
             "--input-format", "stream-json", "--output-format", "stream-json", "--verbose"]
 
 
+def _deny(folder: Path, path: str) -> str:
+    """Return the rule that refuses one path of the folder.
+
+    The rule needs the full path. A rule such as `api/**` also refuses each deeper folder with the name `api`.
+    """
+    full = Path(folder, path.strip("/\\")).resolve()
+    drive = full.drive.rstrip(":").lower()  # Claude Code writes C:\\x as /c/x.
+    return "Read(//" + "/".join([*([drive] if drive else []), *full.parts[1:]]) + ")"
+
+
 def _spent(error: ClaudeError, final: dict | None) -> ClaudeError:
     error.cost_usd = (final or {}).get("total_cost_usd") or 0.0
     return error
@@ -205,7 +215,7 @@ def ask(system: str, text: str, pictures: list[bytes], schema: dict, *, model: s
     settings = reach.settings if reach else {}
     env = None
     if turn:
-        settings = {"permissions": {"deny": [f"Read(./{path.strip('/')}/**)" for path in turn.unread]}}
+        settings = {"permissions": {"deny": [_deny(folder, path) for path in turn.unread]}}
         # The owner answers after some minutes or hours. One hour of cache costs 60 % more for each write, and the cache
         # is cold most of the time in any case.
         env = dict(os.environ, CLAUDE_CODE_PROMPT_CACHE_TTL="5m")

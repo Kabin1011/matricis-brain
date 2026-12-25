@@ -48,10 +48,34 @@ Claude Code 2.1.357, Haiku, an invented repository with two small files. No buil
 The last cost is a calculation from the tokens. The bot shows 0.0050 there, because the cost of a stopped turn goes to the
 next good turn. The sum is correct. The trial confirms the mechanics and the cold start. It does not show the cost of a real task.
 
+## The same task in both ways, 25 December 2026
+
+One real task of a product repository, the same commit, request, answers and picture. Opus 5.6 with the effort `high` in
+both ways. The script is in `proto/cost-comparison`. Costs are at API prices.
+
+| | Matricis | Normal session |
+|---|---|---|
+| Cost | 2.32 USD | 1.76 USD |
+| Part of the Opus session | 1.79 USD | 1.76 USD |
+| Intake and translation (Sonnet) | 0.53 USD | none |
+| Output tokens of Opus | 40 393 | 15 013 |
+| First context | 10 223 tokens | 55 655 tokens |
+| Start to commit | 13 min | 7 min |
+| Configured checks | pass | pass |
+
+**The goal is not met in this test.** The small first context of Matricis saves tokens, but the plan, the second version
+of the plan and the report use more output, and intake reads the code one more time. The normal session paid the higher
+price of a cache for one hour. With the cache of 5 minutes it would cost about 1.33 USD.
+
+A reading of the two results found faults in both. Matricis left a generated bundle stale, and it reported a requirement
+about old data as met when the code does not do that for all cases. The normal session needs a migration and left one case out.
+
+The test also found a fault of the program: `skip` also refused deeper folders with the same name, so the session could
+not read two files that the task needs. This is repaired. It can have made the result of Matricis worse. One task is one
+sample only.
+
 ## Not proven
 
-- No real session did the build after an approval, and no session used Opus or a real repository in this flow.
-- The goal is "less than one normal session". Only the same task in both ways can show that.
 - The step `intake` reads the code before the session starts, and also after each correction of a draft. This cost stays.
 
 ## Limits
