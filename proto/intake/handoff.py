@@ -128,6 +128,12 @@ def session_name(row: dict) -> str:
     return f"{row['id']} {title}"[:60].strip()
 
 
+def _read_rule(folder: Path) -> str:
+    """Return the rule that lets a session read the files of the task. `--add-dir` asks the owner again at each start."""
+    drive, _, rest = folder.as_posix().rpartition(":/")
+    return f"Read(//{drive.lower()}/{rest}/**)" if drive else f"Read(/{rest}/**)"
+
+
 def open_task(store: Store, config, number: int, ask, say=lambda text: None, start=None) -> bool:
     """Open the session of a task, or open it again. Return False when the task is closed or has an empty field."""
     row, start = store.draft(number), start or _start
@@ -136,7 +142,7 @@ def open_task(store: Store, config, number: int, ask, say=lambda text: None, sta
     if not config.repo:
         raise RepoError("This task has no repository.")
     folder = store.folder / "tasks" / row["id"]
-    command = [claude_cli.find_claude(), "--add-dir", str(folder), "--remote-control", session_name(row)]
+    command = [claude_cli.find_claude(), "--allowedTools", _read_rule(folder), "--remote-control", session_name(row)]
     if session := row["draft"].get("session"):
         folder.mkdir(parents=True, exist_ok=True)
         try:
