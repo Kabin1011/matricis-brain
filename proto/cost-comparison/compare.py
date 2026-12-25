@@ -79,6 +79,7 @@ def matricis():
             store.add_item("", path.read_bytes())
         print("Reads the request...", flush=True)
         pipeline.run(store, config(), ask)
+    os.environ["CLAUDE_CODE_EFFORT_LEVEL"] = "high"  # The same effort in both ways, as in the settings of the owner.
     drafts = store.drafts()
     draft = drafts[0]["number"]
     if len(drafts) > 1:
@@ -118,7 +119,7 @@ def normal():
         f"{command} (only when {pattern} changes)" for pattern, commands in own["when"].items() for command in commands)]) + "\nCommit the result on this branch. Do not push."
     exists = bool(transcripts(own["session"]))
     session = ["--resume", own["session"]] if exists else ["--session-id", own["session"], prompt]
-    subprocess.run([claude_cli.find_claude(), "--model", "opus", *session], cwd=folder)
+    subprocess.run([claude_cli.find_claude(), "--model", "opus", *session], cwd=folder, env=dict(os.environ, CLAUDE_CODE_EFFORT_LEVEL="high"))
     failed = [command for command in [*own["generate"], *own["check"]]
               if subprocess.run(command, shell=True, cwd=folder, stdin=subprocess.DEVNULL, env=dict(os.environ, CI="1")).returncode]
     (HERE / "normal-checks.json").write_text(json.dumps(failed))
