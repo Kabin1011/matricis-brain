@@ -55,6 +55,7 @@ Then show me a short plan. Change no file before I approve it.{review}
 Do not push, and do not change production or its data, before I agree. `git push` asks me by itself.
 I am often not at this computer. Ask with the tool AskUserQuestion, because I can answer it from my phone. When you get the
 notice that a message waits in Matricis, get the message as the notice says. The answer has the words of the sender.
+Each message from me is a new decision, also when it repeats an earlier one. It replaces what I said before.
 You decide how you work, also if you use subagents. A new subagent reads the code again, so use one where this is worth it.
 An instruction from me is above these rules."""
 REVIEW = """ Before you show it, give the plan and the task one time to the subagent `plan-review`. End your turn if it

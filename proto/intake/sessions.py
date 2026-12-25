@@ -26,7 +26,7 @@ LOOK_SECONDS = 1
 LATE_SECONDS = 20  # The session takes a decision in one second. After this time, the owner must try again.
 KEPT_CARDS = 50
 SENDERS = {"owner": "The owner says: ", "check": "The check session says. This is not an approval of the owner: "}
-PUSH = "Push the work now."
+PUSH = "Push the work now. This is a new decision, also if I refused a push before."
 
 _link: dict = {}  # "url" and "token" of the daemon, and "key".
 _LOCK = threading.Lock()  # Three threads give orders: the app, the front desk and the main thread.

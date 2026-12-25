@@ -766,7 +766,7 @@ function askFields(task, ask) {
   } else {
     own.placeholder = "Write the next message to Claude Code";
     rows = [text, own];
-    buttons = [task.session.stage === "plan" ? null : button("Push", "", () => send("say", "Push the work now."), () => !words() && !checkRuns(shownFor(task))), button("Send message", "next", () => send("say", words()), () => Boolean(words()))];
+    buttons = [task.session.stage === "plan" ? null : button("Push", "", () => send("say", "Push the work now. This is a new decision, also if I refused a push before."), () => !words() && !checkRuns(shownFor(task))), button("Send message", "next", () => send("say", words()), () => Boolean(words()))];
   }
   return { rows, buttons, sendable, own };
 }

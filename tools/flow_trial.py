@@ -2,7 +2,8 @@
 
 Usage: python tools/flow_trial.py ROOT REPO. Run it on Windows after a change of the hooks, or for a new Claude Code.
 ROOT has `src`, a clone of this repository with a build in src/target/release. It also gets the files of the trial.
-REPO is a repository that Claude Code trusts. The trial tells the session to change no file. The push of the trial goes to a remote that does not exist, so it sends nothing."""
+REPO is a repository that Claude Code trusts. The trial tells the session to change no file. The push of the trial goes
+to a remote that does not exist, so it sends nothing."""
 import json, os, secrets, shutil, subprocess, sys, time, urllib.request
 from pathlib import Path
 
@@ -19,7 +20,7 @@ shutil.copytree(root / "src/proto/intake", binary / "intake")
 (data / "bot.json").write_text(json.dumps({"repos": {"trial": {"repo": str(repo), "ref": "HEAD"}}}), encoding="utf-8")
 os.environ["MATRICIS_HOME"] = str(home)  # The hooks of the new window use this daemon, and not the installed one.
 sys.path.insert(0, str(binary / "intake"))
-import handoff, pipeline  # noqa: E402
+import handoff, pipeline, sessions  # noqa: E402
 from store import Store  # noqa: E402
 
 assert handoff.HOOK.is_file(), handoff.HOOK
@@ -108,7 +109,7 @@ try:
     order("allow", plan)
     report = item("report", "approval, then report")
     print("OK  " if "violet" in report["text"].lower() else "LOOK", " the report has the colour")
-    push = "Push the work now. For this trial, run exactly this command: git push nowhere-trial HEAD:trial"
+    push = sessions.PUSH + " For this trial, run exactly this command: git push nowhere-trial HEAD:trial"
     order("say", report, push)
     order("deny", item("permission", "message in the session, then push asks"), "Not now. Say the word mauve and end the turn.")
     report = item("report", "refusal, then report")

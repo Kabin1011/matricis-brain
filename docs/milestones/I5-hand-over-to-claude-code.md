@@ -185,6 +185,11 @@ of a plan, report, push, refusal, an answer in the window first, an error of the
 closes. Each decision was in the session in less than 1 s. Two orders with a false signature had no effect. The first version of
 the answers (D-048) worked one time on Windows with a real model. `tools/flow_trial.py` does the flow again.
 
+Tried on Windows with a real model (Sonnet, 2026-12-25), apart from the installed app: the answer, the change of the plan, the
+approval, the report, the message "Push" and the refusal of the push worked, each after 2 s to 9 s. After the refusal, the
+session took a second "Push" for a repeat of the first one, and did nothing. So the text of "Push" and the rules of the session
+now say that each message is a new decision.
+
 Limits:
 
 - When Claude Code cannot reach the safety check of auto mode, it asks in its window only. No hook runs for this dialog.
