@@ -33,6 +33,8 @@ gives no such warning.
   app on the phone. Then select "Done" in Matricis. See `docs/milestones/I5-hand-over-to-claude-code.md`.
 - The bot also offers each repository that a session of Claude Code or Codex uses. "Repositories" in the window
   shows the list. Hide a repository there.
+- Forms for the requester: <https://kabin1011.github.io/matricis-brain/>, or "New request" in the window. A form takes files.
+  See `docs/milestones/I6-forms-with-files.md`.
 - The session gets the task in ASD-STE100 English. A task in a different language is translated one time, and the first
   words stay with it. The texts on the phone stay in Vietnamese (D-036).
 - Ask Claude to collect all open questions, or use the button in the list of tasks. Send one reply for them, check it, and send it to the tasks.

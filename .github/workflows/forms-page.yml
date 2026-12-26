@@ -1,0 +1,38 @@
+# Publish the page with the forms for the requester. It has no private data.
+# The owner turns on GitHub Pages one time: Settings, Pages, Source, "GitHub Actions".
+name: forms-page
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - .github/workflows/forms-page.yml
+      - proto/intake/form.html
+      - proto/intake/form.js
+      - proto/intake/forms.json
+      - proto/intake/forms.py
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  pages: write
+  id-token: write
+
+concurrency:
+  group: forms-page
+
+jobs:
+  publish:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    environment:
+      name: github-pages
+      url: ${{ steps.deploy.outputs.page_url }}
+    steps:
+      - uses: actions/checkout@v6
+      - run: mkdir site && python3 proto/intake/intake.py form site/index.html
+      - uses: actions/upload-pages-artifact@v5
+        with:
+          path: site
+      - id: deploy
+        uses: actions/deploy-pages@v5

@@ -8,6 +8,7 @@
 //! The daemon reads some of these orders in the database of the bot. For this, the app makes a key at its start and gives it
 //! to both programs through their standard input. The bot signs with it, and the daemon checks the signature (D-051).
 
+use base64::{engine::general_purpose::STANDARD as BASE64, Engine};
 use matricis_cli::{daemon, dashboard_url, install};
 use serde_json::{json, Value};
 use std::fs;
@@ -31,6 +32,8 @@ const DAEMON_PAUSE: Duration = Duration::from_secs(15);
 const LOG_LIMIT: u64 = 1024 * 1024;
 /// Longest text of the owner in one order, in characters.
 const LONGEST_NOTE: usize = 20_000;
+/// Largest package with the files of a request. The page permits 19 MB of files.
+const LARGEST_PACKAGE: usize = 20_000_000;
 const LONGEST_ANSWER: usize = 4_000;
 /// Questions of one task.
 const MOST_ANSWERS: usize = 100;
@@ -63,8 +66,8 @@ pub enum Order {
     PauseBot(bool),
     /// Start the bot again now, for example after a change of its settings.
     RestartBot,
-    /// Give one line to the bot. The line comes from `page_order`.
-    Bot(String),
+    /// Give one order to the bot. It comes from `page_order`.
+    Bot(PageOrder),
     /// Stop the bot and the daemon, and end the supervisor.
     Quit,
 }
@@ -77,6 +80,8 @@ pub struct PageOrder {
     pub line: String,
     /// The app asks this question in a window of its own before it sends the line.
     pub question: Option<String>,
+    /// The ZIP file with the files of a new request. It is too large for the line.
+    pub package: Option<Vec<u8>>,
 }
 
 /// Return the address of a source or of a page in Notion that the owner opens in the browser. The address comes from
@@ -131,6 +136,13 @@ pub fn page_order(text: &str) -> Option<PageOrder> {
         .iter()
         .find_map(|prefix| task.strip_prefix(prefix))
         .is_some_and(|digits| !digits.is_empty() && digits.bytes().all(|b| b.is_ascii_digit()));
+    let package = match order["package"].as_str() {
+        None => None,
+        Some(text) if action == "add" && text.len() / 4 * 3 <= LARGEST_PACKAGE => {
+            Some(BASE64.decode(text).ok()?)
+        }
+        Some(_) => return None,
+    };
     let question = match action {
         "open" => Some(format!(
             "Do you want to open {task} in Claude Code?\n\nThis starts a session in a new window. It works in your folder of the repository. It shows you a plan first, and changes no file before you approve it."
@@ -176,11 +188,12 @@ pub fn page_order(text: &str) -> Option<PageOrder> {
     {
         return None;
     }
-    let line = json!({"id": id, "do": action, "number": number, "task": task, "note": note, "repo": repo, "kind": kind, "ask": ask, "answers": order["answers"], "asked": order["asked"]});
+    let line = json!({"id": id, "do": action, "number": number, "task": task, "note": note, "repo": repo, "kind": kind, "ask": ask, "answers": order["answers"], "asked": order["asked"], "package": package.is_some()});
     Some(PageOrder {
         id: id.to_owned(),
         line: line.to_string(),
         question,
+        package,
     })
 }
 
@@ -274,6 +287,21 @@ impl Bot {
         if !sent {
             self.log("The bot does not run, so it did not get an order of the app.");
         }
+    }
+
+    /// Give one order of the page to the bot. The files of a request go in a file that the bot reads and deletes.
+    /// A different program can also write there, but only the line in the pipe starts work, and this work is a draft.
+    fn give_order(&mut self, order: &PageOrder) {
+        if let (Some(package), Some(_)) = (&order.package, &self.child) {
+            let folder = self.data.join("packages");
+            let path = folder.join(format!("{}.zip", order.id));
+            if let Err(error) = fs::create_dir_all(&folder).and_then(|()| fs::write(path, package))
+            {
+                // Without the file, the bot tells the owner that the files did not arrive.
+                self.log(&format!("Cannot write the files of a request: {error}"));
+            }
+        }
+        self.give(&order.line);
     }
 
     fn plan_restart(&mut self, now: Instant, status: ExitStatus) {
@@ -505,9 +533,9 @@ fn run(orders: &Receiver<Order>, shared: &Mutex<State>) {
                     bot.stop();
                 }
             }
-            Ok(Order::Bot(line)) => {
+            Ok(Order::Bot(order)) => {
                 if let Some(bot) = &mut bot {
-                    bot.give(&line);
+                    bot.give_order(&order);
                 }
             }
             Ok(Order::Quit) | Err(RecvTimeoutError::Disconnected) => break,
@@ -719,6 +747,30 @@ mod tests {
             log.contains("did not get an order") && !log.contains("too early"),
             "{log}"
         );
+        fs::remove_dir_all(&bot.data).unwrap();
+    }
+
+    #[test]
+    fn the_files_of_a_request_go_in_a_file_for_the_bot() {
+        let order = |action: &str, package: &str| {
+            page_order(
+                &json!({"id": "a-1", "do": action, "note": "x", "package": package}).to_string(),
+            )
+        };
+        assert_eq!(order("ask", "UEs="), None);
+        assert_eq!(order("add", "not base64"), None);
+        assert_eq!(order("add", &"A".repeat(LARGEST_PACKAGE / 3 * 4 + 8)), None);
+        let order = order("add", "UEs=").unwrap();
+        assert!(order.line.contains("\"package\":true") && !order.line.contains("UEs="));
+        let mut bot = bot("package", "input()");
+        let path = bot.data.join("packages").join("a-1.zip");
+        fs::write(bot.data.join("bot.json"), "{}").unwrap();
+        bot.give_order(&order);
+        assert!(!path.exists(), "no bot reads and deletes this file");
+        bot.tick(Instant::now());
+        bot.give_order(&order);
+        assert_eq!(fs::read(path).unwrap(), b"PK");
+        wait(&mut bot);
         fs::remove_dir_all(&bot.data).unwrap();
     }
 

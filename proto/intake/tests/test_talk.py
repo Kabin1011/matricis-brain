@@ -212,11 +212,11 @@ class QuestionTests(TalkBase):
         self.step("inbox:web")
         number = self.store.open_drafts()[0]["number"]
         self.tap(f"q:d{number}:0")
-        self.assertIn("Sếp chưa điền cột: Tóm tắt", self.texts()[-1])
+        self.assertIn("Sếp chưa điền cột: Summary", self.texts()[-1])
         self.assertNotIn(f"qpick:d{number}:0:decide", self.keys(), "the bot does not invent a field of a form")
         self.send("Đồng hồ chậm 1 giờ", reply_to_message={"message_id": len(self.state["sent"])})
         self.tap(f"qsend:d{number}")
-        self.assertEqual(self.store.open_drafts()[-1]["draft"]["title"], "Đồng hồ chậm 1 giờ")
+        self.assertEqual(self.store.open_drafts()[-1]["draft"]["form"]["values"]["summary"], "Đồng hồ chậm 1 giờ")
 
     def test_old_questions_get_simple_words_one_time(self):
         self.task(draft(questions=[{"text": "Ý m là sao?", "blocking": True}]))
