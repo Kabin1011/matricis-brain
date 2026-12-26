@@ -10,6 +10,7 @@ MOST_RECENT = 5
 # What the owner can do next, in the order of the list. The other entries need nothing from the owner.
 NEEDS_OWNER = ("answer", "open", "approve_errand", "retry")
 OPEN = ("draft", "working")  # "working" is a task in a session of Claude Code.
+CLOSED = ("done", "rejected")
 
 
 def questions(row: dict) -> list[dict]:
@@ -26,6 +27,11 @@ def find(store: Store, key: str) -> dict | None:
 def is_open(row: dict | None) -> bool:
     """True when the owner can still answer the questions of a draft."""
     return row is not None and row["state"] == "draft"
+
+
+def can_open(row: dict) -> bool:
+    """True when the owner can open a session for a task. The session of a closed task can continue."""
+    return row["state"] in OPEN or (row["state"] in CLOSED and bool(row["draft"].get("session")))
 
 
 def _task(row: dict) -> dict:

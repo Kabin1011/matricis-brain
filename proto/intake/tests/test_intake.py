@@ -26,6 +26,7 @@ INTAKE = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(INTAKE))
 
 import agents  # noqa: E402
+import board  # noqa: E402
 import cards  # noqa: E402
 import claude_cli  # noqa: E402
 import codex_cli  # noqa: E402
@@ -547,6 +548,21 @@ class HandoffTests(Base):
         self.open(start=lost)
         self.assertEqual(self.started[-1][0][-3], "--session-id")
         self.assertNotEqual(self.store.draft(1)["draft"]["session"], session)
+
+    def test_a_closed_task_opens_the_same_session_again(self):
+        self.add()
+        self.open()
+        session = self.store.draft(1)["draft"]["session"]
+        for state in board.CLOSED:
+            self.store.decide(1, state)
+            self.assertIn("open:1", str(cards.buttons(self.store.draft(1))))
+            with self.assertRaises(claude_cli.ClaudeError):
+                self.open(start=mock.Mock(side_effect=claude_cli.ClaudeError("no window")))
+            self.assertEqual(self.store.draft(1)["state"], state)
+            # The window of a closed task closes, so the task is open before the window.
+            self.assertTrue(self.open(start=lambda command: self.assertEqual(self.store.draft(1)["state"], "working")))
+            self.assertEqual(self.started[-1][0][-2:], ["--resume", session])
+            self.assertEqual(self.store.draft(1)["state"], "working")
 
     def test_task_does_not_change_when_the_window_does_not_open(self):
         self.add()
@@ -1493,7 +1509,7 @@ class BotOpenTests(BotBase):
         self.assertEqual(self.store.draft(1)["state"], "done")
         self.assertIn("ĐÃ XONG", self.texts("editMessageText")[-1])
         self.tap("open:1")
-        self.assertIn(cards.CLOSED, self.texts())
+        self.assertEqual((len(self.started), self.store.draft(1)["state"]), (2, "working"), "the session continues")
 
     def test_error_keeps_the_task(self):
         self.send_form()

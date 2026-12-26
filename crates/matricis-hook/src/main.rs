@@ -1,6 +1,6 @@
 //! matricis-hook: reads hook JSON on stdin and forwards it to matricisd.
 //! `matricis-hook claude_code ask` waits until the owner answers the session in the app or in Telegram (D-048, D-051). Its
-//! exit code is 2 when it wakes an idle session.
+//! exit code is 2 when it wakes an idle session. `matricis-hook close ID` closes the window of one session (D-053).
 //! It must fail open: exit 0 and write nothing when the daemon is off or has an error.
 use matricis_hook::Output;
 use std::io::Write;
@@ -24,6 +24,7 @@ fn ask(tool: Option<&str>, stdin: &[u8], dir: Option<&std::path::Path>) -> ! {
             let _ = std::io::stderr().write_all(text.as_bytes());
             std::process::exit(2);
         }
+        Some(Output::Close) => matricis_hook::window::close_own(),
         None => {}
     }
     std::process::exit(0);
@@ -32,6 +33,10 @@ fn ask(tool: Option<&str>, stdin: &[u8], dir: Option<&std::path::Path>) -> ! {
 fn main() {
     // A panic must not write to the terminal or change the exit code.
     std::panic::set_hook(Box::new(|_| {}));
+    if std::env::args().nth(1).as_deref() == Some("close") {
+        matricis_hook::window::close(&std::env::args().nth(2).unwrap_or_default());
+        return;
+    }
     let dir = matricis_hook::config_dir(
         std::env::var("MATRICIS_HOME").ok().as_deref(),
         std::env::var("USERPROFILE").ok().as_deref(),

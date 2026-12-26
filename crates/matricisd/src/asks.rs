@@ -11,6 +11,10 @@
 //! The words of the owner after a report cannot go through the hook that waits, because Claude Code marks its text as a
 //! system message and not as words of the owner. So this hook only wakes the session, and the session asks for the message
 //! with its tool `AskUserQuestion`. The text of all these items stays in memory.
+//!
+//! When the owner closes the task, a session that waits gets no answer any more. Its hook then closes the window (D-053). Only
+//! the sessions that Matricis opened have this hook, and it runs only while the session waits. So no other window closes, and
+//! no session closes in the middle of its work.
 
 use crate::api::lock;
 use hmac::{Hmac, KeyInit, Mac};
@@ -79,6 +83,17 @@ fn bytes(hex: &str) -> Option<Vec<u8>> {
         .collect()
 }
 
+/// The task of a session, from the database of the bot.
+#[derive(Debug, Clone, PartialEq)]
+pub enum Task {
+    /// No task has this session.
+    Unknown,
+    /// The task is open. The owner can have an order for the item.
+    Open(Option<Order>),
+    /// The owner closed the task, and wrote nothing in the window after that.
+    Closed,
+}
+
 /// What the hook does next.
 #[derive(Debug, PartialEq)]
 pub enum Next {
@@ -89,6 +104,8 @@ pub enum Next {
     Deny(String),
     /// Wake the session, because the owner wrote a message.
     Wake,
+    /// Close the window, because the task is closed.
+    Close,
     /// The hook ends without output.
     End,
 }
@@ -251,8 +268,8 @@ fn text_of(kind: Kind, payload: &Value) -> String {
 }
 
 impl Asks {
-    /// Decide what the hook of one item does next. `known` is false while no open task has this session.
-    pub fn next(&self, payload: &Value, known: bool, order: Option<Order>, now: Instant) -> Next {
+    /// Decide what the hook of one item does next.
+    pub fn next(&self, payload: &Value, task: Task, now: Instant) -> Next {
         let Some(call) = call(payload) else {
             return Next::End;
         };
@@ -261,6 +278,12 @@ impl Asks {
         if let Some(at) = state.over.iter().position(|id| id == call.id) {
             state.over.remove(at);
             return Next::End;
+        }
+        // The dialog of a subagent does not stop the other work of the session.
+        if task == Task::Closed && payload["agent_id"].is_null() {
+            state.asks.retain(|ask| ask.session != call.session);
+            state.messages.remove(call.session);
+            return Next::Close;
         }
         state
             .asks
@@ -306,8 +329,15 @@ impl Asks {
         let ask = &mut state.asks[at];
         ask.seen = now;
         let waited = now.duration_since(ask.since);
+        let order = match task {
+            Task::Open(order) => order,
+            _ if waited > NOT_KNOWN => {
+                state.asks.retain(|ask| ask.id != call.id);
+                return Next::End;
+            }
+            _ => return Next::Wait,
+        };
         let next = match (call.kind, order) {
-            _ if !known && waited > NOT_KNOWN => Next::End,
             (Kind::Question, Some(Order::Answers(given))) => {
                 match answers(&input["questions"], &given) {
                     Some(answers) => Next::Answer(answers),
@@ -433,17 +463,17 @@ mod tests {
     fn a_question_waits_until_the_owner_answers() {
         let (asks, start) = (Asks::default(), Instant::now());
         let first = question("First?");
-        assert_eq!(asks.next(&first, true, None, start), Next::Wait);
+        assert_eq!(asks.next(&first, Task::Open(None), start), Next::Wait);
         let (kind, view) = asks.of("s", start).unwrap();
         assert_eq!((kind, &view["kind"]), (Kind::Question, &json!("question")));
         assert_eq!(view["questions"][0]["question"], "First?");
         assert!(asks.of("other", start).is_none());
         assert!(asks.of("s", start + HOOK_GONE).is_none(), "the hook ended");
 
-        let give = |given: Value| asks.next(&first, true, Some(Order::Answers(given)), start);
+        let give = |given: Value| asks.next(&first, Task::Open(Some(Order::Answers(given))), start);
         assert_eq!(give(json!({"0": "A"})), Next::Wait, "one is not there");
         assert_eq!(
-            asks.next(&first, true, Some(Order::Yes), start),
+            asks.next(&first, Task::Open(Some(Order::Yes)), start),
             Next::Wait,
             "this is not an answer"
         );
@@ -453,7 +483,7 @@ mod tests {
         );
         assert!(asks.of("s", start).is_none());
         assert_eq!(
-            asks.next(&json!({"tool_name": "Bash"}), true, None, start),
+            asks.next(&json!({"tool_name": "Bash"}), Task::Open(None), start),
             Next::End
         );
     }
@@ -462,7 +492,7 @@ mod tests {
     fn a_session_without_a_task_gets_no_long_wait() {
         let (asks, start) = (Asks::default(), Instant::now());
         let mut now = start;
-        while asks.next(&question("First?"), false, None, now) == Next::Wait {
+        while asks.next(&question("First?"), Task::Unknown, now) == Next::Wait {
             now += SECOND;
         }
         assert_eq!(now, start + NOT_KNOWN + SECOND);
@@ -478,7 +508,7 @@ mod tests {
             json!({"command": "git push", "description": "Push"}),
         );
         for item in [&plan, &push] {
-            assert_eq!(asks.next(item, true, None, now), Next::Wait);
+            assert_eq!(asks.next(item, Task::Open(None), now), Next::Wait);
         }
         let (kind, view) = asks.of("s", now).unwrap();
         assert_eq!(
@@ -487,7 +517,7 @@ mod tests {
         );
         let no = Order::No("Change b.".into());
         assert_eq!(
-            asks.next(&plan, true, Some(no), now),
+            asks.next(&plan, Task::Open(Some(no)), now),
             Next::Deny("Change b.".into())
         );
         let (kind, view) = asks.of("s", now).unwrap();
@@ -495,7 +525,10 @@ mod tests {
             (kind, &view["text"], &view["about"]),
             (Kind::Permission, &json!("git push"), &json!("Push"))
         );
-        assert_eq!(asks.next(&push, true, Some(Order::Yes), now), Next::Allow);
+        assert_eq!(
+            asks.next(&push, Task::Open(Some(Order::Yes)), now),
+            Next::Allow
+        );
     }
 
     #[test]
@@ -506,33 +539,55 @@ mod tests {
             asks.event(&json!({"session_id": "s", "hook_event_name": name, "agent_id": agent, "tool_name": "Bash",
                 "tool_input": {"command": command, "timeout": 5}}));
         };
-        asks.next(&push, true, None, now);
+        asks.next(&push, Task::Open(None), now);
         event("PostToolUse", "ls", Value::Null);
         event("PostToolUse", "git push", json!("a1"));
         event("PreToolUse", "git push", Value::Null);
         assert!(asks.of("s", now).is_some(), "these are different calls");
         event("PostToolUse", "git push", Value::Null);
         assert!(asks.of("s", now).is_none());
-        assert_eq!(asks.next(&push, true, None, now), Next::End);
+        assert_eq!(asks.next(&push, Task::Open(None), now), Next::End);
 
         // The next report replaces the one before it. A new turn ends it.
-        asks.next(&stop("r1"), true, None, now);
-        asks.next(&stop("r2"), true, None, now);
-        assert_eq!(asks.next(&stop("r1"), true, None, now), Next::End);
+        asks.next(&stop("r1"), Task::Open(None), now);
+        asks.next(&stop("r2"), Task::Open(None), now);
+        assert_eq!(asks.next(&stop("r1"), Task::Open(None), now), Next::End);
         event("Stop", "", Value::Null);
         event("PreToolUse", "ls", json!("a1"));
         assert_eq!(asks.of("s", now).unwrap().1["text"], "All done.");
         event("UserPromptSubmit", "", Value::Null);
-        assert_eq!(asks.next(&stop("r2"), true, None, now), Next::End);
+        assert_eq!(asks.next(&stop("r2"), Task::Open(None), now), Next::End);
         let mut busy = stop("r3");
         busy["background_tasks"] = json!([{"type": "subagent"}]);
-        assert_eq!(asks.next(&busy, true, None, now), Next::End);
+        assert_eq!(asks.next(&busy, Task::Open(None), now), Next::End);
+    }
+
+    #[test]
+    fn the_window_closes_when_the_task_is_closed_and_the_session_waits() {
+        let (asks, now) = (Asks::default(), Instant::now());
+        let mut busy = stop("r0");
+        busy["background_tasks"] = json!([{"type": "subagent"}]);
+        assert_eq!(asks.next(&busy, Task::Closed, now), Next::End, "it works");
+        asks.next(&stop("r1"), Task::Open(None), now);
+        assert_eq!(asks.next(&stop("r1"), Task::Closed, now), Next::Close);
+        assert!(asks.of("s", now).is_none());
+        assert_eq!(
+            asks.next(&question("Which?"), Task::Closed, now),
+            Next::Close
+        );
+        let mut agent = question("Which?");
+        agent["agent_id"] = json!("a1");
+        assert_eq!(asks.next(&agent, Task::Closed, now), Next::Wait);
+        // The owner answered in the window, so the item is over and the session works.
+        asks.next(&stop("r2"), Task::Open(None), now);
+        asks.event(&json!({"session_id": "s", "hook_event_name": "UserPromptSubmit"}));
+        assert_eq!(asks.next(&stop("r2"), Task::Closed, now), Next::End);
     }
 
     #[test]
     fn a_message_for_a_closed_window_waits_for_the_next_start() {
         let (asks, now) = (Asks::default(), Instant::now());
-        asks.next(&stop("r1"), true, None, now);
+        asks.next(&stop("r1"), Task::Open(None), now);
         asks.event(&json!({"session_id": "s", "hook_event_name": "SessionEnd"}));
         assert_eq!(asks.closed("s").as_deref(), Some("r1"));
         asks.late("s", Order::Say("Push it".into()), now);
@@ -540,13 +595,13 @@ mod tests {
         assert!(asks.closed("s").is_none());
         let mut again = stop("r2");
         again["hook_event_name"] = json!("SessionStart");
-        assert_eq!(asks.next(&again, true, None, now), Next::Wake);
+        assert_eq!(asks.next(&again, Task::Open(None), now), Next::Wake);
         assert_eq!(asks.message("s", now).unwrap()["lost"], false);
         let more = Some(Order::Say("Then stop".into()));
         for _ in 0..MOST_WAKES {
-            asks.next(&stop("r3"), true, None, now);
+            asks.next(&stop("r3"), Task::Open(None), now);
         }
-        assert_eq!(asks.next(&stop("r4"), true, more, now), Next::Wake);
+        assert_eq!(asks.next(&stop("r4"), Task::Open(more), now), Next::Wake);
         assert_eq!(
             asks.message("s", now).unwrap()["text"],
             "Push it\n\nThen stop"
@@ -557,21 +612,24 @@ mod tests {
     fn a_message_wakes_the_session_and_answers_its_question_only() {
         let (asks, now) = (Asks::default(), Instant::now());
         let say = Some(Order::Say("Push it".into()));
-        assert_eq!(asks.next(&stop("r1"), true, None, now), Next::Wait);
-        assert_eq!(asks.next(&stop("r1"), true, say, now), Next::Wake);
+        assert_eq!(asks.next(&stop("r1"), Task::Open(None), now), Next::Wait);
+        assert_eq!(asks.next(&stop("r1"), Task::Open(say), now), Next::Wake);
         assert_eq!(
             asks.message("s", now).unwrap(),
             json!({"text": "Push it", "lost": false})
         );
         // A different question does not get the message.
-        assert_eq!(asks.next(&question("Which?"), true, None, now), Next::Wait);
+        assert_eq!(
+            asks.next(&question("Which?"), Task::Open(None), now),
+            Next::Wait
+        );
         // The session ended its turn without the question, so the hook wakes it one more time.
-        assert_eq!(asks.next(&stop("r2"), true, None, now), Next::Wake);
-        assert_eq!(asks.next(&stop("r3"), true, None, now), Next::Wait);
+        assert_eq!(asks.next(&stop("r2"), Task::Open(None), now), Next::Wake);
+        assert_eq!(asks.next(&stop("r3"), Task::Open(None), now), Next::Wait);
         let later = now + NOT_TAKEN + SECOND;
         let mut again = stop("r4");
         again["hook_event_name"] = json!("SessionStart");
-        assert_eq!(asks.next(&again, true, None, now), Next::Wake);
+        assert_eq!(asks.next(&again, Task::Open(None), now), Next::Wake);
         assert_eq!(asks.message("s", later).unwrap()["lost"], true);
         let get = ask(
             "q2",
@@ -579,7 +637,7 @@ mod tests {
             json!({"questions": [{"question": MESSAGE_QUESTION}]}),
         );
         assert_eq!(
-            asks.next(&get, true, None, later),
+            asks.next(&get, Task::Open(None), later),
             Next::Answer(json!({MESSAGE_QUESTION: "Push it"}))
         );
         assert!(asks.message("s", later).is_none());

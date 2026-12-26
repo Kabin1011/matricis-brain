@@ -184,7 +184,7 @@ def buttons(row: dict) -> dict:
     if row["state"] == "working":
         return {"inline_keyboard": [[_button("Done", "done", number)], [_button("Open again", "open", number), _button("Reject", "reject", number)]]}
     if row["state"] != "draft":
-        return {"inline_keyboard": []}
+        return {"inline_keyboard": [[_button("Open again", "open", number)]] if board.can_open(row) else []}
     keys = [[_button("Reject", "reject", number)], []]
     if row["draft"]["questions"]:
         keys[1].append(_button("Questions for requester", "ask", row["batch"]))
@@ -593,6 +593,9 @@ CHECK_STATE = {"runs": "Phiên kiểm tra độc lập đang chạy. Chưa push 
                "failed": "Kiểm tra độc lập: CÓ LỖI.", "error": "Kiểm tra độc lập: không chạy được."}
 NOT_CHECKED = "Chưa có kiểm tra độc lập."
 NO_COMMIT = "Phiên không báo có commit nào, nên chưa có gì để push."
+# The check of a conclusion without a change of code (`verify.DOUBT`).
+DOUBT_STATE = {"runs": "Phiên kiểm tra độc lập đang soát lại kết luận.", "passed": "Kiểm tra độc lập: không thấy gì bác bỏ kết luận này.",
+               "failed": "Kiểm tra độc lập: KẾT LUẬN CÓ THỂ SAI."}
 CHECK_RESULT = {"met": "đạt", "not met": "KHÔNG đạt", "cannot tell": "không rõ"}
 LONGEST_SHOWN = 3000  # A longer text also comes as a file.
 IS_PUSH = re.compile(r"\bgit\b.*\bpush\b|\bgh\s+pr\s+merge\b", re.DOTALL)
@@ -607,9 +610,18 @@ def check_runs(item: dict) -> bool:
 
 
 def can_push(item: dict) -> bool:
-    """True if the task has a commit. The session writes `work.json` only after a change of code (verify.py)."""
+    """True if the task has a commit that no remote has. Git says this, and not the session (verify.py)."""
     result = item.get("verify")
     return bool(result) and result.get("commits") != 0 and not check_runs(item) and item["session"].get("stage") != "plan"
+
+
+def open_actions(item: dict) -> list[dict]:
+    """Return what a person must do before the request is met. The session keeps this list in its record."""
+    return (item.get("verify") or {}).get("waits") or []
+
+
+def can_look_again(item: dict) -> bool:
+    return bool(open_actions(item)) and not can_push(item) and not check_runs(item)
 
 
 def is_push(item: dict) -> bool:
@@ -644,10 +656,18 @@ def _check_lines(item: dict, scale: float) -> list[str]:
         return []
     if not result:
         return ["", f"<b>{NOT_CHECKED if is_push(item) else NO_COMMIT}</b>"]
-    lines = ["", f"<b>{CHECK_STATE.get(result.get('state'), NOT_CHECKED)}</b>", escape(_cut(result.get("summary") or "", int(1500 * scale)))]
+    states = {**CHECK_STATE, **(DOUBT_STATE if result.get("code") is False else {})}
+    lines = [""]
+    if actions := open_actions(item):
+        lines.append("<b>Sau khi push còn:</b>" if result.get("commits") else "<b>Việc cần người làm:</b>")
+        for number, one in enumerate(actions, 1):
+            who = f"{one['who']}: " if one["who"] else ""
+            lines.append(f"{number}. {escape(_cut(who + one['what'], int(400 * scale)))}")
+        lines.append("")
+    lines += [f"<b>{states.get(result.get('state'), NOT_CHECKED)}</b>", escape(_cut(result.get("summary") or "", int(1500 * scale)))]
     open_items = [one for one in result.get("items") or [] if one.get("result") != "met"]
     lines += [f"• {CHECK_RESULT.get(one.get('result'), '?')}: {escape(_cut(one.get('text', ''), 160))}" for one in open_items[:6]]
-    return [line for line in lines if line or line == lines[0]]
+    return lines
 
 
 def _session_head(item: dict) -> list[str]:
@@ -691,7 +711,7 @@ def session_buttons(name: str, item: dict, given: dict, picked: list) -> dict:
     elif ask["kind"] == "permission":
         rows = [[key("Do not allow", "deny")] + ([] if push_waits(item) else [key("Allow", "allow")])]
     elif ask["kind"] == "report":
-        push = [key("Push", "push")] if can_push(item) else []
+        push = [key("Push", "push")] if can_push(item) else [key("Check again", "again")] if can_look_again(item) else []
         rows = [[key("Answer", "type"), *push], [{"text": "Done", "callback_data": f"done:{item['number']}"}]]
     else:
         question = session_question(item, given)

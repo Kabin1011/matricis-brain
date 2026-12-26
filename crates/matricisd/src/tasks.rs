@@ -7,7 +7,7 @@
 //!   For this reason, the page does not get the fields `request` and `before` of an errand.
 //! - The bot can be older than this program. A missing file or a missing `errand` table is not an error.
 
-use crate::asks::Order;
+use crate::asks::{Order, Task};
 use crate::sessions::{Doing, Now};
 use rusqlite::{Connection, OpenFlags, OptionalExtension};
 use serde_json::{json, Value};
@@ -20,6 +20,8 @@ const MAX_ERRANDS: usize = 50;
 const MAX_TALKS: usize = 30;
 /// A session that works and gives no sign for this time can be stopped. Claude Code stops most commands after 10 minutes.
 const QUIET_MINUTES: i64 = 10;
+/// Characters of an open action in the list of the tasks.
+const MAX_ACTION: usize = 160;
 /// Time that a read waits for the bot, in milliseconds.
 const BUSY_MS: u64 = 500;
 /// The bot writes the time each 15 s. After this time without a new value, the bot does not run.
@@ -277,32 +279,37 @@ fn errand_place(kind: &str, state: &str, body: &Value, held: bool) -> (&'static 
     }
 }
 
-/// Return the order of the owner for one item of a session: `Some(None)` if there is no order yet. Return `None` if no open
-/// task has this session.
-pub fn order_for(
+/// Return the task of a session, with the order of the owner for one item. `wrote` tells if the owner wrote in the window
+/// after a time (seconds since 1970). Then the owner still uses the session of a closed task, and it does not count as closed.
+pub fn task_of(
     folder: &Path,
     key: &[u8],
     session: &str,
     id: &str,
-) -> Result<Option<Option<Order>>, String> {
+    wrote: impl Fn(f64) -> bool,
+) -> Result<Task, String> {
     let Some(conn) = open(folder)? else {
-        return Ok(None);
+        return Ok(Task::Unknown);
     };
-    let known: bool = conn
+    let found: Option<(String, f64)> = conn
         .query_row(
-            "SELECT EXISTS(SELECT 1 FROM draft WHERE state = 'working' \
-             AND json_extract(iif(json_valid(body), body, '{}'), '$.session') = ?1)",
+            "SELECT state, changed FROM draft WHERE state IN ('working', 'done', 'rejected') \
+             AND json_extract(iif(json_valid(body), body, '{}'), '$.session') = ?1 \
+             ORDER BY state = 'working' DESC, changed DESC LIMIT 1",
             [session],
-            |row| row.get(0),
+            |row| Ok((row.get(0)?, row.get(1)?)),
         )
+        .optional()
         .map_err(text_error)?;
-    if !known {
-        return Ok(None);
+    match found {
+        Some((state, _)) if state == "working" => {}
+        Some((_, closed)) if !wrote(closed) => return Ok(Task::Closed),
+        _ => return Ok(Task::Unknown),
     }
     let orders = parse(setting(&conn, "session_orders")?);
     // The newest order counts.
     let order = items(&orders).iter().rev().find(|order| order["id"] == id);
-    Ok(Some(order.and_then(|order| Order::read(key, order))))
+    Ok(Task::Open(order.and_then(|order| Order::read(key, order))))
 }
 
 /// Return all that waits for the owner in the sessions of the open tasks, for the bot.
@@ -403,6 +410,7 @@ fn place(draft: &Draft, now: Option<&Now>) -> (&'static str, String) {
         items(&draft.body["missing"]).len(),
         items(&draft.body["questions"]).len(),
     );
+    let next = next_step(&draft.body["verify"]);
     match draft.state.as_str() {
         "draft" if empty > 0 => (
             "waiting",
@@ -431,6 +439,9 @@ fn place(draft: &Draft, now: Option<&Now>) -> (&'static str, String) {
             ),
             None => ("working", "In a Claude Code session.".into()),
             Some(Doing::Works) => ("working", "Claude Code works.".into()),
+            Some(Doing::Waits | Doing::Closed) if next.is_some() => {
+                ("waiting", next.unwrap_or_default())
+            }
             Some(Doing::Waits) => ("waiting", "Claude Code waits for your answer.".into()),
             Some(Doing::Asks) => (
                 "waiting",
@@ -451,6 +462,32 @@ fn place(draft: &Draft, now: Option<&Now>) -> (&'static str, String) {
         "approved" => ("closed", "Closed in an older version.".into()),
         other => ("closed", other.to_owned()),
     }
+}
+
+/// Return what the owner does next, from the record of the session and from git (`verify.py`). There is no fixed list of
+/// results: the session says in its own words what a person must do.
+fn next_step(verify: &Value) -> Option<String> {
+    let pushes = verify["commits"].as_i64().unwrap_or(0) > 0;
+    match verify["state"].as_str()? {
+        "failed" => return Some("The independent check found faults.".into()),
+        "runs" => return None,
+        "passed" if pushes => return Some("Ready to push.".into()),
+        _ if pushes => return Some("Ready to push, but not checked.".into()),
+        _ => {}
+    }
+    let action = items(&verify["waits"]).first()?;
+    let (who, what) = (
+        action["who"].as_str().unwrap_or(""),
+        action["what"].as_str()?,
+    );
+    let text = if who.is_empty() {
+        what.to_owned()
+    } else {
+        format!("{who}: {what}")
+    };
+    let short: String = text.chars().take(MAX_ACTION).collect();
+    let dots = if short.len() < text.len() { "..." } else { "" };
+    Some(format!("Next: {short}{dots}"))
 }
 
 /// True while a separate session checks the work (`verify.py`) and the author waits. Its check has a time limit.

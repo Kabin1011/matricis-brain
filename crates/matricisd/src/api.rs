@@ -630,15 +630,12 @@ async fn ask(State(state): State<AppState>, body: Bytes) -> Response {
             lock(&state.0.order_key).clone(),
         );
         // The bot writes to the database at this moment, for example. The next request comes soon.
-        let Ok(found) = tasks::order_for(&folder, &key, session, id) else {
+        let log_key = format!("claude_code:{session}");
+        let wrote = |after| state.with_db(|log| crate::sessions::wrote_after(log, &log_key, after));
+        let Ok(task) = tasks::task_of(&folder, &key, session, id, wrote) else {
             return AskNext::Wait;
         };
-        let known = found.is_some();
-        let order = found.flatten();
-        state
-            .0
-            .asks
-            .next(&request.payload, known, order, Instant::now())
+        state.0.asks.next(&request.payload, task, Instant::now())
     };
     let reply = match tokio::task::spawn_blocking(work).await {
         Ok(AskNext::Wait) => json!({"action": "wait"}),
@@ -646,6 +643,7 @@ async fn ask(State(state): State<AppState>, body: Bytes) -> Response {
         Ok(AskNext::Allow) => json!({"action": "allow"}),
         Ok(AskNext::Deny(words)) => json!({"action": "deny", "words": words}),
         Ok(AskNext::Wake) => json!({"action": "wake"}),
+        Ok(AskNext::Close) => json!({"action": "close"}),
         Ok(AskNext::End) | Err(_) => json!({"action": "none"}),
     };
     Json(reply).into_response()
