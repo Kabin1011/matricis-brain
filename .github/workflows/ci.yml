@@ -61,10 +61,17 @@ jobs:
         env:
           MATRICIS_PROGRAMS: ${{ github.workspace }}/target/release
       - run: tools/smoke-test.ps1 -Setup target/release/MatricisSetup.exe -Version $env:MATRICIS_VERSION -Picture $PWD/window.png
+      # The installed app reads this file to find a new version and to check the setup program.
+      - run: |
+          $hash = (Get-FileHash target/release/MatricisSetup.exe).Hash.ToLower()
+          [ordered]@{ version = $env:MATRICIS_VERSION; sha256 = $hash } | ConvertTo-Json | Tee-Object target/release/update.json
       - uses: actions/upload-artifact@v7
         with:
           name: MatricisSetup
-          path: target/release/MatricisSetup.exe
+          path: |
+            target/release/MatricisSetup.exe
+            target/release/update.json
+          if-no-files-found: error
           retention-days: 7
 
       - uses: actions/upload-artifact@v7
@@ -96,5 +103,5 @@ jobs:
             echo "The app did not change since $last."
             exit 0
           fi
-          gh release create "v$MATRICIS_VERSION" MatricisSetup.exe \
+          gh release create "v$MATRICIS_VERSION" MatricisSetup.exe update.json \
             --target "$GITHUB_SHA" --title "Matricis $MATRICIS_VERSION" --generate-notes
