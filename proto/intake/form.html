@@ -4,9 +4,10 @@
 <meta name="viewport" content="width=device-width,initial-scale=1">
 <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Be+Vietnam+Pro:wght@400;600;800&display=swap">
 <style>
-:root{color-scheme:light dark;--bg:light-dark(#fff,#0e1116);--ink:light-dark(#111,#f3f4f6);--soft:light-dark(#5a5f66,#a9b0ba);
---edge:light-dark(#8b9097,#6d7580);--bug:light-dark(#d91f18,#ff6a61);--change:light-dark(#0a53e4,#75a5ff);--on:light-dark(#fff,#0e1116);--line:var(--bug)}
-:root[data-theme=light]{color-scheme:light}:root[data-theme=dark]{color-scheme:dark}
+/* Do not use light-dark(): Safari before 17.5 does not know it, and the page then has no colors. */
+:root{color-scheme:light dark;--bg:#fff;--ink:#111;--soft:#5a5f66;--edge:#8b9097;--bug:#d91f18;--change:#0a53e4;--on:#fff}
+@media(prefers-color-scheme:dark){:root{--bg:#0e1116;--ink:#f3f4f6;--soft:#a9b0ba;--edge:#6d7580;--bug:#ff6a61;--change:#75a5ff;--on:#0e1116}}
+body{--line:var(--bug)}
 *,::before,::after{box-sizing:border-box;min-width:0}
 body{margin:0;background:var(--bg);color:var(--ink);font:16px/1.5 "Be Vietnam Pro",system-ui,sans-serif;overflow-x:clip}
 body.change{--line:var(--change)}

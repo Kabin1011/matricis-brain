@@ -224,6 +224,11 @@ class FormTests(unittest.TestCase):
         for data in (b"PK", package("no form"), package(BUG_FORM, ("a.bin", bytes(forms.MOST_BYTES))), package(b"\xff")):
             self.assertIsNone(forms.unpack(data))
 
+    def test_page_has_colors_on_an_old_phone(self):
+        page = re.sub(r"/\*.*?\*/", "", forms.page(), flags=re.S)
+        for new in ("light-dark(", "color-mix(", "oklch(", "@layer", ":has("):
+            self.assertNotIn(new, page)
+
     def test_page_has_the_fields(self):
         page = forms.page()
         for slot in ("/*FORMS*/null", "/*FORMJS*/"):
