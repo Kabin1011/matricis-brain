@@ -726,6 +726,10 @@ async fn a_task_shows_its_stage_and_the_plan() {
             format!("Next: {}...", "é".repeat(160)),
         ),
         (
+            json!({"state": "passed", "commits": 0, "waits": []}),
+            "Nothing is open. Look at the result, then select Done.".into(),
+        ),
+        (
             json!({"state": "passed", "commits": 0, "waits": "wrong"}),
             "Claude Code waits for your answer.".into(),
         ),

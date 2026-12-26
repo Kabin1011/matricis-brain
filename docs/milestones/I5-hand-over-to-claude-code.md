@@ -60,7 +60,8 @@ the proof. Matricis shows these words, and it adds only facts that it can see it
 |---|---|
 | "Next: Owner: Add credits at the provider" | The first open action of the record |
 | "Ready to push.", and the button "Push" | Git: the task has a commit that no remote has |
-| "Check again" | An open action, and no commit to push. The same session looks again and continues |
+| "Check again" | An open action or a session without a record, and no commit to push. The same session looks again and continues |
+| "Nothing is open. Look at the result, then select Done." | A record without an open action, and no commit to push |
 | "Done" | Always. The session does not close a task |
 
 "Open again" opens the same session. If Claude Code does not have it any more, a new session starts.

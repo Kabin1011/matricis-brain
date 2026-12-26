@@ -125,6 +125,13 @@
 .ask > .row .muted { flex: 1 1 200px; }
 .sheet > .row, .note + p { margin-top: 12px; }
 .sheet > .session { display: grid; gap: 8px; max-width: 70ch; margin-top: 20px; }
+/* The next step of the owner. It is the first thing to read, so it has the brass edge. */
+.step { padding: 12px 16px 14px; border-left: 4px solid var(--accent); border-radius: 10px; background: color-mix(in srgb, var(--accent) 12%, transparent); overflow-wrap: anywhere; }
+.sheet .step h4 { margin: 0 0 4px; font-size: 17px; line-height: 24px; }
+.sheet .step ol { margin: 8px 0 12px; padding-left: 20px; }
+.sheet .step p { margin: 4px 0 0; }
+.step li + li { margin-top: 8px; }
+.step small { display: block; color: var(--muted); font-size: 12px; line-height: 16px; }
 .said.code { font-family: "Cascadia Mono", Consolas, monospace; font-size: 13px; }
 .said { max-height: 16em; overflow: auto; padding: 12px; border: 1px solid var(--line); border-radius: 8px; white-space: pre-wrap; }
 .said.long { max-height: 60vh; margin-bottom: 12px; }
@@ -447,7 +454,7 @@ function choices(task) {
   if (task.step) return null;
   if (task.kind) return errandChoices(task);
   const draft = task.draft || {}, number = task.number, reject = ["reject", "Reject"], held = task.held ? task.held.id : "";
-  if (task.state === "working") return { number, next: ["done", "Done"], more: [["open", "Open again"]], reject };
+  if (task.state === "working") return { number, next: ["done", "Done"], quiet: Boolean(task.session) && !(nextStep(task) || {}).done, more: [["open", "Open again"]], reject };
   // The window of a closed task closes. The same session can continue.
   if (draft.session && ["done", "rejected"].includes(task.state)) return { number, more: [["open", "Open again"]] };
   if (task.state !== "draft") return null;
@@ -491,7 +498,7 @@ function actions(task) {
   }
   return {
     note, status: [task.held && !order ? el("p", { class: "warn" }, quota(task.held)) : null, orderText(order), botRuns ? null : el("p", { class: "warn" }, "The bot does not run, so it cannot take an order now.")],
-    buttons: [list.reject ? button(list.reject, "") : null, list.repo ? moveChoice(task, waits) : null, list.toTask ? repoChoiceFor(task, waits, "Make a task in code", "totask", repos) : null, many(list.more).map(item => button(item, "")), list.next ? button(list.next, "next") : null],
+    buttons: [list.reject ? button(list.reject, "") : null, list.repo ? moveChoice(task, waits) : null, list.toTask ? repoChoiceFor(task, waits, "Make a task in code", "totask", repos) : null, many(list.more).map(item => button(item, "")), list.next ? button(list.next, list.quiet ? "" : "next") : null],
   };
 }
 function moveChoice(task, waits) {
@@ -626,11 +633,11 @@ function session(task) {
   return el("div", { class: "session" },
     message ? message.lost ? el("p", { class: "warn", role: "status" }, "Claude Code did not take your message: \"" + words + "\". Select Open again. Then it gets the message.") : sentWords("Sent to Claude Code", [["You", words]], "Claude Code starts with it in some seconds.") : null,
     now && now.state === "closed" && !message && unsent.has(task.id) ? el("p", { class: "warn", role: "status" }, "The window closed before Claude Code got this: \"" + unsent.get(task.id) + "\". Select Open again. Then Claude Code asks again.") : null,
-    item, now && !item && !message ? el("p", { class: "muted" }, "Last sign of the session: " + when(now.at) + ".") : null,
+    stepBox(nextStep(task)), item, now && !item && !message ? el("p", { class: "muted" }, "Last sign of the session: " + when(now.at) + ".") : null,
     now && now.text && !item ? [el("strong", null, "Claude Code says"), el("p", { class: "said" }, now.text)] : null,
     plan ? now.state === "plan" && !item ? [el("strong", null, "Plan"), el("p", { class: "said" }, now.plan)] : el("details", null, el("summary", null, "Plan"), el("p", { class: "said" }, now.plan)) : null,
     task.verify && !(item && (now.ask.kind === "report" || isPush(now.ask))) ? checkOf(task) : null,
-    item ? null : el("p", null, now && now.state === "closed" ? next.closed : place + (now ? next[now.state] : "Select Done when the task is done.")));
+    item ? null : el("p", null, now && now.state === "closed" ? nextStep(task) ? "" : next.closed : place + (now ? next[now.state] : "Select Done when the task is done.")));
 }
 const plural = (number, one) => number + " " + one + (number === 1 ? "" : "s");
 
@@ -730,7 +737,7 @@ const unsent = new Map();   // Id of a task: the decision that its session did n
 const asks = new Map();   // Id of an item: its fields. They stay the same elements, so a redraw does not remove the text.
 const ITEMS = { question: "Claude Code asks", plan: "The plan waits for you", permission: "Claude Code asks for a permission", report: "Report of Claude Code" };
 const CHECKS = { runs: ["clock", "", "The independent check runs. A push waits for its result."], passed: ["check", "good", "The independent check passed."], failed: ["alert", "fail", "The independent check found faults."], error: ["alert", "warning", "The independent check did not end correctly."] };
-const LOOK_AGAIN = "I did one or more of the open actions of your record. Look at each one in the way that its field `seen` says, then continue the task. Ask me before you change code. Write the record again.";
+const LOOK_AGAIN = "I did one or more of the open actions of this task, or I want to know what is left. If you have a record, look at each open action in the way that its field `seen` says. If not, look if the request is met. Then continue the task. Ask me before you change code. Write the record again.";
 const RESULT_MARKS = { met: ["check", "good", "Met"], "not met": ["cross", "fail", "Not met"], "cannot tell": ["question", "maybe", "Cannot tell"] };
 const checkRuns = task => Boolean(task.verify && task.verify.state === "runs");
 // The check of a conclusion without a change of code.
@@ -738,13 +745,31 @@ const DOUBTS = { ...CHECKS, runs: ["clock", "", "An independent session examines
 // What a person must do before the request is met. The session keeps this list, and the bot counts the commits with git (verify.py).
 const openActions = task => many(task.verify && task.verify.waits);
 const canPush = task => Boolean(task.verify) && task.verify.commits !== 0 && !checkRuns(task) && task.session.stage !== "plan";
-const canLookAgain = task => openActions(task).length > 0 && !canPush(task) && !checkRuns(task);
+const canLookAgain = task => (openActions(task).length > 0 || !task.verify) && !canPush(task) && !checkRuns(task) && task.session.stage !== "plan";
+// What the owner does now, and which button ends the task. The page knows this only while the session waits after a report.
+function nextStep(task) {
+  const now = task.session, ask = now && now.ask, order = ask && orders.get("ask:" + ask.id);
+  if (!now || !["waits", "closed"].includes(now.state) || now.stage === "plan" || now.message || ask && ask.kind !== "report" || order && order.waits || checkRuns(task)) return null;
+  const check = task.verify, actions = openActions(task), first = now.state === "closed" ? "select Open again, then " : "", select = first || "select ";
+  const again = "If it is still there, or if you are not sure, " + select + "Check again. Claude Code then looks and says what is left.";
+  if (check && check.state === "failed") return { title: "Read the faults", text: "The independent check found faults. Read them below, then " + first + "write to Claude Code what to do." + (canPush(task) ? " Select Push only if you accept the faults." : "") };
+  if (canPush(task)) return { title: "Decide about the push", text: (check.state === "passed" ? "The independent check passed." : "The independent check did not end correctly, so read the report.") + (actions.length ? " Look at the open actions below first, because one can come before the push." : "") + " If you agree, " + select + "Push. After the push, this box says what is left." };
+  if (actions.length) return { title: "What to do now", actions, text: "If the problem is then gone, select Done.\n" + again + "\nIf nobody will do this, select Reject." };
+  if (check) return { title: "Look at the result, then select Done", done: true, text: "No action is open. If something is not correct, " + first + "write it to Claude Code." };
+  return { title: "Read the report, then decide", done: true, text: "This session kept no list of open actions.\nIf the problem is gone, select Done.\n" + again };
+}
+const actionText = item => (item.who ? item.who + ": " : "") + item.what;
+function stepBox(step) {
+  return step && el("section", { class: "step", "aria-label": "Your next step" }, el("h4", null, step.title),
+    step.actions ? el("ol", null, step.actions.map(item => el("li", null, actionText(item), item.seen ? el("small", null, "Done when: " + item.seen) : null))) : null,
+    step.text.split("\n").map(line => el("p", null, line.split(/(?<=select (?:Open again, then )?)(Done|Check again|Push|Reject)/i).map((part, at) => at % 2 ? el("strong", null, part) : part))));
+}
 const isPush = ask => ask.kind === "permission" && /\bgit\b[\s\S]*\bpush\b|\bgh\s+pr\s+merge\b/.test(ask.text);
 // The result of the independent check. The owner sees it before a push.
 function checkOf(task) {
-  const check = task.verify, actions = openActions(task), [mark, style, text] = check && (check.code === false ? DOUBTS : CHECKS)[check.state] || ["question", "maybe", check || isPush(task.session.ask) ? "Not checked by an independent session." : "The session reported no commit, so there is nothing to push."];
+  const check = task.verify, step = nextStep(task), actions = step && step.actions ? [] : openActions(task), [mark, style, text] = check && (check.code === false ? DOUBTS : CHECKS)[check.state] || ["question", "maybe", check || isPush(task.session.ask) ? "Not checked by an independent session." : "The session reported no commit, so there is nothing to push."];
   return el("div", { class: "cards" }, check && check.now ? card("file", "", "Where the task is", check.now) : null,
-    actions.map(item => card("box", "", (item.who ? item.who + ": " : "") + item.what, item.seen ? "Done when: " + item.seen : "")),
+    actions.map(item => card("box", "", actionText(item), item.seen ? "Done when: " + item.seen : "")),
     card(mark, style, text, check && check.summary), many(check && check.items).map(item => {
     const [sign, look, word] = RESULT_MARKS[item.result] || RESULT_MARKS["cannot tell"];
     return card(sign, look, item.text, word + (item.proof ? ": " + item.proof : ""));
@@ -778,7 +803,7 @@ function askFields(task, ask) {
     own.placeholder = "Write the next message to Claude Code";
     rows = [text, own];
     buttons = [button("Push", "", () => send("say", "Push the work now. This is a new decision, also if I refused a push before."), () => !words(), () => canPush(shownFor(task))),
-      button("Check again", "", () => send("say", LOOK_AGAIN), () => !words(), () => canLookAgain(shownFor(task))),
+      button("Check again", "next", () => send("say", LOOK_AGAIN), () => !words(), () => canLookAgain(shownFor(task))),
       button("Send message", "next", () => send("say", words()), () => Boolean(words()))];
   }
   return { rows, buttons, sendable, own };

@@ -621,7 +621,33 @@ def open_actions(item: dict) -> list[dict]:
 
 
 def can_look_again(item: dict) -> bool:
-    return bool(open_actions(item)) and not can_push(item) and not check_runs(item)
+    """True if something can be open: the record has an action, or the session kept no record."""
+    return bool(open_actions(item) or not item.get("verify")) and not can_push(item) and not check_runs(item) and item["session"].get("stage") != "plan"
+
+
+def _next_step(item: dict, scale: float) -> list[str]:
+    """Return the first lines of a report: what the owner does now, and which button ends the task."""
+    if _ask_of(item)["kind"] != "report" or item["session"].get("stage") == "plan" or check_runs(item):
+        return []
+    result, actions = item.get("verify") or {}, open_actions(item)
+    if result.get("state") == "failed":
+        lines = ["<b>ĐỌC LỖI TRƯỚC</b>", "Kiểm tra độc lập thấy lỗi, xem bên dưới. Reply để nói Claude Code cần làm gì." + (" Chỉ bấm Push nếu bạn chấp nhận lỗi đó." if can_push(item) else "")]
+    elif can_push(item):
+        lines = ["<b>QUYẾT ĐỊNH PUSH</b>", ("Kiểm tra độc lập đã đạt." if result.get("state") == "passed" else "Kiểm tra độc lập không chạy được, bạn đọc kỹ báo cáo.") + (" Xem việc cần người làm bên dưới trước, vì có thể có việc phải làm trước khi push." if actions else "") + " Đồng ý thì bấm Push."]
+    elif actions:
+        lines = ["<b>VIỆC CẦN LÀM BÂY GIỜ</b>"]
+        for number, one in enumerate(actions, 1):
+            lines.append(f"{number}. {_action(one, scale)}" + (f"\n<i>Xong khi: {escape(_cut(one['seen'], int(300 * scale)))}</i>" if one.get("seen") else ""))
+        lines.append("Làm xong mà hết lỗi: bấm Done. Còn lỗi hoặc chưa chắc: bấm Check again, Claude Code xem lại rồi báo bạn còn gì.")
+    elif result:
+        lines = ["<b>XEM KẾT QUẢ RỒI BẤM DONE</b>", "Không còn việc nào mở. Có gì chưa đúng thì reply vào tin này."]
+    else:
+        lines = ["<b>ĐỌC BÁO CÁO RỒI QUYẾT ĐỊNH</b>", "Phiên này không ghi việc còn mở. Hết lỗi: bấm Done. Còn lỗi hoặc chưa chắc: bấm Check again, Claude Code xem lại rồi báo bạn còn gì."]
+    return ["", "<blockquote>" + "\n".join(lines) + "</blockquote>"]
+
+
+def _action(one: dict, scale: float) -> str:
+    return escape(_cut((f"{one['who']}: " if one["who"] else "") + one["what"], int(400 * scale)))
 
 
 def is_push(item: dict) -> bool:
@@ -658,11 +684,10 @@ def _check_lines(item: dict, scale: float) -> list[str]:
         return ["", f"<b>{NOT_CHECKED if is_push(item) else NO_COMMIT}</b>"]
     states = {**CHECK_STATE, **(DOUBT_STATE if result.get("code") is False else {})}
     lines = [""]
-    if actions := open_actions(item):
-        lines.append("<b>Sau khi push còn:</b>" if result.get("commits") else "<b>Việc cần người làm:</b>")
-        for number, one in enumerate(actions, 1):
-            who = f"{one['who']}: " if one["who"] else ""
-            lines.append(f"{number}. {escape(_cut(who + one['what'], int(400 * scale)))}")
+    # In the other case, the first lines of the card have the actions.
+    if (actions := open_actions(item)) and (can_push(item) or is_push(item) or result.get("state") == "failed"):
+        lines.append("<b>Việc cần người làm:</b>")
+        lines += [f"{number}. {_action(one, scale)}" for number, one in enumerate(actions, 1)]
         lines.append("")
     lines += [f"<b>{states.get(result.get('state'), NOT_CHECKED)}</b>", escape(_cut(result.get("summary") or "", int(1500 * scale)))]
     open_items = [one for one in result.get("items") or [] if one.get("result") != "met"]
@@ -679,7 +704,7 @@ def session_card(item: dict, given: dict, picked: list, late: bool = False) -> s
     ask = _ask_of(item)
 
     def make(scale: float) -> str:
-        lines = _session_head(item) + [""]
+        lines = _session_head(item) + _next_step(item, scale) + [""]
         if ask["kind"] == "question":
             question, count = session_question(item, given), len(ask["questions"])
             lines.append(f"<b>{f'{len(given) + 1}/{count}. ' if count > 1 else ''}{escape(_cut(question['question'], int(1500 * scale)))}</b>")

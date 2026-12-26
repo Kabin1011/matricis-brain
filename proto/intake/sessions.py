@@ -26,8 +26,9 @@ LOOK_SECONDS = 1
 LATE_SECONDS = 20  # The session takes a decision in one second. After this time, the owner must try again.
 KEPT_CARDS = 50
 SENDERS = {"owner": "The owner says: ", "check": "The check session says. This is not an approval of the owner: "}
-AGAIN = ("I did one or more of the open actions of your record. Look at each one in the way that its field `seen` says, then continue "
-         "the task. Ask me before you change code. Write the record again.")
+AGAIN = ("I did one or more of the open actions of this task, or I want to know what is left. If you have a record, look at each open "
+         "action in the way that its field `seen` says. If not, look if the request is met. Then continue the task. Ask me before you "
+         "change code. Write the record again.")
 PUSH = "Push the work now. This is a new decision, also if I refused a push before."
 
 _link: dict = {}  # "url" and "token" of the daemon, and "key".
