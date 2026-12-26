@@ -475,6 +475,9 @@ fn next_step(verify: &Value) -> Option<String> {
         _ if pushes => return Some("Ready to push, but not checked.".into()),
         _ => {}
     }
+    if verify["commits"] == 0 && verify["waits"].as_array().is_some_and(Vec::is_empty) {
+        return Some("Nothing is open. Look at the result, then select Done.".into());
+    }
     let action = items(&verify["waits"]).first()?;
     let (who, what) = (
         action["who"].as_str().unwrap_or(""),
