@@ -1,8 +1,7 @@
 """Telegram bot for the intake prototype. Standard library only.
 
 The bot uses long polling. The laptop opens no port and needs no public address.
-It obeys one person only, the owner, in a private chat. A person that the owner invites can send requests and answer questions
-about them (requester.py). The bot ignores all other people without a reply.
+It answers one person only, in a private chat. It ignores all other people without a reply.
 
 The window of the Matricis app gives the same orders as the buttons in Telegram. One thread does all work, one order
 after the other. A second thread waits for Telegram and keeps each update in the store. It also has the front desk
@@ -28,13 +27,12 @@ import notion
 import pipeline
 import questions
 import repeats
-import requester
 import sessions
 import talk
 import verify
 from agents import Agents, NoQuota
 from claude_cli import ClaudeError
-from desk import Desk, read
+from desk import Desk, content
 from repo import RepoError
 from store import Store
 from telegram_api import POLL_SECONDS, Api, TelegramError, pair  # noqa: F401
@@ -71,7 +69,6 @@ class Bot:
         self._form_url, self._ask = form_url, ask or Agents(store)
         self.phone = sessions.Phone(api, owner, store.folder, clock) if api else None
         self.desk = Desk(api, store, owner, clock, self.phone)
-        self.requesters = requester.Requesters(api, store, clock, self._send) if api else None
         self._next_compare = 0.0
         if configs[0].name:
             store.name_repo(configs[0].name)
@@ -301,7 +298,6 @@ class Bot:
         if self._last_item and self._clock() - self._last_item >= QUIET_SECONDS:
             self._last_item = None
             self._read(next(iter(self.configs)))
-        self._hear_requesters()
         self._show_inbox()
         gather.listed(self.store)  # The app shows this list.
         self._tell_quota()
@@ -319,8 +315,6 @@ class Bot:
 
     def _update(self, update: dict) -> None:
         if not self.desk.mine(update):
-            if self.requesters and self.requesters.take(update):
-                return
             sender = (update.get("callback_query") or update.get("message") or {}).get("from", {}).get("id")
             self._say(f"Ignored a message from user id {sender}.")
         elif "callback_query" in update:
@@ -336,16 +330,29 @@ class Bot:
         elif card and (row := self.store.errand_by_card(card)):
             self._note("again", row["number"], text)
         else:
-            self._keep_message(message, update_id)
+            self._keep_message(message, text, update_id)
 
-    def _keep_message(self, message: dict, update_id: int) -> None:
-        text, picture, unread = read(self.api, message)
+    def _keep_message(self, message: dict, text: str, update_id: int) -> None:
+        kind = content(message)
+        if kind == "file":
+            document = message["document"]
+            words = self.api.download(document["file_id"]).decode("utf-8", errors="replace")
+            text = f"{text}\n[{document['file_name']}]\n{words}".strip()
+        unread = next((name for name in cards.CANNOT_READ if message.get(name)), "") if kind in ("", "text") else ""
         if unread:
             self._send(cards.CANNOT_READ[unread], **_below(message))
-        if text or picture:
-            self.store.add_item(text, picture, update_id)
+        if text or kind == "picture":
+            self.store.add_item(text, self._picture(message), update_id)
             if not self.desk.many():
                 self._last_item = self._clock()
+
+    def _picture(self, message: dict) -> bytes | None:
+        if message.get("photo"):
+            return self.api.download(message["photo"][-1]["file_id"])  # The last size is the largest.
+        document = message.get("document", {})
+        if document.get("mime_type", "").startswith("image/"):
+            return self.api.download(document["file_id"])
+        return None
 
     # Work
     def _read(self, repo: str, only: int = 0) -> str:
@@ -372,38 +379,17 @@ class Bot:
             self._error = str(error)
             self._send(cards.FAILED.format(error=error))
             return "error"  # The messages are still in the inbox, so the bot asks for the repository again.
-        self._made = self._show_read(numbers, warnings)
-        return "" if numbers else "nothing"
-
-    def _show_read(self, numbers: list[int], warnings: list[str]) -> int:
-        """Show the result of a reading. Return the first draft that is not joined to a different task, or 0."""
         if not numbers:
             self._send(cards.NOTHING)
         joined = [number for number in numbers if self.store.draft(number)["state"] == "duplicate"]
-        new = [number for number in numbers if number not in joined]
-        for number in new:
-            self._send_card(number)
+        for number in numbers:
+            if number not in joined:
+                self._send_card(number)
+                self._made = self._made or number
         self._show_joined(joined)
         if warnings:
             self._send("\n".join([cards.CHECK, *[f"• {line}" for line in warnings]]))
-        return new[0] if new else 0
-
-    def _hear_requesters(self) -> None:
-        """Read the messages of the requesters as drafts for the owner, and send the open questions back."""
-        if self.requesters is None:
-            return
-        for person in self.requesters.ready():
-            try:
-                with self._working("", "read"), self._ask.work(f"requester:{person['id']}"):
-                    if person["repo"] not in self.configs:
-                        raise RepoError(cards.NO_REPO)
-                    numbers, warnings = pipeline.run(self.store, self.configs[person["repo"]], self._ask, requester=person)
-            except (ClaudeError, RepoError) as error:
-                self.requesters.not_read(person, error)
-                continue
-            self.requesters.was_read(person, len(numbers))
-            self._show_read(numbers, warnings)
-        self.requesters.ask()
+        return "" if numbers else "nothing"
 
     def _find_repeats(self) -> None:
         """Compare all open tasks. Send a message only for a result."""
@@ -509,7 +495,7 @@ class Bot:
             if not refused:
                 self._list_repos()
             return
-        if action in SLOW + ("inbox", "move", "choose", "go", "web", "notion", "clear", "forms", "todraft", "qsend", "qsendall", "people", "talkweb", "talkfix") + NEXT_WORK:
+        if action in SLOW + ("inbox", "move", "choose", "go", "web", "notion", "clear", "forms", "todraft", "qsend", "qsendall", "talkweb", "talkfix") + NEXT_WORK:
             self._reply(query)  # Answer first. Telegram shows an error on the phone when the answer comes late.
         if action == "inbox":
             self._read(value)
@@ -534,15 +520,7 @@ class Bot:
         elif action == "todraft":
             self._answer_of_inbox(int(value))
         elif action == "qsend":
-            key, _, mark = value.partition(":")
-            answers = questions.given(self.store, key)
-            if not answers or cards.mark_of({key: answers}) == mark:
-                self._send_answers(key, answers)
-            else:  # A requester can answer after the owner saw the list.
-                self._send(cards.CHANGED)
-                self.desk.show_answers(key)
-        elif action == "people":
-            self.requesters.button(value, list(self.configs))
+            self._send_answers(value, questions.given(self.store, value))
         elif action == "qsendall":
             ready = gather.ready(gather.with_answers(self.store))
             if ready and cards.mark_of(ready) == value:

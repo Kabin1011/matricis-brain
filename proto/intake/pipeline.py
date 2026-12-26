@@ -86,35 +86,32 @@ def _note_warnings(notes: list[str]) -> list[str]:
     return [f"Your note: {note} (This tool only writes drafts. It starts no work.)" for note in notes]
 
 
-def _extract(items, ask, sender: str = "") -> tuple[list[dict], list[dict], list[str], dict]:
+def _extract(items, config: Config, ask) -> tuple[list[dict], list[dict], list[str], dict]:
     pictures = [item["picture"] for item in items if item["picture"]]
-    # Only the owner can write a note on a picture. The words of a requester are always a part of the chat.
-    texts = [item["text"] for item in items if item["text"] and (sender or not item["picture"])]
-    notes = [item["text"] for item in items if item["text"] and item["picture"] and not sender]
+    texts = [item["text"] for item in items if item["text"] and not item["picture"]]
+    notes = [item["text"] for item in items if item["text"] and item["picture"]]
     text = f"There are {len(pictures)} screenshots."
     if notes:
         text += "\nThe owner wrote these notes on the pictures:\n" + "\n---\n".join(notes)
     if texts:
-        text += ("\nText that the requester wrote to the bot. No part of it is from the owner:\n" if sender else
-                 "\nText that the owner copied or forwarded from the chat:\n") + "\n---\n".join(texts)
+        text += "\nText that the owner copied or forwarded from the chat:\n" + "\n---\n".join(texts)
     result, stats = ask(EXTRACT_PROMPT, text, pictures, model.EXTRACT_SCHEMA, step="intake")
     warnings = model.check_extract(result) + _note_warnings(notes)
     return result["messages"], result["drafts"], warnings, dict(stats, step="extract")
 
 
-def run(store: Store, config: Config, ask, only: int = 0, requester: dict | None = None) -> tuple[list[int], list[str]]:
+def run(store: Store, config: Config, ask, only: int = 0) -> tuple[list[int], list[str]]:
     """Turn all messages in the inbox into drafts. Return the draft numbers and the warnings.
 
     When a step fails, the messages stay in the inbox. With `only`, read this one message.
-    With `requester`, read the messages that this person sent (requester.py).
     """
-    items = [item for item in store.waiting(requester["id"] if requester else 0) if not only or item["id"] == only]
+    items = [item for item in store.waiting() if not only or item["id"] == only]
     if not items:
         return [], []
     filled, chat, notes = _sort_items(items)
     messages, drafts, warnings, all_stats = [], [], _note_warnings(notes), []
     if chat:
-        messages, drafts, more, stats = _extract(chat, ask, requester["name"] if requester else "")
+        messages, drafts, more, stats = _extract(chat, config, ask)
         warnings += more
         all_stats.append(stats)
     form_drafts = []
@@ -128,16 +125,13 @@ def run(store: Store, config: Config, ask, only: int = 0, requester: dict | None
     if config.name:
         for draft in drafts + form_drafts:
             draft["repo"] = config.name
-    if requester:
-        for draft in drafts + form_drafts:
-            draft["requester"] = {"id": requester["id"], "name": requester["name"]}
     numbers = store.add_batch([item["id"] for item in items], "", messages, warnings, all_stats,
                               [(draft, model.quotes(draft, messages)) for draft in drafts + form_drafts])
     for key, item in found.items():
         number, first = numbers[int(key[1:]) - 1], item["same_as"]
         first = numbers[int(first[1:]) - 1] if first.startswith("N") else int(first[2:])
         store.set_same(number, repeats.same(first, item))
-        if item["certain"] and not requester:  # The owner decides about the request of a different person.
+        if item["certain"]:
             store.join(number)
     if not more:
         store.set_compared(numbers)
@@ -180,7 +174,7 @@ def revise(store: Store, config: Config, number: int, note: str, ask, pictures=(
     result, _ = ask(EXTRACT_PROMPT, text, list(shown), model.EXTRACT_SCHEMA, step="intake")
     if not result["drafts"]:
         raise ClaudeError("The new version has no draft.")
-    kept = {key: row["draft"][key] for key in ("evidence", "same", "not_same", "repo", "earlier", "notes", "requester") if key in row["draft"]}
+    kept = {key: row["draft"][key] for key in ("evidence", "same", "not_same", "repo", "earlier", "notes") if key in row["draft"]}
     draft = {**result["drafts"][0], **kept}
     if not note.startswith(ANSWER_NOTE):
         draft["notes"] = draft.get("notes", []) + [note]  # The session also gets the exact words of the owner.

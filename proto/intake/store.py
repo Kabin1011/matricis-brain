@@ -4,7 +4,6 @@ The data is private. It stays in %USERPROFILE%\\.matricis\\intake, never in a re
 """
 from __future__ import annotations
 
-import contextlib
 import json
 import sqlite3
 import time
@@ -15,7 +14,7 @@ import model
 _SCHEMA = """
 CREATE TABLE IF NOT EXISTS item(
   id INTEGER PRIMARY KEY, update_id INTEGER UNIQUE, text TEXT NOT NULL, picture BLOB,
-  received REAL NOT NULL, batch INTEGER, requester INTEGER NOT NULL DEFAULT 0);
+  received REAL NOT NULL, batch INTEGER);
 CREATE TABLE IF NOT EXISTS batch(
   id INTEGER PRIMARY KEY, created REAL NOT NULL, commit_id TEXT, messages TEXT NOT NULL,
   warnings TEXT NOT NULL, stats TEXT NOT NULL);
@@ -51,9 +50,6 @@ class Store:
         self.db = sqlite3.connect(folder / "intake.db")
         self.db.row_factory = sqlite3.Row
         self.db.executescript(_SCHEMA)
-        if "requester" not in [column["name"] for column in self.db.execute("PRAGMA table_info(item)")]:  # Before D-055.
-            with self.db, contextlib.suppress(sqlite3.OperationalError):  # A different thread can add it first.
-                self.db.execute("ALTER TABLE item ADD COLUMN requester INTEGER NOT NULL DEFAULT 0")
         with self.db:  # A task from before D-045 that is not in a session has no size, or a size of the old plans, such as "S".
             for row in self.db.execute("SELECT id, body FROM draft WHERE state='draft' AND "
                                        "coalesce(json_extract(body,'$.size'),'') NOT IN ('small','medium','large')").fetchall():
@@ -104,23 +100,23 @@ class Store:
         with self.db:
             self.db.execute("DELETE FROM news WHERE id=?", (number,))
 
-    # Inbox. The messages of each requester (requester.py) are apart from the ones of the owner, who has the number 0.
-    def add_item(self, text: str, picture: bytes | None, update_id: int | None = None, requester: int = 0) -> bool:
+    # Inbox
+    def add_item(self, text: str, picture: bytes | None, update_id: int | None = None) -> bool:
         """Keep one message. Return False when the same update is in the store already."""
         with self.db:
             done = self.db.execute(
-                "INSERT OR IGNORE INTO item(update_id,text,picture,received,requester) VALUES(?,?,?,?,?)",
-                (update_id, text, picture, time.time(), requester))
+                "INSERT OR IGNORE INTO item(update_id,text,picture,received) VALUES(?,?,?,?)",
+                (update_id, text, picture, time.time()))
         return done.rowcount == 1
 
     def newest_item(self) -> int:
         return self.db.execute("SELECT coalesce(max(id),0) FROM item").fetchone()[0]
 
-    def waiting(self, requester: int = 0) -> list[sqlite3.Row]:
-        return self.db.execute("SELECT * FROM item WHERE batch IS NULL AND requester=? ORDER BY id", (requester,)).fetchall()
+    def waiting(self) -> list[sqlite3.Row]:
+        return self.db.execute("SELECT * FROM item WHERE batch IS NULL ORDER BY id").fetchall()
 
     def waiting_count(self) -> int:
-        return self.db.execute("SELECT count(*) FROM item WHERE batch IS NULL AND requester=0").fetchone()[0]
+        return self.db.execute("SELECT count(*) FROM item WHERE batch IS NULL").fetchone()[0]
 
     def close_items(self, items: list[int], batch: int | None = 0) -> None:
         """Take messages out of the inbox. Batch 0 is for messages that gave no draft. None puts them back."""
