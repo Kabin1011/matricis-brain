@@ -131,9 +131,14 @@ def _repo(source: dict) -> str:
     return f" · {escape(source['repo'])}" if source.get("repo") else ""
 
 
+def _from(draft: dict) -> str:
+    """Return the name of the person who sent the request directly to the bot (requester.py)."""
+    return f" · từ {escape(draft['requester']['name'])}" if "requester" in draft else ""
+
+
 def _card(row: dict, scale: float) -> str:
     draft = row["draft"]
-    head = f"<b>{row['id']} · {TYPE[draft['type']]}{_repo(draft)}</b>"
+    head = f"<b>{row['id']} · {TYPE[draft['type']]}{_repo(draft)}{_from(draft)}</b>"
     if row["state"] in STATE:
         head = f"<b>[{STATE[row['state']]}]</b> {head}"
     ask = [("(chặn việc) " if item["blocking"] else "") + item["text"] for item in draft["questions"]]
@@ -282,7 +287,8 @@ GIVEN = {open_questions.DECIDE: "Để tôi tự quyết, và ghi lại lựa ch
 
 
 def _given(answer: dict) -> str:
-    return GIVEN.get(answer["kind"], answer["text"])
+    """Return an answer. The owner must see when a requester gave it."""
+    return (f"{answer['by']}: " if answer.get("by") else "") + GIVEN.get(answer["kind"], answer["text"])
 
 
 def question(row: dict, key: str, index: int, answers: dict[int, dict]) -> tuple[str, dict]:
@@ -297,7 +303,7 @@ def question(row: dict, key: str, index: int, answers: dict[int, dict]) -> tuple
         lines.append(f"Vì sao cần: {escape(_cut(item['why'], 300))}")
     lines += ["", *[f"{number}. {escape(option)}" for number, option in enumerate(options, 1)]] if options else []
     if index in answers:
-        lines += ["", f"Bạn đã chọn: {escape(_cut(_given(answers[index]), 500))}"]
+        lines += ["", f"Đã chọn: {escape(_cut(_given(answers[index]), 500))}"]
     lines += ["", "Muốn tự viết: bấm Type answer, hoặc reply vào tin này."]
     keys = [[_button(_cut(f"{number}. {option}", 48), "qpick", f"{key}:{index}:{number - 1}")] for number, option in enumerate(options, 1)]
     keys.append([_button("Type answer", "qtype", f"{key}:{index}")] + ([] if form else [_button("You decide", "qpick", f"{key}:{index}:{open_questions.DECIDE}")])
@@ -310,13 +316,13 @@ def question(row: dict, key: str, index: int, answers: dict[int, dict]) -> tuple
 def answers_card(row: dict, key: str, answers: dict[int, dict]) -> tuple[str, dict]:
     """Return the HTML and the buttons of the list of answers. Nothing changes before the owner sends them."""
     items = board.questions(row)
-    lines = [f"<b>{row['id']} · Câu trả lời của bạn</b>"]
+    lines = [f"<b>{row['id']} · Câu trả lời đang chờ gửi</b>"]
     for index, item in enumerate(items):
         lines += ["", escape(_cut(item["text"], 200)), f"<b>{escape(_cut(_given(answers[index]), 300)) if index in answers else 'Chưa trả lời'}</b>"]
     kinds = {answer["kind"] for answer in answers.values()}
     keys = []
     if kinds - {open_questions.REQUESTER}:
-        keys.append([_button("Send answers", "qsend", key)])
+        keys.append([_button("Send answers", "qsend", f"{key}:{mark_of({key: answers})}")])
     if open_questions.REQUESTER in kinds:
         keys.append([_button("Questions for requester", "qcopy", key)])
     keys.append([_button("Back", "q", f"{key}:{len(items) - 1}"), _button("Answers of all tasks", "qreview", 0)])
@@ -451,7 +457,7 @@ def repo_list(rows: list[dict]) -> str:
 
 
 def help_buttons() -> dict:
-    return {"inline_keyboard": [[_button("Forms for requester", "forms", 0)]]}
+    return {"inline_keyboard": [[_button("Forms for requester", "forms", 0), _button("Requesters", "people", "list")]]}
 
 
 def repo_list_buttons(rows: list[dict]) -> dict:

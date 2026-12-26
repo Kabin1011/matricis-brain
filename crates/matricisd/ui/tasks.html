@@ -858,7 +858,7 @@ function questionFields(list) {
     together.box = el("section", { class: "ask", "aria-label": "Questions" }, tasks.map(items => [
       el("h4", null, items[0].id + ": " + items[0].title), items.map(item => {
         const row = answerRow(item, item.n + ". " + (item.form ? "Empty field: " : "") + item.text, item.form, text => { if (text === null) delete together.picked[item.n]; else together.picked[item.n] = text; redraw(); });
-        together.rows[item.n] = row;
+        together.rows[item.n] = row; row.box.append(row.from = el("small", { class: "muted" }));
         // A closed number can come back with a new question. Then the old answer must not stay.
         if (old && item.n in old.picked && old.texts[item.n] === item.text) { together.picked[item.n] = old.picked[item.n]; together.seen[item.n] = old.seen[item.n]; row.set(old.picked[item.n]); }
         else if (back && !back.waits && back.asked[item.n] === item.text) { together.picked[item.n] = back.answers[item.n]; row.set(back.answers[item.n]); }
@@ -868,6 +868,7 @@ function questionFields(list) {
   // A new answer of the bot or of the phone replaces the one in the field.
   for (const item of list) {
     const text = waitsFor(item), mark = JSON.stringify(item.given);
+    together.rows[item.n].from.textContent = item.given && item.given.by ? "Answer from " + item.given.by + ". Not sent yet." : "";
     if (mark === (together.seen[item.n] || "null")) continue;
     together.seen[item.n] = mark; together.rows[item.n].set(text);
     if (text === null) delete together.picked[item.n]; else together.picked[item.n] = text;
@@ -914,6 +915,7 @@ function drawDetail(task) {
   if (task.kind) { drawErrand(task); return; }
   const draft = task.draft || {};
   const facts = [[TYPE_ICONS[task.type] || "box", TYPES[task.type] || "Unknown"], ["clock", "Changed " + when(task.changed)]];
+  if (draft.requester) facts.push(["note", "Sent by " + draft.requester.name]);
   if (SIZES[task.size] && (task.state === "draft" || task.state === "working")) facts.push(["chip", SIZES[task.size]]);
   drawPanel(task, note => [
     el("h3", null, task.title),
