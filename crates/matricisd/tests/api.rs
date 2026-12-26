@@ -221,8 +221,9 @@ async fn two_sessions_block_and_release() {
     assert_eq!(b["action"], "deny");
     assert_eq!(
         b["reason"],
-        "Matricis: src/a.rs is claimed by another live session (claude_code:A, task: none declared). \
-         Use a different file, wait, or ask the owner to release it."
+        "Matricis: src/a.rs is claimed by another live session (claude_code:A). Use a different file, or wait. \
+         The file is free when that session ends, 60 minutes after its last event, or \
+         120 minutes after its last write to the file. This is also true in a different git worktree."
     );
 
     // B reads the same file: no block for a read tool.

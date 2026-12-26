@@ -805,6 +805,11 @@ const RESULT_MARKS = { met: ["check", "good", "Met"], "not met": ["cross", "fail
 const checkRuns = task => Boolean(task.verify && task.verify.state === "runs");
 // The check of a conclusion without a change of code.
 const DOUBTS = { ...CHECKS, runs: ["clock", "", "An independent session examines the conclusion."], passed: ["check", "good", "The independent check found nothing against the conclusion."], failed: ["alert", "fail", "The independent check says that the conclusion can be wrong."] };
+// The check found no fault, but could not confirm all points. Then "passed" says too much.
+const notConfirmed = check => {
+  const items = many(check && check.items), open = items.filter(item => item.result !== "met").length;
+  return check && check.state === "passed" && open ? "The independent check found no fault, but it did not confirm " + open + " of " + items.length + (check.code === false ? " points." : " requirements.") : "";
+};
 // What a person must do before the request is met. The session keeps this list, and the bot counts the commits with git (verify.py).
 const openActions = task => many(task.verify && task.verify.waits);
 const canPush = task => Boolean(task.verify) && task.verify.commits !== 0 && !checkRuns(task) && task.session.stage !== "plan";
@@ -816,7 +821,7 @@ function nextStep(task) {
   const check = task.verify, actions = openActions(task), first = now.state === "closed" ? "select Open again, then " : "", select = first || "select ";
   const again = "If it is still there, or if you are not sure, " + select + "Check again. Claude Code then looks and says what is left.";
   if (check && check.state === "failed") return { title: "Read the faults", text: "The independent check found faults. Read them below, then " + first + "write to Claude Code what to do." + (canPush(task) ? " Select Push only if you accept the faults." : "") };
-  if (canPush(task)) return { title: "Decide about the push", text: (check.state === "passed" ? "The independent check passed." : "The independent check did not end correctly, so read the report.") + (actions.length ? " Look at the open actions below first, because one can come before the push." : "") + " If you agree, " + select + "Push. After the push, this box says what is left." };
+  if (canPush(task)) return { title: "Decide about the push", text: (notConfirmed(check) ? notConfirmed(check) + " Read them below first." : check.state === "passed" ? "The independent check passed." : "The independent check did not end correctly, so read the report.") + (actions.length ? " Look at the open actions below first, because one can come before the push." : "") + " If you agree, " + select + "Push. After the push, this box says what is left." };
   if (actions.length) return { title: "What to do now", actions, text: "If the problem is then gone, select Done.\n" + again + "\nIf nobody will do this, select Reject." };
   if (check) return { title: "Look at the result, then select Done", done: true, text: "No action is open. If something is not correct, " + first + "write it to Claude Code." };
   return { title: "Read the report, then decide", done: true, text: "This session kept no list of open actions.\nIf the problem is gone, select Done.\n" + again };
@@ -830,7 +835,7 @@ function stepBox(step) {
 const isPush = ask => ask.kind === "permission" && /\bgit\b[\s\S]*\bpush\b|\bgh\s+pr\s+merge\b/.test(ask.text);
 // The result of the independent check. The owner sees it before a push.
 function checkOf(task) {
-  const check = task.verify, step = nextStep(task), actions = step && step.actions ? [] : openActions(task), [mark, style, text] = check && (check.code === false ? DOUBTS : CHECKS)[check.state] || ["question", "maybe", check || isPush(task.session.ask) ? "Not checked by an independent session." : "The session reported no commit, so there is nothing to push."];
+  const check = task.verify, step = nextStep(task), actions = step && step.actions ? [] : openActions(task), [mark, style, text] = notConfirmed(check) ? ["question", "maybe", notConfirmed(check)] : check && (check.code === false ? DOUBTS : CHECKS)[check.state] || ["question", "maybe", check || isPush(task.session.ask) ? "Not checked by an independent session." : "The session reported no commit, so there is nothing to push."];
   return el("div", { class: "cards" }, check && check.now ? card("file", "", "Where the task is", check.now) : null,
     actions.map(item => card("box", "", actionText(item), item.seen ? "Done when: " + item.seen : "")),
     card(mark, style, text, check && check.summary), many(check && check.items).map(item => {

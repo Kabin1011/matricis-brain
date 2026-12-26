@@ -21,6 +21,7 @@ import handoff
 import pipeline
 import questions
 import repo
+import sessions
 import talk
 import telegram
 from desk import Desk, command
@@ -119,10 +120,33 @@ class ListTests(TalkBase):
             self.send(text)
             self.assertIn("Cần bạn:\n• T-0001, 2 câu hỏi chờ bạn: Old page\n• T-0002, sẵn sàng để làm: Slow clock", self.texts()[-1])
         rows = self.last()["reply_markup"]["inline_keyboard"]
-        self.assertEqual([[key["text"] for key in row] for row in rows], [["Answer: T-0001 Old page"], ["Start: T-0002 Slow clock"]])
-        self.assertEqual((self.keys(), self.store.waiting_count(), self.ask.calls), (["card:d1", "card:d2"], 0, []))
+        self.assertEqual([[key["text"] for key in row] for row in rows],
+                         [["All 2 questions in one list"], ["Answer: T-0001 Old page"], ["Start: T-0002 Slow clock"]])
+        self.assertEqual((self.keys(), self.store.waiting_count(), self.ask.calls), (["qlist:0", "card:d1", "card:d2"], 0, []))
         self.tap("card:d1")
         self.assertEqual(self.keys()[:2], ["q:d1:0", "open:1"])
+
+    def test_session_that_waits_for_the_owner_is_first(self):
+        for _ in range(3):
+            self.task(draft())
+        with self.store.db as db:
+            db.execute("UPDATE draft SET state='working' WHERE id > 1")
+            db.execute("UPDATE draft SET body=json_set(body, '$.verify', json(?)) WHERE id = 3",
+                       [json.dumps({"state": "passed", "now": "The plan is ready.", "commits": 0, "waits": [], "mark": "x"})])
+        app = {"T-0002": {"column": "working", "note": "Claude Code works."}, "T-0003": {"column": "waiting", "note": "The plan waits for your approval."}}
+        with mock.patch.object(sessions, "states", lambda: app):
+            self.send("/tasks")
+            seen = talk.overview(self.store, ["T-0003"], ["web"], "")
+        text = self.last()["text"]
+        self.assertIn("Cần bạn:\n• T-0003, Claude Code chờ bạn (The plan waits for your approval): ", text)
+        self.assertLess(text.index("T-0003"), text.index("T-0001"))
+        self.assertIn("Đang làm:\n• T-0002, đang mở trong Claude Code (Claude Code works): ", text)
+        found = {item["id"]: item for item in seen["open"]}
+        self.assertEqual({name: item.get("session_now") for name, item in found.items()},
+                         {"T-0001": None, "T-0002": "Claude Code works.", "T-0003": "The plan waits for your approval."})
+        self.assertEqual(found["T-0003"]["details"]["record_and_check"], {"now": "The plan is ready.", "state": "passed"})
+        # Without the daemon, the answer must not guess.
+        self.assertIn("Not known", talk.overview(self.store, [], ["web"], "")["open"][-1]["session_now"])
 
     def test_long_list_has_pages_in_one_message(self):
         self.task(*[draft(f"Task {number}", questions=[]) for number in range(1, 12)])
@@ -137,7 +161,7 @@ class ListTests(TalkBase):
 
     def test_finished_tasks_come_last_and_need_nothing(self):
         self.task(draft("Old page", questions=[]), draft("New", questions=[]))
-        self.store.start_work(1, "s")
+        self.store.start_work(1, "s", "small")
         self.assertEqual([(item["id"], item["next"]) for item in board.open_work(self.store)], [("T-0002", "open"), ("T-0001", "in_session")])
         self.store.decide(1, "done")
         self.assertEqual([(item["id"], item["next"]) for item in board.open_work(self.store)], [("T-0002", "open")])
@@ -237,7 +261,7 @@ def said(number, quote, text="", option=0, you_decide=False):
     return {"number": number, "option": option, "you_decide": you_decide, "text": text, "quote": quote}
 
 
-class ListTests(TalkBase):
+class QuestionListTests(TalkBase):
     """All open questions in one list, and one reply for them."""
 
     def setUp(self):

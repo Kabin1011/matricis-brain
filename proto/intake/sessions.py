@@ -73,15 +73,24 @@ def from_app(store: Store, line: str) -> bool:
     return True
 
 
+def states() -> dict[str, dict]:
+    """Return what the app shows now for each task: its column, and one line. Return {} when the daemon does not answer."""
+    return {item["id"]: {"column": item["column"], "note": item["note"]} for item in _read("/v0/ui/tasks", "tasks") or []}
+
+
 def waiting() -> list[dict] | None:
     """Return all that waits for the owner. Return None when the daemon does not answer."""
+    return _read("/v0/ui/asks", "asks")
+
+
+def _read(path: str, name: str) -> list[dict] | None:
     if not _link:
         return None
-    request = urllib.request.Request(_link["url"] + "/v0/ui/asks", headers={"Authorization": "Bearer " + _link["token"]})
+    request = urllib.request.Request(_link["url"] + path, headers={"Authorization": "Bearer " + _link["token"]})
     try:
         # A proxy of the owner is not for an address on this computer.
         with urllib.request.build_opener(urllib.request.ProxyHandler({})).open(request, timeout=3) as reply:
-            return json.load(reply)["asks"]
+            return json.load(reply)[name]
     except (urllib.error.URLError, OSError, ValueError, KeyError):
         return None
 
