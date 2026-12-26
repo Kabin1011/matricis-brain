@@ -18,7 +18,8 @@ def value(args, name):
 
 class Commands(unittest.TestCase):
     def make(self, tool, write):
-        with tempfile.TemporaryDirectory() as folder, mock.patch.object(pipe, "claude", lambda: "claude"):
+        with (tempfile.TemporaryDirectory() as folder, mock.patch.object(pipe, "claude", lambda: "claude"),
+              mock.patch.object(pipe, "LC", Path(folder))):
             args, env = pipe.command(tool, "sonnet", write, BANK, Path(folder))
             settings = json.loads(Path(value(args, "--settings")).read_text()) if "--settings" in args else {}
             servers = json.loads(Path(value(args, "--mcp-config")).read_text())["mcpServers"]

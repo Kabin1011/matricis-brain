@@ -154,6 +154,10 @@ def command(tool: str, model: str, write: bool, bank: dict, place: Path) -> tupl
     servers, env, more = {}, dict(os.environ, ENABLE_TOOL_SEARCH="false", MATRICIS_ROUTE_INJECT="0"), []
     for name in NO_CLOUD:
         env.pop(name, None)
+    # The hook of Matricis stops a write to a file that a different session changed, also in a different worktree (D-006).
+    # The arms change the same files at the same time. With an empty folder the hook finds no daemon and permits all.
+    env["MATRICIS_HOME"] = str(LC / "no-matricis")
+    (LC / "no-matricis").mkdir(parents=True, exist_ok=True)
     if bank.get("effort"):
         env["CLAUDE_CODE_EFFORT_LEVEL"] = bank["effort"]
     if tool != "none":
