@@ -2,8 +2,8 @@
 
 Arms: off (route off), on (route on: MCP tool and injection), lean (route off and a lean
 agent profile: 6 built-in tools, no skills or slash commands, dynamic prompt sections in
-the first user message for cache reuse across worktrees). The coordination hooks stay
-active in all arms.
+the first user message for cache reuse across worktrees), leancg (lean plus the CodeGraph
+MCP server, with an index of the base commit in each worktree). The coordination hooks stay active in all arms.
 
 Each run of a task and an arm gets its own git worktree of the target repo. The agent is
 `claude -p` with stream-json output. After the agent stops, a hidden acceptance test is
@@ -13,10 +13,12 @@ Private data (task bank, hidden tests, transcripts, results) stays in
 %USERPROFILE%\\.matricis\\ab. This file holds no task text. Standard library only.
 
 Usage:
-  python bench/ab/ab.py validate                      # hidden tests must fail on the base commit
+  python bench/ab/ab.py validate [--tasks T01,T02]    # hidden tests must fail on the base commit
   python bench/ab/ab.py run --run R1 [--tasks T01,T02] [--arms off,on] [--model sonnet]
   python bench/ab/ab.py parallel --run P1 [--briefs W1,W2,W3] [--arm on]
   python bench/ab/ab.py report --run R1 [--arms off,on]
+  python bench/ab/ab.py run --run C1 --arms lean,leancg --reps 3   # start again to continue after a stop
+  python bench/ab/ab.py compare --run C1 --arms lean,leancg        # mean of the repetitions, with a 95% interval
   python bench/ab/ab.py clean --run R1                # remove the worktrees and branches of a run
 """
 
@@ -25,7 +27,9 @@ from __future__ import annotations
 import argparse
 import json
 import os
+import random
 import shutil
+import sqlite3
 import subprocess
 import sys
 import time
@@ -36,19 +40,31 @@ TASKS_FILE = HOME / "tasks" / "tasks.json"
 HIDDEN_DIR = HOME / "tasks" / "hidden"
 WT_ROOT = HOME / "wt"
 RESULTS = HOME / "results"
+INDEX_ROOT = HOME / "index"
+MODULES: Path | None = None  # tasks.json "modules" sets a node_modules folder for the base commit
 HIDDEN_REL = "__ab__"  # tasks.json "hidden_rel" sets the folder in the target repo
 EDIT_TOOLS = {"Edit", "Write", "MultiEdit", "NotebookEdit"}
 ROUTE_TOOL = "mcp__matricis__matricis_route"
 LEAN_TOOLS = "Bash,Edit,Glob,Grep,Read,Write"
 LEAN_FLAGS = ["--tools", LEAN_TOOLS, "--disable-slash-commands", "--exclude-dynamic-system-prompt-sections"]
+LEAN_ARMS = {"lean", "leancg"}
+CG_ARM = "leancg"
+CG_PREFIX = "mcp__codegraph__"
+CG_ENV = {"CODEGRAPH_TELEMETRY": "0", "CODEGRAPH_NO_DAEMON": "1", "CODEGRAPH_NO_UPDATE_CHECK": "1"}
+CG_DIR = ".codegraph"
+CG_DB = "codegraph.db"
 AGENT_TIMEOUT_S = 20 * 60
 TEST_TIMEOUT_S = 10 * 60
 
 
 def load_bank() -> dict:
-    global HIDDEN_REL
+    global HIDDEN_REL, MODULES
     bank = json.loads(TASKS_FILE.read_text(encoding="utf-8"))
     HIDDEN_REL = bank.get("hidden_rel", HIDDEN_REL)
+    if bank.get("modules"):
+        MODULES = Path(bank["modules"])
+        if not MODULES.is_dir():
+            raise SystemExit(f"no folder {MODULES}")
     return bank
 
 
@@ -75,7 +91,7 @@ def make_worktree(repo: Path, base: str, run: str, name: str) -> Path:
         raise SystemExit(f"worktree exists: {wt}. Use a new --run name or run clean.")
     wt.parent.mkdir(parents=True, exist_ok=True)
     sh(["git", "-C", str(repo), "worktree", "add", "-q", "-b", branch, str(wt), base])
-    modules = repo / "node_modules"
+    modules = MODULES or repo / "node_modules"
     if modules.is_dir():
         # A junction gives the worktree the same dependencies without a copy.
         sh(["cmd", "/c", "mklink", "/J", str(wt / "node_modules"), str(modules)])
@@ -89,7 +105,7 @@ def changed_files(wt: Path) -> list[str]:
         path = line[3:].strip().strip('"').replace("\\", "/")
         if " -> " in path:
             path = path.split(" -> ", 1)[1]
-        if path.startswith(HIDDEN_REL) or path.startswith("node_modules"):
+        if path.startswith((HIDDEN_REL, "node_modules", CG_DIR + "/")):
             continue
         files.append(path)
     return sorted(files)
@@ -97,8 +113,50 @@ def changed_files(wt: Path) -> list[str]:
 
 def full_diff(wt: Path) -> str:
     """Diff of tracked and new files against the base commit."""
-    sh(["git", "-C", str(wt), "add", "-A", "-N", "."], check=False)
-    return sh(["git", "-C", str(wt), "diff"], check=False).stdout
+    skip = [f":(exclude){CG_DIR}", ":(exclude)node_modules"]
+    sh(["git", "-C", str(wt), "add", "-A", "-N", "--", ".", *skip], check=False)
+    return sh(["git", "-C", str(wt), "diff", "--", ".", *skip], check=False).stdout
+
+
+def restore_index(saved: Path, wt: Path) -> None:
+    """Copy a saved index into a worktree of the same commit.
+
+    CodeGraph compares the time of a file with the time in the index, and gives less detail when they
+    are different. So each file gets the time that the index has. The content is the same.
+    """
+    shutil.copytree(saved, wt / CG_DIR)
+    db = sqlite3.connect(wt / CG_DIR / CG_DB)
+    try:
+        times = db.execute("select path, modified_at from files").fetchall()
+    finally:
+        db.close()
+    for rel, ms in times:
+        # The floor of the milliseconds must stay the same.
+        ns = int(ms) * 1_000_000 + 500_000
+        os.utime(wt / rel, ns=(ns, ns))
+
+
+def index_codegraph(wt: Path, base: str) -> tuple[float, bool]:
+    """Give one worktree its CodeGraph index. Return the build seconds, and True for a new build.
+
+    All worktrees have the same commit, so one build is sufficient for each commit and tool version.
+    The agent does not pay for this.
+    """
+    version = sh([which("codegraph"), "--version"], env={**os.environ, **CG_ENV}).stdout.strip()
+    saved = INDEX_ROOT / f"{base}-{version}"
+    note = saved / "build.json"
+    if note.is_file():
+        restore_index(saved / CG_DIR, wt)
+        return json.loads(note.read_text(encoding="utf-8"))["seconds"], False
+    started = time.time()
+    sh([which("codegraph"), "init", str(wt)], cwd=wt, timeout=15 * 60, env={**os.environ, **CG_ENV})
+    if not (wt / CG_DIR / CG_DB).is_file():
+        raise RuntimeError(f"no CodeGraph index in {wt}")
+    seconds = round(time.time() - started, 1)
+    shutil.rmtree(saved, ignore_errors=True)
+    shutil.copytree(wt / CG_DIR, saved / CG_DIR)
+    note.write_text(json.dumps({"seconds": seconds}), encoding="utf-8")  # last, so a stop leaves no half index
+    return seconds, True
 
 
 def run_hidden(wt: Path, task: dict) -> dict:
@@ -120,6 +178,11 @@ def parse_stream(path: Path) -> dict:
     tool_calls = 0
     before_edit = None
     route_calls = 0
+    cg_calls = 0
+    cg_empty = 0
+    cg_ids: set[str] = set()
+    cg_result_chars = 0
+    cg_listed = False
     edited: set[str] = set()
     names: list[str] = []
     result: dict = {}
@@ -128,7 +191,14 @@ def parse_stream(path: Path) -> dict:
             item = json.loads(line)
         except json.JSONDecodeError:
             continue
-        if item.get("type") == "assistant":
+        if item.get("type") == "system" and item.get("subtype") == "init":
+            cg_listed = any(str(t).startswith(CG_PREFIX) for t in item.get("tools") or [])
+        elif item.get("type") == "user":
+            content = item.get("message", {}).get("content")
+            for block in content if isinstance(content, list) else []:
+                if block.get("type") == "tool_result" and block.get("tool_use_id") in cg_ids:
+                    cg_result_chars += len(json.dumps(block.get("content"), ensure_ascii=False))
+        elif item.get("type") == "assistant":
             for block in item.get("message", {}).get("content", []) or []:
                 if block.get("type") != "tool_use":
                     continue
@@ -136,6 +206,10 @@ def parse_stream(path: Path) -> dict:
                 names.append(name)
                 if name == ROUTE_TOOL:
                     route_calls += 1
+                if name.startswith(CG_PREFIX):
+                    cg_calls += 1
+                    cg_empty += not block.get("input")
+                    cg_ids.add(block.get("id", ""))
                 if name in EDIT_TOOLS:
                     if before_edit is None:
                         before_edit = tool_calls
@@ -153,6 +227,10 @@ def parse_stream(path: Path) -> dict:
         "tool_calls_before_first_edit": before_edit if before_edit is not None else tool_calls,
         "edited_any": before_edit is not None,
         "route_calls": route_calls,
+        "cg_listed": cg_listed,
+        "cg_calls": cg_calls,
+        "cg_empty_calls": cg_empty,
+        "cg_result_chars": cg_result_chars,
         "tool_names": names,
         "tokens": tokens,
         "tokens_total": sum(tokens.values()),
@@ -162,6 +240,7 @@ def parse_stream(path: Path) -> dict:
         "duration_ms": result.get("duration_ms"),
         "is_error": result.get("is_error"),
         "subtype": result.get("subtype"),
+        "has_result": bool(result),
     }
 
 
@@ -169,6 +248,12 @@ def mcp_config(arm: str) -> str:
     if arm == "on":
         exe = shutil.which("matricis") or "matricis"
         servers = {"matricis": {"command": exe, "args": ["mcp"]}}
+    elif arm == CG_ARM:
+        exe = which("codegraph")
+        # npm installs a .cmd shim on Windows. A process cannot start it without cmd.
+        shim = ["cmd", "/c"] if exe.lower().endswith((".cmd", ".bat")) else []
+        command, *rest = [*shim, exe, "serve", "--mcp"]
+        servers = {"codegraph": {"command": command, "args": rest, "env": CG_ENV}}
     else:
         servers = {}
     path = HOME / f"mcp-{arm}.json"
@@ -181,14 +266,19 @@ def agent_command(arm: str, model: str) -> tuple[list[str], dict]:
                "Bash(npx vitest *)", "PowerShell(npx vitest *)"]
     if arm == "on":
         allowed.append(ROUTE_TOOL)
+    if arm == CG_ARM:
+        allowed.append(CG_PREFIX + "codegraph_explore")
     # The prompt goes through stdin. A .cmd shim cuts a command line at a newline.
     args = [which("claude"), "-p", "--model", model, "--output-format", "stream-json",
             "--verbose", "--max-turns", "60", "--permission-mode", "acceptEdits",
             "--strict-mcp-config", "--mcp-config", mcp_config(arm),
             "--allowedTools", ",".join(allowed)]
-    if arm == "lean":
+    if arm in LEAN_ARMS:
         args += LEAN_FLAGS
     env = dict(os.environ)
+    if arm in LEAN_ARMS:
+        # Load MCP tool schemas at the start. In M8 a deferred schema gave calls with empty input.
+        env["ENABLE_TOOL_SEARCH"] = "false"
     env["MATRICIS_ROUTE_INJECT"] = "1" if arm == "on" else "0"
     return args, env
 
@@ -210,6 +300,26 @@ def in_expected(files: list[str], expect: list[str]) -> bool:
     return bool(source) and all(any(f.startswith(d) for d in dirs) for f in source)
 
 
+def done_runs(out_file: Path) -> set[tuple]:
+    """Runs that are in the result file. A second start of the same command skips them."""
+    if not out_file.exists():
+        return set()
+    rows = [json.loads(l) for l in out_file.read_text(encoding="utf-8").splitlines() if l.strip()]
+    return {(r["task"], r["arm"], r.get("rep", 1)) for r in rows if "task" in r}
+
+
+def remove_worktree(repo: Path, run: str, name: str) -> None:
+    """Remove one worktree and its branch. The junction goes first, so its target stays."""
+    wt = WT_ROOT / run / name
+    if (wt / "node_modules").exists():
+        os.rmdir(wt / "node_modules")
+    sh(["git", "-C", str(repo), "worktree", "remove", "--force", str(wt)], check=False)
+    sh(["git", "-C", str(repo), "worktree", "prune"], check=False)
+    sh(["git", "-C", str(repo), "branch", "-D", f"ab/{run}/{name}"], check=False)
+    if wt.exists():
+        raise SystemExit(f"cannot remove {wt}")
+
+
 def cmd_run(ns: argparse.Namespace) -> None:
     bank = load_bank()
     repo = Path(bank["repo"])
@@ -217,40 +327,64 @@ def cmd_run(ns: argparse.Namespace) -> None:
     arms = ns.arms.split(",")
     RESULTS.mkdir(parents=True, exist_ok=True)
     out_file = RESULTS / f"{ns.run}.jsonl"
-    for task in bank["tasks"]:
-        if wanted and task["id"] not in wanted:
-            continue
-        order = arms if (int(task["id"][1:]) % 2 == 0 or len(arms) == 1) else list(reversed(arms))
-        for arm in order:
-            name = f"{task['id']}-{arm}"
-            print(f"[ab] {ns.run} {name} start", flush=True)
-            wt = make_worktree(repo, bank["base"], ns.run, name)
-            log = RESULTS / f"{ns.run}-{name}.stream.jsonl"
-            started = time.time()
-            code = run_agent(wt, task["prompt"] + bank.get("prompt_suffix", ""), arm, ns.model, log)
-            metrics = parse_stream(log)
-            files = changed_files(wt)
-            (RESULTS / f"{ns.run}-{name}.diff").write_text(full_diff(wt), encoding="utf-8")
-            score = run_hidden(wt, task)
-            row = {"run": ns.run, "task": task["id"], "arm": arm, "model": ns.model, "exit": code,
-                   "wall_s": round(time.time() - started, 1), "changed_files": files,
-                   "exact_file": all(e in files for e in task["expect"]),
-                   "correct_folder": in_expected(files, task["expect"]), **metrics, **score}
-            row.pop("tool_names", None)
-            with out_file.open("a", encoding="utf-8") as fh:
-                fh.write(json.dumps(row) + "\n")
-            print(f"[ab] {name} hidden={row['hidden_pass']} module={row['module_tests_pass']} "
-                  f"tokens={row['tokens_total']} uncached={row['tokens_uncached']} "
-                  f"cost={row['cost_usd']} before_edit={row['tool_calls_before_first_edit']} "
-                  f"route={row['route_calls']} folder={row['correct_folder']}", flush=True)
+    done = done_runs(out_file)
+    for rep in range(1, ns.reps + 1):
+        for task in bank["tasks"]:
+            if wanted and task["id"] not in wanted:
+                continue
+            # Change the arm order between tasks and repetitions. The time of day then affects all arms.
+            order = arms if (int(task["id"][1:]) + rep) % 2 else list(reversed(arms))
+            for arm in order:
+                if (task["id"], arm, rep) in done:
+                    continue
+                run_one(ns, bank, repo, task, arm, rep, out_file)
+
+
+def run_one(ns: argparse.Namespace, bank: dict, repo: Path, task: dict, arm: str, rep: int, out_file: Path) -> None:
+    name = f"{task['id']}-{arm}" + (f"-r{rep}" if ns.reps > 1 else "")
+    print(f"[ab] {ns.run} {name} start", flush=True)
+    if (WT_ROOT / ns.run / name).exists():  # an interrupted run
+        remove_worktree(repo, ns.run, name)
+    wt = make_worktree(repo, bank["base"], ns.run, name)
+    index_s, index_fresh = index_codegraph(wt, bank["base"]) if arm == CG_ARM else (0.0, False)
+    log = RESULTS / f"{ns.run}-{name}.stream.jsonl"
+    started = time.time()
+    code = run_agent(wt, task["prompt"] + bank.get("prompt_suffix", ""), arm, ns.model, log)
+    metrics = parse_stream(log)
+    # A usage limit or a login error is not a result. A timeout and the turn limit are results.
+    if code != -9 and (not metrics["has_result"] or metrics["subtype"] == "success" and metrics["is_error"]):
+        raise SystemExit(f"[ab] {name} did not run to the end (exit {code}). See {log}. "
+                         "Start the same command again to continue.")
+    if arm == CG_ARM and not metrics["cg_listed"]:
+        raise SystemExit(f"[ab] {name}: the agent did not get the CodeGraph tool. The run is not valid. See {log}.")
+    files = changed_files(wt)
+    (RESULTS / f"{ns.run}-{name}.diff").write_text(full_diff(wt), encoding="utf-8")
+    score = run_hidden(wt, task)
+    row = {"run": ns.run, "task": task["id"], "arm": arm, "rep": rep, "model": ns.model, "exit": code,
+           "wall_s": round(time.time() - started, 1), "index_s": index_s, "index_fresh": index_fresh,
+           "changed_files": files,
+           "exact_file": all(e in files for e in task["expect"]),
+           "missed_files": [e for e in task["expect"] if e not in files],
+           "correct_folder": in_expected(files, task["expect"]), **metrics, **score}
+    row.pop("tool_names", None)
+    with out_file.open("a", encoding="utf-8") as fh:
+        fh.write(json.dumps(row) + "\n")
+    print(f"[ab] {name} hidden={row['hidden_pass']} module={row['module_tests_pass']} "
+          f"tokens={row['tokens_total']} uncached={row['tokens_uncached']} "
+          f"cost={row['cost_usd']} before_edit={row['tool_calls_before_first_edit']} "
+          f"route={row['route_calls']} cg={row['cg_calls']} missed={len(row['missed_files'])}", flush=True)
 
 
 def cmd_validate(ns: argparse.Namespace) -> None:
     bank = load_bank()
     repo = Path(bank["repo"])
-    wt = make_worktree(repo, bank["base"], "validate", f"base-{int(time.time())}")
+    wanted = set(ns.tasks.split(",")) if ns.tasks else None
+    # The process id keeps the worktrees of parallel parts apart.
+    wt = make_worktree(repo, bank["base"], "validate", f"base-{int(time.time())}-{os.getpid()}")
     rows = []
     for task in bank["tasks"]:
+        if wanted and task["id"] not in wanted:
+            continue
         score = run_hidden(wt, task)
         rows.append((task["id"], score["hidden_pass"], score["module_tests_pass"]))
         print(f"[validate] {task['id']} hidden_pass_on_base={score['hidden_pass']} "
@@ -293,6 +427,78 @@ def cmd_report(ns: argparse.Namespace) -> None:
         print(f"{arm}: hidden pass {sum(p[idx]['hidden_pass'] for p in pairs)}/{len(pairs)}, "
               f"module pass {sum(p[idx]['module_tests_pass'] for p in pairs)}/{len(pairs)}, "
               f"correct folder {sum(p[idx]['correct_folder'] for p in pairs)}/{len(pairs)}")
+
+
+COMPARE_KEYS = ("cost_usd", "tokens_total", "tokens_uncached", "num_turns", "tool_calls",
+                "tool_calls_before_first_edit", "duration_ms")
+
+
+def saving(pairs: list[tuple[float, float]]) -> float:
+    """Part of the base sum that the test arm saves. Each pair is (base mean, test mean) of one task."""
+    base = sum(p[0] for p in pairs)
+    return (base - sum(p[1] for p in pairs)) / base if base else 0.0
+
+
+def interval(pairs: list[tuple[float, float]], rounds: int = 10000, seed: int = 1) -> tuple[float, float]:
+    """95% bootstrap interval of the saving. The tasks are the samples, not the single runs."""
+    rng = random.Random(seed)
+    values = sorted(saving(rng.choices(pairs, k=len(pairs))) for _ in range(rounds))
+    return values[int(rounds * 0.025)], values[int(rounds * 0.975) - 1]
+
+
+def compare_rows(rows: list[dict], base: str, test: str, groups: dict[str, str]) -> dict:
+    """Compare two arms. Use only tasks that have the same number of runs in each arm."""
+    by: dict[str, dict[str, list[dict]]] = {}
+    for r in rows:
+        if r.get("arm") in (base, test):
+            by.setdefault(r["task"], {}).setdefault(r["arm"], []).append(r)
+    full = {t: v for t, v in by.items() if len(v.get(base, [])) == len(v.get(test, []))}
+    out = {"dropped": sorted(set(by) - set(full)), "sets": {}}
+    names = {"all": sorted(full)}
+    for t in sorted(full):
+        names.setdefault(groups.get(t, "small"), []).append(t)
+    for label, tasks in names.items():
+        if not tasks:
+            continue
+        item: dict = {"tasks": len(tasks), "saving": {}, "arms": {}}
+        for key in COMPARE_KEYS:
+            pairs = [(mean([r[key] or 0 for r in full[t][base]]), mean([r[key] or 0 for r in full[t][test]]))
+                     for t in tasks]
+            item["saving"][key] = (saving(pairs), *interval(pairs))
+        for arm in (base, test):
+            runs = [r for t in tasks for r in full[t][arm]]
+            item["arms"][arm] = {
+                "runs": len(runs), "cost": sum(r["cost_usd"] or 0 for r in runs),
+                "no_cost": sum(r["cost_usd"] is None for r in runs),
+                "hidden_fail": sum(not r["hidden_pass"] for r in runs),
+                "module_fail": sum(not r["module_tests_pass"] for r in runs),
+                "missed_files": sum(len(r.get("missed_files", [])) for r in runs),
+                "cg_runs": sum(r.get("cg_calls", 0) > 0 for r in runs),
+                "cg_calls": sum(r.get("cg_calls", 0) for r in runs),
+                "cg_result_chars": sum(r.get("cg_result_chars", 0) for r in runs),
+                "index_s": mean([r.get("index_s", 0) for r in runs])}
+        out["sets"][label] = item
+    return out
+
+
+def cmd_compare(ns: argparse.Namespace) -> None:
+    lines = (RESULTS / f"{ns.run}.jsonl").read_text(encoding="utf-8").splitlines()
+    base, test = ns.arms.split(",")
+    groups = {t["id"]: t["group"] for t in load_bank()["tasks"] if t.get("group")}
+    result = compare_rows([json.loads(l) for l in lines if l.strip()], base, test, groups)
+    if result["dropped"]:
+        print(f"not complete, not used: {result['dropped']}")
+    for label, item in result["sets"].items():
+        print(f"== {label}: {item['tasks']} tasks. A positive saving means that {test} uses less.")
+        for key, (value, low, high) in item["saving"].items():
+            print(f"  {key:30} {value * 100:6.1f}%  [{low * 100:.1f}, {high * 100:.1f}]")
+        for arm, a in item["arms"].items():
+            print(f"  {arm}: " + " ".join(f"{k}={round(v, 3)}" for k, v in a.items()))
+    whole = result["sets"].get("all")
+    if whole:
+        cost = whole["saving"]["cost_usd"][0]
+        worse = whole["arms"][test]["hidden_fail"] > whole["arms"][base]["hidden_fail"]
+        print(f"stop rule (cost at least 10% lower, no more hidden failures): {'PASS' if cost >= 0.10 and not worse else 'FAIL'}")
 
 
 DENY_MARK = "claimed by another live session"
@@ -384,20 +590,22 @@ def main() -> None:
     p.add_argument("--tasks")
     p.add_argument("--arms", default="off,on")
     p.add_argument("--model", default="sonnet")
+    p.add_argument("--reps", type=int, default=1)
     pp = sub.add_parser("parallel")
     pp.add_argument("--run", required=True)
     pp.add_argument("--briefs", default="W1,W2,W3")
     pp.add_argument("--arm", default="on")
     pp.add_argument("--model", default="sonnet")
     pp.add_argument("--stagger", type=int, default=20)
-    sub.add_parser("validate")
-    for name in ("report", "clean"):
+    v = sub.add_parser("validate")
+    v.add_argument("--tasks")
+    for name in ("report", "compare", "clean"):
         q = sub.add_parser(name)
         q.add_argument("--run", required=True)
-        if name == "report":
+        if name != "clean":
             q.add_argument("--arms", default="off,on")
     ns = parser.parse_args()
-    {"run": cmd_run, "parallel": cmd_parallel, "validate": cmd_validate, "report": cmd_report, "clean": cmd_clean}[ns.cmd](ns)
+    {"run": cmd_run, "parallel": cmd_parallel, "validate": cmd_validate, "report": cmd_report, "compare": cmd_compare, "clean": cmd_clean}[ns.cmd](ns)
 
 
 if __name__ == "__main__":
