@@ -187,6 +187,7 @@ def command(tool: str, model: str, write: bool, bank: dict, place: Path) -> tupl
 def read_log(path: Path) -> dict:
     """Return the cost, the tokens, the tools and the size of the tool results of one session."""
     names, calls, sizes, result, listed = {}, collections.Counter(), collections.Counter(), {}, []
+    usage = collections.Counter()
     hours = minutes = 0
     seen = set()
     for line in path.read_text(encoding="utf-8", errors="replace").splitlines():
@@ -212,12 +213,12 @@ def read_log(path: Path) -> dict:
                 sizes[name] += len(json.dumps(part.get("content"), ensure_ascii=False))
                 calls["errors"] += bool(part.get("is_error"))
         if kind == "result":
-            result = item
-    usage = result.get("usage") or {}
+            result = item  # The cost is the total of the session. The tokens are those of one part, after a background command.
+            usage.update({key: value for key, value in (item.get("usage") or {}).items() if key.endswith("_tokens") and isinstance(value, int)})
     return {"cost": result.get("total_cost_usd") or 0.0, "text": str(result.get("result") or ""), "ok": bool(result) and not result.get("is_error"),
             "subtype": result.get("subtype"), "api_calls": len(seen), "seconds": round((result.get("duration_ms") or 0) / 1000, 1),
-            "output": usage.get("output_tokens", 0), "read": usage.get("cache_read_input_tokens", 0),
-            "write": usage.get("cache_creation_input_tokens", 0), "write_1h": hours, "write_5m": minutes,
+            "output": usage["output_tokens"], "read": usage["cache_read_input_tokens"],
+            "write": usage["cache_creation_input_tokens"], "write_1h": hours, "write_5m": minutes,
             "tools": dict(calls), "result_chars": dict(sizes), "lc_tools": sum(name.startswith("mcp__lean-ctx") for name in listed)}
 
 

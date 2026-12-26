@@ -40,6 +40,16 @@ class Commands(unittest.TestCase):
         self.assertNotIn("Grep", value(args, "--tools"))
 
 
+class Log(unittest.TestCase):
+    def test_the_tokens_of_all_results_count_and_the_cost_is_the_last_one(self):
+        lines = [{"type": "result", "total_cost_usd": cost, "usage": {"output_tokens": 5, "cache_read_input_tokens": 7}} for cost in (1.0, 1.5)]
+        with tempfile.TemporaryDirectory() as folder:
+            path = Path(folder, "log")
+            path.write_text("\n".join(map(json.dumps, lines)))
+            row = pipe.read_log(path)
+        self.assertEqual((row["cost"], row["output"], row["read"], row["write"]), (1.5, 10, 14, 0))
+
+
 class Flow(unittest.TestCase):
     def roles(self, verdict):
         def session(wt, prompt, *rest):
