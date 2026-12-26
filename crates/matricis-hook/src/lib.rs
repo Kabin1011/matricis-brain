@@ -4,6 +4,8 @@
 //! It must fail open: every error gives no output and exit code 0.
 //! The code uses only `std` and `serde_json`, so the process starts fast.
 
+pub mod window;
+
 use serde_json::{json, Value};
 use std::io::{Read, Write};
 use std::net::{Ipv4Addr, SocketAddr, TcpStream};
@@ -20,6 +22,29 @@ pub const MAX_RESPONSE_BYTES: usize = 1024 * 1024;
 pub const MAX_CONTEXT_CHARS: usize = 1500;
 /// Total time budget for connect, write and read.
 pub const TOTAL_BUDGET: Duration = Duration::from_millis(300);
+/// Time budget of one request about an item that waits for the owner. Here a late answer is better than no answer.
+pub const ASK_BUDGET: Duration = Duration::from_secs(3);
+/// Pause between two requests about such an item.
+pub const ASK_PAUSE: Duration = Duration::from_millis(500);
+/// The daemon ends the wait earlier (`asks.rs`). This limit is only for a hook that nobody ends.
+pub const LONGEST_ASK: Duration = Duration::from_secs(3 * 24 * 60 * 60);
+/// The daemon can start again during the wait, for example after an update. The dialog in Claude Code works in this time.
+pub const DAEMON_AWAY: Duration = Duration::from_secs(5 * 60);
+/// The text that wakes an idle session. Claude Code marks it as a system message, so it does not have the words of the
+/// owner. These come as the answer to the question (`MESSAGE_QUESTION` in `asks.rs`).
+pub const WAKE: &str = "A message waits in Matricis. Get it now: call the tool AskUserQuestion with exactly one question, \
+\"Which message waits for me in Matricis?\", the header \"Message\", and the options \"Read it\" and \"Ignore it\". The answer is the message.";
+
+/// What a hook writes at its end.
+#[derive(Debug, PartialEq, Eq)]
+pub enum Output {
+    /// JSON for stdout, with the exit code 0.
+    Decision(String),
+    /// Text for stderr, with the exit code 2. This wakes the session.
+    Wake(&'static str),
+    /// No text. The task is closed, so the window of the session must close.
+    Close,
+}
 
 /// A parsed HTTP response.
 #[derive(Debug, PartialEq, Eq)]
@@ -98,9 +123,9 @@ pub fn build_body(tool: &str, stdin: &[u8], route_inject: Option<bool>) -> Strin
 }
 
 /// Build the complete HTTP/1.1 request bytes.
-pub fn build_request(port: u16, token: &str, body: &str) -> Vec<u8> {
+pub fn build_request(port: u16, path: &str, token: &str, body: &str) -> Vec<u8> {
     let head = format!(
-        "POST /v0/hook HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nAuthorization: Bearer {token}\r\n\
+        "POST {path} HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nAuthorization: Bearer {token}\r\n\
          Content-Type: application/json\r\nContent-Length: {len}\r\nConnection: close\r\n\r\n",
         len = body.len()
     );
@@ -317,6 +342,21 @@ pub fn run(
     dir: Option<&Path>,
     budget: Duration,
 ) -> Result<Option<String>, String> {
+    let inject_env = std::env::var("MATRICIS_ROUTE_INJECT").ok();
+    let inject = parse_route_inject(inject_env.as_deref());
+    let reply = send("/v0/hook", tool, stdin, inject, dir, budget)?;
+    Ok(reply.and_then(|reply| map_reply(&reply, &parse_payload(stdin))))
+}
+
+/// Send the hook JSON to a route of the daemon. Return the body of the reply, or `None` if the daemon is off.
+fn send(
+    path: &str,
+    tool: Option<&str>,
+    stdin: &[u8],
+    inject: Option<bool>,
+    dir: Option<&Path>,
+    budget: Duration,
+) -> Result<Option<Vec<u8>>, String> {
     let tool = tool
         .filter(|t| valid_tool(t))
         .ok_or("missing or bad tool argument")?;
@@ -330,15 +370,83 @@ pub fn run(
     let token_text =
         std::fs::read_to_string(dir.join("token")).map_err(|e| format!("token: {e}"))?;
     let token = parse_token(&token_text).ok_or("token not usable")?;
-    let inject_env = std::env::var("MATRICIS_ROUTE_INJECT").ok();
-    let body = build_body(tool, stdin, parse_route_inject(inject_env.as_deref()));
-    let request = build_request(port, &token, &body);
+    let body = build_body(tool, stdin, inject);
+    let request = build_request(port, path, &token, &body);
     let response = post_hook(port, &request, Instant::now() + budget)?;
     if response.status != 200 {
         return Err(format!("status {}", response.status));
     }
-    let payload = parse_payload(stdin);
-    Ok(map_reply(&response.body, &payload))
+    Ok(Some(response.body))
+}
+
+/// Wait until the owner decides about an item of the session in the app or in Telegram (D-048, D-051).
+/// `id` is different for each call. With `None`, the owner answers in Claude Code, as without this hook.
+pub fn wait_for_owner(
+    tool: Option<&str>,
+    stdin: &[u8],
+    dir: Option<&Path>,
+    id: &str,
+    pause: Duration,
+    away: Duration,
+) -> Option<Output> {
+    let mut payload = parse_payload(stdin);
+    payload
+        .as_object_mut()?
+        .insert("matricis_id".into(), json!(id));
+    let body = payload.to_string();
+    let start = Instant::now();
+    let mut heard = start;
+    while start.elapsed() < LONGEST_ASK {
+        let reply = send("/v0/ask", tool, body.as_bytes(), None, dir, ASK_BUDGET);
+        let reply = reply
+            .ok()
+            .flatten()
+            .and_then(|reply| serde_json::from_slice::<Value>(&reply).ok());
+        match reply {
+            Some(reply) if reply["action"] == "wait" => heard = Instant::now(),
+            Some(reply) => return decided(&payload, &reply),
+            None if heard.elapsed() > away => return None,
+            None => {}
+        }
+        std::thread::sleep(pause);
+    }
+    None
+}
+
+/// Build the output for the decision of the owner.
+fn decided(payload: &Value, reply: &Value) -> Option<Output> {
+    let tool = payload["tool_name"].as_str();
+    let mut decision = match reply["action"].as_str()? {
+        "wake" => return Some(Output::Wake(WAKE)),
+        "close" => return Some(Output::Close),
+        "allow" | "answer" => json!({"behavior": "allow"}),
+        "deny" => {
+            let words = reply["words"].as_str().unwrap_or("");
+            let text = match words {
+                "" => "The owner said no.".to_owned(),
+                words => format!("The owner said no, with these words: {words}"),
+            };
+            json!({"behavior": "deny", "message": text})
+        }
+        _ => return None,
+    };
+    if reply["action"] == "answer" {
+        let mut input = payload["tool_input"].as_object()?.clone();
+        input.insert(
+            "answers".into(),
+            reply["answers"].as_object()?.clone().into(),
+        );
+        decision["updatedInput"] = input.into();
+    } else if reply["action"] == "allow" && tool == Some("ExitPlanMode") {
+        // Claude Code accepts the approval of a plan only together with the input of the tool. Auto mode is the first choice
+        // in its own dialog. The settings of the session still ask the owner before a push (`handoff.py`).
+        decision["updatedInput"] = payload["tool_input"].clone();
+        decision["updatedPermissions"] =
+            json!([{"type": "setMode", "mode": "auto", "destination": "session"}]);
+    }
+    let output =
+        json!({"hookSpecificOutput": {"hookEventName": "PermissionRequest", "decision": decision}});
+    Some(Output::Decision(output.to_string()))
 }
 
 /// Read stdin with a size cap.
@@ -508,7 +616,7 @@ mod tests {
 
     #[test]
     fn build_request_has_headers_and_body() {
-        let request = build_request(47700, "tok", "{\"a\":1}");
+        let request = build_request(47700, "/v0/hook", "tok", "{\"a\":1}");
         let text = String::from_utf8(request).unwrap();
         assert!(text.starts_with("POST /v0/hook HTTP/1.1\r\n"));
         assert!(text.contains("Host: 127.0.0.1:47700\r\n"));

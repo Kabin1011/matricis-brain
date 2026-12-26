@@ -7,6 +7,7 @@
 //!   For this reason, the page does not get the fields `request` and `before` of an errand.
 //! - The bot can be older than this program. A missing file or a missing `errand` table is not an error.
 
+use crate::asks::{Order, Task};
 use crate::sessions::{Doing, Now};
 use rusqlite::{Connection, OpenFlags, OptionalExtension};
 use serde_json::{json, Value};
@@ -17,6 +18,10 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 const MAX_TASKS: usize = 200;
 const MAX_ERRANDS: usize = 50;
 const MAX_TALKS: usize = 30;
+/// A session that works and gives no sign for this time can be stopped. Claude Code stops most commands after 10 minutes.
+const QUIET_MINUTES: i64 = 10;
+/// Characters of an open action in the list of the tasks.
+const MAX_ACTION: usize = 160;
 /// Time that a read waits for the bot, in milliseconds.
 const BUSY_MS: u64 = 500;
 /// The bot writes the time each 15 s. After this time without a new value, the bot does not run.
@@ -274,6 +279,70 @@ fn errand_place(kind: &str, state: &str, body: &Value, held: bool) -> (&'static 
     }
 }
 
+/// Return the task of a session, with the order of the owner for one item. `wrote` tells if the owner wrote in the window
+/// after a time (seconds since 1970). Then the owner still uses the session of a closed task, and it does not count as closed.
+pub fn task_of(
+    folder: &Path,
+    key: &[u8],
+    session: &str,
+    id: &str,
+    wrote: impl Fn(f64) -> bool,
+) -> Result<Task, String> {
+    let Some(conn) = open(folder)? else {
+        return Ok(Task::Unknown);
+    };
+    let found: Option<(String, f64)> = conn
+        .query_row(
+            "SELECT state, changed FROM draft WHERE state IN ('working', 'done', 'rejected') \
+             AND json_extract(iif(json_valid(body), body, '{}'), '$.session') = ?1 \
+             ORDER BY state = 'working' DESC, changed DESC LIMIT 1",
+            [session],
+            |row| Ok((row.get(0)?, row.get(1)?)),
+        )
+        .optional()
+        .map_err(text_error)?;
+    match found {
+        Some((state, _)) if state == "working" => {}
+        Some((_, closed)) if !wrote(closed) => return Ok(Task::Closed),
+        _ => return Ok(Task::Unknown),
+    }
+    let orders = parse(setting(&conn, "session_orders")?);
+    // The newest order counts.
+    let order = items(&orders).iter().rev().find(|order| order["id"] == id);
+    Ok(Task::Open(order.and_then(|order| Order::read(key, order))))
+}
+
+/// Return all that waits for the owner in the sessions of the open tasks, for the bot.
+pub fn waiting(folder: &Path, look: &Look) -> Result<Value, String> {
+    let Some(conn) = open(folder)? else {
+        return Ok(json!([]));
+    };
+    let mut found = Vec::new();
+    for draft in drafts(&conn, None)? {
+        let session = (draft.state == "working").then(|| draft.body["session"].as_str());
+        let Some(now) = session.flatten().and_then(look) else {
+            continue;
+        };
+        // The owner must also know that a session did not take a message.
+        let lost = now
+            .message
+            .as_ref()
+            .is_some_and(|message| message["lost"] == true);
+        if now.ask.is_some() || lost {
+            found.push(json!({"number": draft.number, "id": task_id(&conn, draft.number)?, "title": draft.body["title"],
+                "repo": draft.body["repo"], "verify": draft.body["verify"], "session": now.view()}));
+        }
+    }
+    Ok(json!(found))
+}
+
+fn bot_runs(alive: &str) -> bool {
+    let now = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map_or(0.0, |time| time.as_secs_f64());
+    now - alive.parse().unwrap_or(0.0) < ALIVE_S
+}
+
 fn setting(conn: &Connection, name: &str) -> Result<String, String> {
     conn.query_row("SELECT value FROM setting WHERE name=?1", [name], |row| {
         row.get(0)
@@ -287,11 +356,7 @@ fn setting(conn: &Connection, name: &str) -> Result<String, String> {
 /// owner connected Telegram, and the results of the last orders from the app.
 fn bot(folder: &Path, conn: Option<&Connection>) -> Result<Value, String> {
     let read = |name| conn.map_or(Ok(String::new()), |conn| setting(conn, name));
-    let alive: f64 = read("alive")?.parse().unwrap_or(0.0);
-    let now = SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map_or(0.0, |time| time.as_secs_f64());
-    let running = now - alive < ALIVE_S;
+    let running = bot_runs(&read("alive")?);
     let state = if running {
         "running"
     } else if folder.join("bot.json").is_file() {
@@ -345,6 +410,7 @@ fn place(draft: &Draft, now: Option<&Now>) -> (&'static str, String) {
         items(&draft.body["missing"]).len(),
         items(&draft.body["questions"]).len(),
     );
+    let next = next_step(&draft.body["verify"]);
     match draft.state.as_str() {
         "draft" if empty > 0 => (
             "waiting",
@@ -355,14 +421,36 @@ fn place(draft: &Draft, now: Option<&Now>) -> (&'static str, String) {
             count(open, "question for you", "questions for you"),
         ),
         "draft" => ("waiting", "Ready for Claude Code.".into()),
+        "working" if checks(draft, now) => {
+            ("working", "A separate session checks the work.".into())
+        }
         // The owner says when the task is done. A session that waits needs the owner.
         "working" => match now.map(|now| now.doing) {
+            // A crash or a lost hook gives no event, so only the time can show it.
+            None | Some(Doing::Works) if quiet_minutes(draft, now) >= QUIET_MINUTES => (
+                "waiting",
+                format!(
+                    "No sign from Claude Code for {}. Look at its window.",
+                    match quiet_minutes(draft, now) {
+                        minutes if minutes < 120 => format!("{minutes} minutes"),
+                        minutes => format!("{} hours", minutes / 60),
+                    }
+                ),
+            ),
             None => ("working", "In a Claude Code session.".into()),
             Some(Doing::Works) => ("working", "Claude Code works.".into()),
+            Some(Doing::Waits | Doing::Closed) if next.is_some() => {
+                ("waiting", next.unwrap_or_default())
+            }
             Some(Doing::Waits) => ("waiting", "Claude Code waits for your answer.".into()),
             Some(Doing::Asks) => (
                 "waiting",
-                "Claude Code asks a question or asks for permission.".into(),
+                match now.and_then(|now| now.ask.as_ref()) {
+                    Some(ask) if ask["kind"] == "question" => "Claude Code asks a question.",
+                    Some(_) => "Claude Code asks for a permission.",
+                    None => "Claude Code asks a question or asks for permission.",
+                }
+                .into(),
             ),
             Some(Doing::Plan) => ("waiting", "The plan waits for your approval.".into()),
             Some(Doing::Limit) => ("waiting", "Claude Code is at the usage limit.".into()),
@@ -374,6 +462,63 @@ fn place(draft: &Draft, now: Option<&Now>) -> (&'static str, String) {
         "approved" => ("closed", "Closed in an older version.".into()),
         other => ("closed", other.to_owned()),
     }
+}
+
+/// Return what the owner does next, from the record of the session and from git (`verify.py`). There is no fixed list of
+/// results: the session says in its own words what a person must do.
+fn next_step(verify: &Value) -> Option<String> {
+    let pushes = verify["commits"].as_i64().unwrap_or(0) > 0;
+    match verify["state"].as_str()? {
+        "failed" => return Some("The independent check found faults.".into()),
+        "runs" => return None,
+        "passed" if pushes => {
+            // The check found no fault, but it can leave points without a proof.
+            let points = items(&verify["items"]);
+            let open = points.iter().filter(|p| p["result"] != "met").count();
+            return Some(match open {
+                0 => "Ready to push.".into(),
+                _ => format!(
+                    "Ready to push, but {open} of {} points are not confirmed.",
+                    points.len()
+                ),
+            });
+        }
+        _ if pushes => return Some("Ready to push, but not checked.".into()),
+        _ => {}
+    }
+    if verify["commits"] == 0 && verify["waits"].as_array().is_some_and(Vec::is_empty) {
+        return Some("Nothing is open. Look at the result, then select Done.".into());
+    }
+    let action = items(&verify["waits"]).first()?;
+    let (who, what) = (
+        action["who"].as_str().unwrap_or(""),
+        action["what"].as_str()?,
+    );
+    let text = if who.is_empty() {
+        what.to_owned()
+    } else {
+        format!("{who}: {what}")
+    };
+    let short: String = text.chars().take(MAX_ACTION).collect();
+    let dots = if short.len() < text.len() { "..." } else { "" };
+    Some(format!("Next: {short}{dots}"))
+}
+
+/// True while a separate session checks the work (`verify.py`) and the author waits. Its check has a time limit.
+fn checks(draft: &Draft, now: Option<&Now>) -> bool {
+    draft.body["verify"]["state"] == "runs"
+        && matches!(
+            now.map(|now| now.doing),
+            None | Some(Doing::Waits | Doing::Closed)
+        )
+}
+
+/// Return the time since the last event of the session, or since the start of the task if there was no event.
+fn quiet_minutes(draft: &Draft, now: Option<&Now>) -> i64 {
+    let last = now
+        .and_then(|now| chrono::DateTime::parse_from_rfc3339(&now.at).ok())
+        .map_or(draft.changed as i64, |time| time.timestamp());
+    (chrono::Utc::now().timestamp() - last) / 60
 }
 
 fn summary(id: &str, draft: &Draft, bot: &Value, look: &Look) -> Value {
@@ -400,6 +545,7 @@ fn summary(id: &str, draft: &Draft, bot: &Value, look: &Look) -> Value {
         "state": draft.state,
         "size": draft.body["size"],
         "session": now.map(|now| now.view()),
+        "verify": draft.body["verify"],
         "changed": draft.changed,
     })
 }

@@ -4,6 +4,7 @@
 //! start. The last words and the plan of a session stay in memory only. They never go to `matricis.db` or to a log.
 
 use crate::api::lock;
+use crate::asks::Kind;
 use crate::hooks::DbWrite;
 use rusqlite::{params, Connection};
 use serde_json::{json, Value};
@@ -20,8 +21,6 @@ const MAX_PLAN: usize = 20_000;
 /// The tool that asks the owner a question, and the tool that shows the plan and asks for its approval.
 const ASK_TOOL: &str = "AskUserQuestion";
 const PLAN_TOOL: &str = "ExitPlanMode";
-/// The subagent that compares the code with the requirements (`proto/intake/handoff.py`).
-const CHECKER: &str = "requirement-check";
 /// Notifications that wait for the owner. The others change no state.
 const ASK_NOTICES: [&str; 4] = [
     "permission_prompt",
@@ -53,7 +52,6 @@ pub enum Doing {
 pub enum Stage {
     Plan,
     Code,
-    Check,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -66,9 +64,29 @@ pub struct Now {
     /// `None` until a search in the event log.
     pub stage: Option<Stage>,
     pub plan: Option<String>,
+    /// What waits for the owner in the app (`asks`).
+    pub ask: Option<Value>,
+    /// The message of the owner that the session did not take yet (`asks`).
+    pub message: Option<Value>,
 }
 
 impl Now {
+    /// Add what waits for the owner. It is newer than the last event, because its hook asks the daemon all the time.
+    pub fn add(&mut self, ask: Option<(Kind, Value)>, message: Option<Value>) {
+        self.message = message;
+        let Some((kind, view)) = ask else {
+            return;
+        };
+        self.doing = match kind {
+            Kind::Question | Kind::Permission => Doing::Asks,
+            Kind::Plan => Doing::Plan,
+            // The usage limit and an error also end the turn.
+            Kind::Report if matches!(self.doing, Doing::Limit | Doing::Failed) => self.doing,
+            Kind::Report => Doing::Waits,
+        };
+        self.ask = Some(view);
+    }
+
     pub fn view(&self) -> Value {
         let state = match self.doing {
             Doing::Works => "works",
@@ -81,11 +99,10 @@ impl Now {
         };
         let at = chrono::DateTime::parse_from_rfc3339(&self.at).map(|time| time.timestamp());
         let stage = match self.stage {
-            Some(Stage::Check) => "check",
             Some(Stage::Code) => "code",
             _ => "plan",
         };
-        json!({"state": state, "at": at.ok(), "text": self.text, "stage": stage, "plan": self.plan})
+        json!({"state": state, "at": at.ok(), "text": self.text, "stage": stage, "plan": self.plan, "ask": self.ask, "message": self.message})
     }
 }
 
@@ -127,9 +144,6 @@ fn starts(payload: &Value) -> Option<Stage> {
     ) {
         ("PreToolUse", PLAN_TOOL) => Some(Stage::Plan),
         ("PostToolUse", PLAN_TOOL) => Some(Stage::Code),
-        ("PreToolUse", "Agent") if payload["tool_input"]["subagent_type"] == CHECKER => {
-            Some(Stage::Check)
-        }
         _ => None,
     }
 }
@@ -167,6 +181,8 @@ impl Sessions {
             plan: payload["tool_input"]["plan"]
                 .as_str()
                 .map(|plan| plan.chars().take(MAX_PLAN).collect()),
+            ask: None,
+            message: None,
         };
         if let Some(before) = sessions.remove(key) {
             // The notice about a question or a plan comes after it, and has no text of its own.
@@ -202,7 +218,17 @@ impl Sessions {
     }
 }
 
-/// The log does not have the stage "check", because the daemon does not know the subagent of an old event.
+/// True if the owner wrote in the window of a session after a time in seconds since 1970. An error also counts as true,
+/// because the window then stays open.
+pub fn wrote_after(conn: &Connection, key: &str, time: f64) -> bool {
+    conn.query_row(
+        "SELECT EXISTS(SELECT 1 FROM event WHERE session_id = ?1 AND kind = 'HOOK_PROMPT' AND unixepoch(at) >= ?2)",
+        params![key, time.floor()],
+        |row| row.get(0),
+    )
+    .unwrap_or(true)
+}
+
 fn stage_from_log(conn: &Connection, key: &str) -> rusqlite::Result<Stage> {
     let approved: bool = conn.query_row(
         "SELECT EXISTS(SELECT 1 FROM event WHERE session_id = ?1 AND kind = 'HOOK_POST_TOOL' AND tool_name = ?2)",
@@ -228,6 +254,8 @@ fn from_log(conn: &Connection, key: &str) -> rusqlite::Result<Option<Now>> {
                 text: None,
                 stage: None,
                 plan: None,
+                ask: None,
+                message: None,
             }));
         }
     }

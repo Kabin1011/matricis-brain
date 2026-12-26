@@ -10,7 +10,7 @@ macro_rules! bot_files {
 }
 
 /// The Telegram bot. It is a Python program. The app starts it with the Python of the user.
-pub const BOT_FILES: [(&str, &str); 26] = bot_files![
+pub const BOT_FILES: [(&str, &str); 30] = bot_files![
     "agents.py",
     "board.py",
     "bot.example.json",
@@ -22,6 +22,8 @@ pub const BOT_FILES: [(&str, &str); 26] = bot_files![
     "english.py",
     "errands.py",
     "form.html",
+    "form.js",
+    "forms.json",
     "forms.py",
     "gather.py",
     "handoff.py",
@@ -33,10 +35,12 @@ pub const BOT_FILES: [(&str, &str); 26] = bot_files![
     "questions.py",
     "repeats.py",
     "repo.py",
+    "sessions.py",
     "store.py",
     "talk.py",
     "telegram.py",
     "telegram_api.py",
+    "verify.py",
 ];
 
 pub const SHORTCUT: &str = "Matricis.lnk";

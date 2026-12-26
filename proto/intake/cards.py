@@ -19,7 +19,7 @@ LIMIT = 4096  # Telegram limit for one message, after the HTML is parsed.
 STATE = {"working": "ĐANG MỞ TRONG CLAUDE CODE", "done": "ĐÃ XONG", "approved": "ĐÃ LƯU", "rejected": "ĐÃ BỎ", "replaced": "ĐÃ THAY BẰNG BẢN MỚI", "duplicate": "ĐÃ GỘP"}
 TYPE = {"bug": "Lỗi", "change": "Thay đổi", "investigate": "Cần điều tra", "question": "Câu hỏi"}
 
-HELP = ("Gửi hoặc chia sẻ tin của sếp vào đây: chữ, ảnh chụp, file chữ. Tôi hỏi ngay các tin đó là việc gì, "
+HELP = ("Gửi hoặc chia sẻ tin của sếp vào đây: chữ, ảnh chụp, file. Tôi hỏi ngay các tin đó là việc gì, "
         "và làm khi bạn chọn: task cho một repo, tìm trên web, hoặc cập nhật Notion.\n\n"
         "Muốn hỏi thì gõ thẳng, không cần lệnh. Tôi trả lời cả khi đang bận, và không sửa gì. Ví dụ:\n"
         "• Task nào nên làm trước?\n"
@@ -27,11 +27,11 @@ HELP = ("Gửi hoặc chia sẻ tin của sếp vào đây: chữ, ảnh chụp,
         "• Tuần này repo có gì mới?\n"
         "• Nên dùng Stripe hay Paddle?\n\n"
         "Bấm Tasks để xem các task đang mở. Bấm một task để trả lời câu hỏi của nó, mở nó trong Claude Code, hoặc bỏ.\n"
-        "Muốn sửa một thẻ: trả lời (reply) vào thẻ, nói cần sửa gì.\n"
+        "Muốn sửa một thẻ: trả lời (reply) vào thẻ, nói cần sửa gì, hoặc gửi thêm ảnh, file.\n"
         "Tin bắt đầu bằng \"nhớ:\" rồi chọn Update Notion: tôi nhớ ghi chú đó cho mọi lần cập nhật Notion.\n"
         "Ẩn hoặc hiện repo: trong app trên máy tính.\n\n"
-        "Tôi không đọc và không sửa code để làm task. Nút Open in Claude Code mở một phiên Claude Code thường trên máy tính, "
-        "đúng repo, với yêu cầu đã rõ. Bạn làm tiếp trong app Claude trên điện thoại hoặc trên máy. Xong thì bấm Done.\n"
+        "Nút Open in Claude Code mở một phiên Claude Code trên máy tính, đúng repo, với yêu cầu đã rõ. Khi phiên hỏi, đưa kế hoạch, "
+        "xin phép hoặc báo cáo, tôi gửi thẻ vào đây: bấm nút, hoặc reply vào thẻ. Xong thì bấm Done.\n"
         "Tôi chỉ ghi vào Notion sau khi bạn duyệt thay đổi.")
 # The menu of Telegram. The owner wants no more commands: a typed text does the other work (D-038).
 COMMANDS = (("tasks", "Show the open tasks"), ("help", "Show the instructions"))
@@ -39,11 +39,10 @@ NO_COMMAND = "Tôi chỉ còn hai lệnh: /tasks và /help. Việc khác thì g�
 SHOW_TASKS, ASK = "Tasks", "Ask Claude"
 # The button that stays below the text box of Telegram.
 KEYBOARD = {"keyboard": [[{"text": SHOW_TASKS}]], "resize_keyboard": True, "is_persistent": True}
-NEWS = ("Bản mới:\n\n"
-        "• Tôi không còn tự lập plan và sửa code. Task được làm trong một phiên Claude Code thường, vì trong lần so sánh, cách đó rẻ và nhanh hơn.\n"
-        "• Nút Open in Claude Code mở phiên đó trên máy tính, đúng repo, với yêu cầu đã rõ. Bạn điều khiển nó trong app Claude trên điện thoại.\n"
-        "• Làm xong thì bấm Done trên thẻ task.\n\n"
-        "Task đã có plan từ bản cũ thì mở lại, giữ các câu trả lời của bạn.")
+NEWS = ("Bản mới: làm trọn một task ngay ở đây, không cần mở Claude Code.\n\n"
+        "• Phiên Claude Code hỏi, đưa kế hoạch, xin phép hoặc báo cáo: tôi gửi thẻ, bạn bấm nút hoặc reply.\n"
+        "• Phiên phải xin phép bạn trước khi git push.\n"
+        "• Trả lời ở đây, trong app hay trong Claude Code đều được. Câu trả lời đầu tiên được dùng.")
 ERRANDS_OF_INBOX = {"web": "research", "notion": "notion"}
 REMEMBERED = "Đã nhớ cho mọi lần cập nhật Notion sau này:\n{note}\n\nĐể xoá: gõ \"nhớ:\" không kèm gì, rồi chọn Update Notion."
 FORGOTTEN = "Đã xoá ghi chú về Notion."
@@ -53,7 +52,6 @@ CANNOT_READ = {
     "video": "Tôi chưa xem được video. Bạn chụp màn hình lúc có lỗi rồi gửi ảnh nhé.",
     "video_note": "Tôi chưa xem được video. Bạn chụp màn hình lúc có lỗi rồi gửi ảnh nhé.",
     "animation": "Tôi chưa xem được ảnh động. Bạn gửi ảnh chụp nhé.",
-    "document": "Tôi chưa đọc được loại file này. Tôi đọc được ảnh, và file chữ dưới 200 KB (.txt, .md, .log, .csv, .json).",
     "sticker": "Tôi không đọc sticker.",
     "location": "Tôi không đọc vị trí. Bạn gửi địa chỉ bằng chữ nhé.",
     "contact": "Tôi không đọc danh bạ. Bạn gửi nội dung bằng chữ nhé.",
@@ -79,9 +77,9 @@ HELD = ("{name}: tạm dừng ở bước {step} vì các agent của bước n�
 QUOTA_BACK = "{name}: có thể đã có hạn mức lại. Bấm Continue để chạy tiếp từ bước đang dở."
 FAILED_STEP = "{id}: chưa xong vì lỗi: {error}\nBấm lại nút trên thẻ để thử lại."
 OPENED = ("{id}: đã mở phiên Claude Code trong {repo} trên máy tính.\n"
-          "Trên điện thoại: mở app Claude, mục Code, chọn phiên \"{name}\". Không thấy thì gõ /remote-control trong cửa sổ đó.\n"
+          "Khi phiên cần bạn, tôi gửi thẻ vào đây. Muốn xem toàn bộ phiên: app Claude, mục Code, phiên \"{name}\".\n"
           "Làm xong thì bấm Done.")
-IN_SESSION = "Task này đang mở trong Claude Code. Bạn nói thẳng trong phiên đó."
+IN_SESSION = "Task này đang mở trong Claude Code. Reply vào thẻ mới nhất của phiên, hoặc nói thẳng trong phiên đó."
 OLD_BUTTON = "Nút này của bản cũ, không dùng nữa. Bấm Tasks để xem task."
 READING = "Đang đọc {n} tin. Thường mất dưới một phút."
 FAILED = "Chưa đọc được: {error}\nTin vẫn còn trong hộp."
@@ -91,8 +89,10 @@ CLOSED = "Task này đã được xử lý trước đó."
 REVISING = "Đang sửa {id} theo ý bạn."
 ASK_BOSS = ("Câu hỏi để gửi lại sếp (chạm để copy). Khi sếp trả lời, gửi câu trả lời vào đây rồi chọn task này:")
 TELL_BOSS = "Tin để gửi sếp (chạm để copy):"
-FORM_LINK = "Gửi link này cho sếp, chọn loại rồi điền:\n{url}\n\nNếu sếp không muốn mở link, gửi một trong hai mẫu dưới."
-FORM_TEXT = "Gửi một trong hai mẫu dưới cho sếp. Cột có (*) là bắt buộc."
+FORM_LINK = ("Gửi link này cho sếp, chọn loại rồi điền:\n{url}\n\nCó ảnh hay file thì trang gói tất cả thành một file .zip. "
+             "Sếp gửi file đó cho bạn, bạn chuyển nguyên file vào đây.\n\n"
+             "Nếu sếp không muốn mở link, gửi một trong hai mẫu dưới. Ảnh và file thì gửi ngay sau mẫu.")
+FORM_TEXT = "Gửi một trong hai mẫu dưới cho sếp. Cột có (*) là bắt buộc. Ảnh và file thì gửi ngay sau mẫu."
 MISSING = "Còn thiếu cột, nên chưa duyệt được. Trả lời thẻ này theo dạng \"Tên cột: nội dung\"."
 NO_QUESTIONS = "Không có câu hỏi nào."
 CHECK = "Cần bạn xem lại:"
@@ -155,6 +155,9 @@ def _card(row: dict, scale: float) -> str:
     if "form" not in draft:
         sections.insert(len(repeats), ("Bạn đã trả lời", [_answers(text) for text in draft.get("notes", [])], 4, 400))
         sections += [("Xong khi", draft["done_when"], 4, 180), ("Sếp nói", row["quotes"], 3, 160)]
+    pictures, files = row.get("attached", (0, 0))
+    if pictures or files:
+        head += f"\nĐã nhận kèm: {pictures} ảnh, {files} file"
     lines = [head, f"<b>{escape(_cut(draft['title'], 120))}</b>", "", escape(_cut(draft["what"], int(size * scale)))]
     for title, items, count, width in sections:
         lines += _list(title, items, count, int(width * scale))
@@ -185,7 +188,7 @@ def buttons(row: dict) -> dict:
     if row["state"] == "working":
         return {"inline_keyboard": [[_button("Done", "done", number)], [_button("Open again", "open", number), _button("Reject", "reject", number)]]}
     if row["state"] != "draft":
-        return {"inline_keyboard": []}
+        return {"inline_keyboard": [[_button("Open again", "open", number)]] if board.can_open(row) else []}
     keys = [[_button("Reject", "reject", number)], []]
     if row["draft"]["questions"]:
         keys[1].append(_button("Questions for requester", "ask", row["batch"]))
@@ -237,11 +240,11 @@ def _minutes(seconds: float) -> str:
     return "chưa tới 1 phút" if seconds < 60 else f"{int(seconds // 60)} phút"
 
 
-TODO = {"answer": "{n} câu hỏi chờ bạn", "open": "sẵn sàng để làm", "in_session": "đang mở trong Claude Code",
+TODO = {"answer": "{n} câu hỏi chờ bạn", "open": "sẵn sàng để làm", "in_session": "đang mở trong Claude Code", "session_waits": "Claude Code chờ bạn",
         "approve_errand": "chờ duyệt thay đổi Notion", "retry": "bị lỗi, thử lại được",
         "running": "đang làm", "done": "đã xong"}
 # The name of the button in the list says what the owner does next.
-DO = {"answer": "Answer", "open": "Start", "in_session": "Open",
+DO = {"answer": "Answer", "open": "Start", "in_session": "Open", "session_waits": "Open",
       "approve_errand": "Approve change", "retry": "Try again", "running": "Open", "done": "Open"}
 PAGE = 8  # Tasks in one message.
 
@@ -260,7 +263,8 @@ def status(work: dict, now: float, tasks: list[dict], held: list[dict], inbox: i
         if name != group:
             lines += ["", f"{name}:"]
             group = name
-        lines.append(f"• {item['id']}, {TODO[item['next']].format(n=item['questions'])}: {_cut(item['title'], 90)}")
+        now = f" ({_cut(item['now'].rstrip('.'), 120)})" if item.get("now") else ""
+        lines.append(f"• {item['id']}, {TODO[item['next']].format(n=item['questions'])}{now}: {_cut(item['title'], 90)}")
     keys = [[_button(_cut(f"{DO[item['next']]}: {item['id']} {item['title']}", 48), "card", item["key"])]
             for item in tasks[page * PAGE:(page + 1) * PAGE]]
     count = sum(item["questions"] for item in tasks if item["key"][0] == "d" and item["next"] != "done")
@@ -581,3 +585,186 @@ def errand_buttons(row: dict) -> dict:
     elif row["state"] == "done":
         keys = open_buttons(row)
     return {"inline_keyboard": keys}
+
+
+# What a session of Claude Code waits for (sessions.py). The buttons are in English, as on the other cards.
+SESSION_KIND = {"question": "Claude Code hỏi", "plan": "Kế hoạch chờ bạn duyệt", "permission": "Claude Code xin phép", "report": "Claude Code báo cáo"}
+SAID = {("plan", "allow"): "Approve", ("plan", "deny"): "Reject", ("permission", "allow"): "Allow", ("permission", "deny"): "Do not allow"}
+SESSION_CLOSED = "Mục này đã được xử lý, hoặc chưa làm được lúc này. Bấm Tasks để xem task."
+SESSION_LATE = "Lần gửi trước chưa tới Claude Code. Bạn gửi lại nhé."
+SESSION_HOW = {"question": "Muốn trả lời bằng lời của bạn: reply vào tin này.", "plan": "Muốn sửa kế hoạch: reply vào tin này, nói cần đổi gì. Approve cũng bật auto mode cho phiên.",
+               "permission": "Muốn từ chối và nói lý do: reply vào tin này.", "report": "Muốn nói tiếp với phiên: reply vào tin này."}
+CHECK_STATE = {"runs": "Phiên kiểm tra độc lập đang chạy. Chưa push được cho tới khi nó xong.", "passed": "Kiểm tra độc lập: ĐẠT.",
+               "failed": "Kiểm tra độc lập: CÓ LỖI.", "error": "Kiểm tra độc lập: không chạy được."}
+NOT_CHECKED = "Chưa có kiểm tra độc lập."
+NO_COMMIT = "Phiên không báo có commit nào, nên chưa có gì để push."
+# The check of a conclusion without a change of code (`verify.DOUBT`).
+DOUBT_STATE = {"runs": "Phiên kiểm tra độc lập đang soát lại kết luận.", "passed": "Kiểm tra độc lập: không thấy gì bác bỏ kết luận này.",
+               "failed": "Kiểm tra độc lập: KẾT LUẬN CÓ THỂ SAI."}
+CHECK_RESULT = {"met": "đạt", "not met": "KHÔNG đạt", "cannot tell": "không rõ"}
+LONGEST_SHOWN = 3000  # A longer text also comes as a file.
+IS_PUSH = re.compile(r"\bgit\b.*\bpush\b|\bgh\s+pr\s+merge\b", re.DOTALL)
+
+
+def _ask_of(item: dict) -> dict:
+    return item["session"]["ask"]
+
+
+def _not_confirmed(result: dict) -> str:
+    """Return "2 trên 3" when the check found no fault but could not confirm 2 of 3 points. Return "" when all are confirmed."""
+    items = result.get("items") or []
+    count = sum(one.get("result") != "met" for one in items)
+    return f"{count} trên {len(items)}" if count and result.get("state") == "passed" else ""
+
+
+def check_runs(item: dict) -> bool:
+    return (item.get("verify") or {}).get("state") == "runs"
+
+
+def can_push(item: dict) -> bool:
+    """True if the task has a commit that no remote has. Git says this, and not the session (verify.py)."""
+    result = item.get("verify")
+    return bool(result) and result.get("commits") != 0 and not check_runs(item) and item["session"].get("stage") != "plan"
+
+
+def open_actions(item: dict) -> list[dict]:
+    """Return what a person must do before the request is met. The session keeps this list in its record."""
+    return (item.get("verify") or {}).get("waits") or []
+
+
+def can_look_again(item: dict) -> bool:
+    """True if something can be open: the record has an action, or the session kept no record."""
+    return bool(open_actions(item) or not item.get("verify")) and not can_push(item) and not check_runs(item) and item["session"].get("stage") != "plan"
+
+
+def _next_step(item: dict, scale: float) -> list[str]:
+    """Return the first lines of a report: what the owner does now, and which button ends the task."""
+    if _ask_of(item)["kind"] != "report" or item["session"].get("stage") == "plan" or check_runs(item):
+        return []
+    result, actions = item.get("verify") or {}, open_actions(item)
+    if result.get("state") == "failed":
+        lines = ["<b>ĐỌC LỖI TRƯỚC</b>", "Kiểm tra độc lập thấy lỗi, xem bên dưới. Reply để nói Claude Code cần làm gì." + (" Chỉ bấm Push nếu bạn chấp nhận lỗi đó." if can_push(item) else "")]
+    elif can_push(item):
+        lines = ["<b>QUYẾT ĐỊNH PUSH</b>", (f"Kiểm tra độc lập không thấy lỗi, nhưng {open_points} điều kiện chưa xác nhận được. Xem các mục \"không rõ\" bên dưới trước." if (open_points := _not_confirmed(result)) else "Kiểm tra độc lập đã đạt." if result.get("state") == "passed" else "Kiểm tra độc lập không chạy được, bạn đọc kỹ báo cáo.") + (" Xem việc cần người làm bên dưới trước, vì có thể có việc phải làm trước khi push." if actions else "") + " Đồng ý thì bấm Push."]
+    elif actions:
+        lines = ["<b>VIỆC CẦN LÀM BÂY GIỜ</b>"]
+        for number, one in enumerate(actions, 1):
+            lines.append(f"{number}. {_action(one, scale)}" + (f"\n<i>Xong khi: {escape(_cut(one['seen'], int(300 * scale)))}</i>" if one.get("seen") else ""))
+        lines.append("Làm xong mà hết lỗi: bấm Done. Còn lỗi hoặc chưa chắc: bấm Check again, Claude Code xem lại rồi báo bạn còn gì.")
+    elif result:
+        lines = ["<b>XEM KẾT QUẢ RỒI BẤM DONE</b>", "Không còn việc nào mở. Có gì chưa đúng thì reply vào tin này."]
+    else:
+        lines = ["<b>ĐỌC BÁO CÁO RỒI QUYẾT ĐỊNH</b>", "Phiên này không ghi việc còn mở. Hết lỗi: bấm Done. Còn lỗi hoặc chưa chắc: bấm Check again, Claude Code xem lại rồi báo bạn còn gì."]
+    return ["", "<blockquote>" + "\n".join(lines) + "</blockquote>"]
+
+
+def _action(one: dict, scale: float) -> str:
+    return escape(_cut((f"{one['who']}: " if one["who"] else "") + one["what"], int(400 * scale)))
+
+
+def is_push(item: dict) -> bool:
+    ask = _ask_of(item)
+    return ask["kind"] == "permission" and bool(IS_PUSH.search(ask["text"]))
+
+
+def push_waits(item: dict) -> bool:
+    """True for a push while the independent check runs. The owner decides after its result."""
+    return is_push(item) and check_runs(item)
+
+
+def session_is_news(item: dict) -> bool:
+    """False for an idle session that has nothing to say: after a new start, or while the independent check runs."""
+    ask = _ask_of(item)
+    return ask["kind"] != "report" or (bool(ask["text"].strip()) and not check_runs(item))
+
+
+def session_file(item: dict) -> bool:
+    return len(_ask_of(item)["text"]) > LONGEST_SHOWN
+
+
+def session_question(item: dict, given: dict) -> dict:
+    """Return the question that the owner answers now."""
+    return _ask_of(item)["questions"][len(given)]
+
+
+def _check_lines(item: dict, scale: float) -> list[str]:
+    """Return the result of the independent check. The owner sees it before a push."""
+    result = item.get("verify")
+    if not (is_push(item) or (_ask_of(item)["kind"] == "report" and item["session"].get("stage") != "plan")):
+        return []
+    if not result:
+        return ["", f"<b>{NOT_CHECKED if is_push(item) else NO_COMMIT}</b>"]
+    states = {**CHECK_STATE, **(DOUBT_STATE if result.get("code") is False else {})}
+    if open_points := _not_confirmed(result):
+        states["passed"] = f"Kiểm tra độc lập: không thấy lỗi, nhưng {open_points} {'điểm' if result.get('code') is False else 'điều kiện'} CHƯA XÁC NHẬN."
+    lines = [""]
+    # In the other case, the first lines of the card have the actions.
+    if (actions := open_actions(item)) and (can_push(item) or is_push(item) or result.get("state") == "failed"):
+        lines.append("<b>Việc cần người làm:</b>")
+        lines += [f"{number}. {_action(one, scale)}" for number, one in enumerate(actions, 1)]
+        lines.append("")
+    lines += [f"<b>{states.get(result.get('state'), NOT_CHECKED)}</b>", escape(_cut(result.get("summary") or "", int(1500 * scale)))]
+    open_items = [one for one in result.get("items") or [] if one.get("result") != "met"]
+    lines += [f"• {CHECK_RESULT.get(one.get('result'), '?')}: {escape(_cut(one.get('text', ''), 160))}" for one in open_items[:6]]
+    return lines
+
+
+def _session_head(item: dict) -> list[str]:
+    return [f"<b>{item['id']} · {SESSION_KIND[_ask_of(item)['kind']]}{_repo(item)}</b>", escape(_cut(item.get("title") or "", 120))]
+
+
+def session_card(item: dict, given: dict, picked: list, late: bool = False) -> str:
+    """Return the HTML of the card for one item that a session waits for."""
+    ask = _ask_of(item)
+
+    def make(scale: float) -> str:
+        lines = _session_head(item) + _next_step(item, scale) + [""]
+        if ask["kind"] == "question":
+            question, count = session_question(item, given), len(ask["questions"])
+            lines.append(f"<b>{f'{len(given) + 1}/{count}. ' if count > 1 else ''}{escape(_cut(question['question'], int(1500 * scale)))}</b>")
+            for option in question.get("options") or []:
+                lines.append(f"• <b>{escape(_cut(option['label'], 100))}</b>: {escape(_cut(option.get('description') or '', int(300 * scale)))}")
+            if question.get("multiSelect"):
+                lines.append("Chọn được nhiều mục, rồi bấm OK.")
+        elif ask["kind"] == "permission":
+            text = _cut(ask["text"], int(LONGEST_SHOWN * scale))
+            lines += [f"{escape(ask.get('tool') or '')}: {escape(_cut(ask.get('about') or '', 200))}", f"<pre>{escape(text)}</pre>"]
+        else:
+            lines.append(escape(_cut(ask["text"], int(LONGEST_SHOWN * scale))))
+        if session_file(item):
+            lines.append("(Bản đầy đủ trong file ở trên.)" + (f" File thiếu {ask['cut']} ký tự cuối." if ask.get("cut") else ""))
+        lines += _check_lines(item, scale) + (["", f"<b>{SESSION_LATE}</b>"] if late else []) + ["", SESSION_HOW[ask["kind"]]]
+        return "\n".join(lines)
+
+    return _fit(make)
+
+
+def session_buttons(name: str, item: dict, given: dict, picked: list) -> dict:
+    """Return the buttons. `name` is the id of the item."""
+    def key(text: str, data: str) -> dict:
+        return {"text": text, "callback_data": f"s:{name}:{data}"}
+
+    ask = _ask_of(item)
+    if ask["kind"] == "plan":
+        rows = [[key("Approve", "allow"), key("Change", "type")]]
+    elif ask["kind"] == "permission":
+        rows = [[key("Do not allow", "deny")] + ([] if push_waits(item) else [key("Allow", "allow")])]
+    elif ask["kind"] == "report":
+        push = [key("Push", "push")] if can_push(item) else [key("Check again", "again")] if can_look_again(item) else []
+        rows = [[key("Answer", "type"), *push], [{"text": "Done", "callback_data": f"done:{item['number']}"}]]
+    else:
+        question = session_question(item, given)
+        many = question.get("multiSelect")
+        rows = [[key(("[x] " if at in picked else "") + _cut(option["label"], 60), f"o:{at}")] for at, option in enumerate(question.get("options") or [])]
+        rows.append([key("You decide", "decide"), key("Write", "type"), *([key("OK", "ok")] if many and picked else [])])
+    return {"inline_keyboard": rows}
+
+
+def session_closed(item: dict, words: str) -> str:
+    """Return the card of an item that ended. `words` is what the owner said here."""
+    return "\n".join(_session_head(item) + ["", f"Đã gửi: {escape(_cut(words, 1500))}" if words else "Đã xử lý."])
+
+
+def session_lost(item: dict, text: str) -> str:
+    return "\n".join([f"<b>{item['id']}: Claude Code chưa nhận tin của bạn.</b>", escape(_cut(text.removeprefix("The owner says: "), 1500)), "",
+                      "Phiên có thể đã đóng. Mở lại phiên từ thẻ task, rồi tin này tự tới."])

@@ -18,6 +18,7 @@ import threading
 import time
 import unicodedata
 import unittest
+import zipfile
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path, PurePosixPath, PureWindowsPath
 from unittest import mock
@@ -26,6 +27,7 @@ INTAKE = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(INTAKE))
 
 import agents  # noqa: E402
+import board  # noqa: E402
 import cards  # noqa: E402
 import claude_cli  # noqa: E402
 import codex_cli  # noqa: E402
@@ -71,6 +73,16 @@ def revised(title="Fix the clock", **extra):
     return {"messages": [], "drafts": [draft(title, **{"questions": [], **extra})]}
 
 
+def package(form, *files, name="form.txt"):
+    """Make the same ZIP file as the page of the forms."""
+    data = io.BytesIO()
+    with zipfile.ZipFile(data, "w") as archive:
+        for title, content in [(name, form), *files]:
+            archive.writestr(title, content)
+    return data.getvalue()
+
+
+# An old form with Vietnamese labels. The program still reads it.
 BUG_FORM = """[BÁO LỖI]
 Tóm tắt: Đồng hồ bị trễ
 Lúc xảy ra: 2026-12-23 08:55 (UTC+07:00)
@@ -85,8 +97,13 @@ Tần suất: Lần nào cũng bị
 Mức độ: Lỗi nhỏ"""
 
 
+ENGLISH = {"Đồng hồ bị trễ": "The clock is late", "Giờ mới": "The new time"}
+
+
 def in_quotes(text):
     """Stand in for a translation: a line that is not in English becomes a quote."""
+    if text in ENGLISH:
+        return ENGLISH[text]
     return "\n".join(f'"{line}"' if english.is_foreign(line) else line for line in text.splitlines())
 
 
@@ -186,15 +203,36 @@ class FormTests(unittest.TestCase):
     def test_empty_field_stays_empty(self):
         form = forms.parse(BUG_FORM.replace("Giờ cũ", "-"))[0][0]
         self.assertEqual([field.key for field in forms.missing(form)], ["actual"])
-        self.assertEqual(forms.draft(form, "f1")["missing"], ["Kết quả nhìn thấy"])
+        self.assertEqual(forms.draft(form, "f1")["missing"], ["Actual result"])
 
     def test_two_forms_and_decomposed_letters(self):
         text = unicodedata.normalize("NFD", BUG_FORM + "\n\nđề xuất thay đổi\nTóm tắt: Thêm nút")
         self.assertEqual([form["kind"] for form in forms.parse(text)[0]], ["bug", "change"])
 
+    def test_form_with_english_labels(self):
+        old = forms.parse(BUG_FORM)[0][0]
+        new = forms.parse(f"[{forms.HEADER['bug']}]\n{forms.write(old)}".replace("\nBấm", "\n  Bấm").replace("\nGhi chú", "\n  Ghi chú"))[0][0]
+        self.assertIn("Actual result: Giờ cũ", forms.write(old))
+        self.assertEqual(new, old)
+        for kind, fields in forms.FIELDS.items():
+            for text in [forms.HEADER[kind], *(part for field in fields for part in (field.label, field.hint, *field.options))]:
+                self.assertEqual(english.faults(text), [], text)
+
+    def test_package_of_the_page(self):
+        text, files = forms.unpack(package(BUG_FORM, ("ảnh.png", PNG), ("a/../b.log", b"x")))
+        self.assertEqual((forms.parse(text)[0][0]["values"]["actual"], files), ("Giờ cũ", [("ảnh.png", PNG), ("b.log", b"x")]))
+        for data in (b"PK", package("no form"), package(BUG_FORM, ("a.bin", bytes(forms.MOST_BYTES))), package(b"\xff")):
+            self.assertIsNone(forms.unpack(data))
+
+    def test_page_has_colors_on_an_old_phone(self):
+        page = re.sub(r"/\*.*?\*/", "", forms.page(), flags=re.S)
+        for new in ("light-dark(", "color-mix(", "oklch(", "@layer", ":has("):
+            self.assertNotIn(new, page)
+
     def test_page_has_the_fields(self):
         page = forms.page()
-        self.assertNotIn("/*FORMS*/null", page)
+        for slot in ("/*FORMS*/null", "/*FORMJS*/"):
+            self.assertNotIn(slot, page)
         for fields in forms.FIELDS.values():
             for field in fields:
                 self.assertIn(field.label, page)
@@ -292,29 +330,65 @@ class PipelineTests(Base):
         self.assertNotIn("do only the first one", chat)
         self.assertIn("It starts no work", warnings[0])
 
-    def test_form_needs_no_model(self):
+    def test_form_needs_only_a_translation(self):
         self.store.add_item("", PNG)
         self.store.add_item(BUG_FORM, None)
         ask = FakeClaude()
         numbers, warnings = pipeline.run(self.store, pipeline.Config(self.make_repo(), "main"), ask)
         self.assertEqual((ask.calls, len(numbers), warnings), ([], 1, []))
         row = self.store.draft(numbers[0])["draft"]
-        self.assertEqual((row["title"], row["done_when"], row["pictures"]), ("Đồng hồ bị trễ", ["Giờ mới"], [1]))
-        self.assertIn("Lúc xảy ra: 2026-12-23 08:55", row["what"])
+        self.assertEqual((row["title"], row["done_when"], row["pictures"]), ("The clock is late", ["The new time"], [1]))
+        self.assertIn("Time of the problem: 2026-12-23 08:55", row["what"])
+        self.assertIn("Page or link: https://example.com/clock", row["what"])
+        self.assertIn("Summary: Đồng hồ bị trễ", self.store.draft(numbers[0])["quotes"][0], "the first words stay")
+        self.assertNotIn("https://example.com/clock", json.dumps(ask.wrote), "a link needs no translation")
+
+    def test_task_stays_when_the_translation_fails(self):
+        self.store.add_item(BUG_FORM, None)
+        ask = FakeClaude()
+        ask.write_english = mock.Mock(side_effect=claude_cli.ClaudeError("limit"))
+        [number], [warning] = pipeline.run(self.store, pipeline.Config(), ask)
+        self.assertIn("not in English yet", warning)
+        self.assertNotIn("in_english", self.store.draft(number)["draft"])
+        ask.write_english = in_quotes
+        new = self.store.draft(pipeline.revise(self.store, pipeline.Config(), number, "Actual result: 08:00", ask))["draft"]
+        self.assertTrue(new["in_english"])
+
+    def test_draft_of_a_chat_with_a_language_fault_is_repaired(self):
+        self.store.add_item("đồng hồ bị trễ", None)
+        ask = FakeClaude({"messages": [message(1, "đồng hồ bị trễ")], "drafts": [draft(what="The clock should be đúng.")]})
+        ask.write_english = lambda text: "The clock must be correct." if "should" in text else text
+        [number], _ = pipeline.run(self.store, pipeline.Config(), ask)
+        self.assertEqual((self.store.draft(number)["draft"]["what"], len(ask.wrote)), ("The clock must be correct.", 1))
+
+    def test_files_go_to_the_form_before_them(self):
+        change = "[CHANGE PROPOSAL]\nSummary: Add a button"
+        for text, picture, files in (("", PNG, ()), (BUG_FORM, None, [("a.pdf", b"1")]), ("xem file\n[b.log]\nnhiều dòng", None, [("b.log", b"2")]),
+                                     (change, None, ()), ("[c.docx]", None, [("c.docx", b"3")])):
+            self.store.add_item(text, picture, files=files)
+        ask = FakeClaude()
+        numbers, warnings = pipeline.run(self.store, pipeline.Config(), ask)
+        self.assertEqual((ask.calls, len(warnings)), ([], 1))
+        self.assertTrue(warnings[0].startswith("Your note: xem file ("), warnings)
+        rows = [self.store.draft(number) for number in numbers]
+        self.assertEqual([[name for name, _ in self.store.files_of([row])] for row in rows], [["a.pdf", "b.log"], ["c.docx"]])
+        self.assertEqual(self.store.count_attached(numbers[0]), (1, 2))
 
     def test_form_with_an_empty_field_waits_for_the_answer(self):
         self.store.add_item(BUG_FORM.replace("Giờ cũ", ""), PNG)
         config, ask = pipeline.Config(self.make_repo(), "main"), FakeClaude()
         numbers, _ = pipeline.run(self.store, config, ask)
         self.assertFalse(handoff.open_task(self.store, config, numbers[0], ask, start=self.fail))
-        self.assertEqual(pipeline.questions(self.store, 1), ["Kết quả nhìn thấy:"])
-        with self.assertRaisesRegex(forms.FormError, "Kết quả nhìn thấy"):
+        self.assertEqual(pipeline.questions(self.store, 1), ["Actual result:"])
+        with self.assertRaisesRegex(forms.FormError, "Actual result"):
             pipeline.revise(self.store, config, numbers[0], "ok", ask)
         new = pipeline.revise(self.store, config, numbers[0], "Kết quả nhìn thấy: Giờ cũ", ask)
-        self.assertIn("Kết quả nhìn thấy: Giờ cũ", self.store.draft(new)["quotes"][0])
+        self.assertIn("Actual result: Giờ cũ", self.store.draft(new)["quotes"][0])
+        self.assertEqual([[item["text"] for item in call] for call in ask.wrote[1:]], [["Giờ cũ"]], "only the new value needs a translation")
+        self.assertEqual(self.store.draft(new)["draft"]["title"], "The clock is late")
         noted = pipeline.revise(self.store, config, new, "chỉ sửa trên mobile", ask)
         self.assertEqual(self.store.draft(noted)["draft"]["notes"], ["chỉ sửa trên mobile"])
-        self.assertEqual(ask.calls, [])
+        self.assertEqual((ask.calls, len(ask.wrote)), ([], 2))
 
     def test_form_and_informal_chat_together(self):
         self.store.add_item(BUG_FORM, None)
@@ -340,6 +414,7 @@ class PipelineTests(Base):
         self.assertIn("chỉ sửa trên mobile", ask.calls[0]["text"])
         self.assertEqual(self.store.draft(numbers[0])["state"], "replaced")
         self.assertEqual(self.store.draft(new)["quotes"], ["đồng hồ bị trễ"])
+        self.assertEqual(self.store.draft(new)["draft"]["notes"], ["chỉ sửa trên mobile"], "the session gets the exact words")
         self.assertFalse(self.store.decide(numbers[0], "rejected"))
 
     def test_questions_skip_rejected_drafts(self):
@@ -419,20 +494,31 @@ class HandoffTests(Base):
         self.assertTrue(self.open())
         [(command, place)] = self.started
         folder = self.store.folder / "tasks" / "T-0001"
-        self.assertEqual(command[:5], ["claude", "--allowedTools", handoff._read_rule(folder), "--remote-control", "T-0001 Đồng hồ bị trễ"])
+        self.assertEqual(command[:5], ["claude", "--allowedTools", f"{handoff.read_rule(folder)},Edit({handoff._place(folder / 'work.json')})",
+                                       "--remote-control", "T-0001 The clock is late"])
         row, text = self.store.draft(1), command[-1]
-        self.assertEqual((command[5:-1], place), ([*handoff._stages("small"), "--permission-mode", "plan", "--session-id", row["draft"]["session"]], self.config.repo))
+        self.assertEqual((command[5:-1], place), ([*handoff._stages("small", folder), "--permission-mode", "plan", "--session-id", row["draft"]["session"]], self.config.repo))
         self.assertEqual((row["state"], (folder / "task.md").read_text(encoding="utf-8")), ("working", text))
-        for part in ("# The clock is late", "- The new time", "> Tóm tắt: Đồng hồ bị trễ", "The task before the translation", "Do not push before I agree"):
+        for part in ("# The clock is late", "- The new time", "> Summary: Đồng hồ bị trễ", "Words of the requester"):
             self.assertIn(part, text)
         self.assertEqual((folder / "1.png").read_bytes(), PNG)
         self.assertIn(str(folder / "1.png"), text)
-        self.assertEqual(self.ask.calls, [], "only the translation uses a model")
+        self.assertNotIn("Giờ mới", text.split("## Words of the requester")[0])
+        self.assertEqual((self.ask.calls, self.ask.wrote), ([], []), "the intake translated the task already")
+
+    def test_session_gets_the_files_with_safe_names(self):
+        self.store.add_item(BUG_FORM, None, files=[("CLAUDE.md", b"1"), ("..\\báo cáo: 1.pdf", b"2")])
+        [number], _ = pipeline.run(self.store, self.config, FakeClaude())
+        self.open(number)
+        folder = self.store.folder / "tasks" / "T-0001"
+        self.assertEqual(sorted(path.name for path in folder.glob("file-*")), ["file-1-CLAUDE.md", "file-2-.._báo_cáo_1.pdf"])
+        self.assertIn(f"- File of the requester: {folder / 'file-1-CLAUDE.md'}", self.started[0][0][-1])
 
     def test_the_size_selects_the_model_and_the_subagents(self):
-        small, large = handoff._stages("small"), handoff._stages("large")
+        folder = Path("/tasks/T-0001")
+        small, large = handoff._stages("small", folder), handoff._stages("large", folder)
         self.assertEqual((small[1], large[1], "--agents" in small), ("sonnet", "opus", False))
-        self.assertEqual(handoff._stages("medium"), ["--model", "opus", *small[2:]])
+        self.assertEqual(handoff._stages("medium", folder), ["--model", "opus", *small[2:]])
         agents = json.loads(large[large.index("--agents") + 1])
         for name in agents:
             self.assertIn(f"`{name}`", large[-1])
@@ -440,21 +526,34 @@ class HandoffTests(Base):
         for rules in (small[-1], large[-1]):
             self.assertNotRegex(rules, r"[{}]")
             self.assertIn("Change no file before I approve it", rules)
-        # The daemon finds the stage "check" by this name.
-        self.assertIn("requirement-check", agents)
+            self.assertIn("Do not push, and do not change production or its data, before I agree", rules)
+            self.assertIn(str(folder / "work.json"), rules)
         self.assertEqual([model.size({"done_when": ["x"] * n}) for n in (0, model.LARGE - 1, model.LARGE)], ["small", "small", "large"])
+        self.assertEqual([model.size({"done_when": ["x"] * n, "important": True}) for n in (1, model.LARGE)], ["medium", "large"])
 
-    def test_the_owner_changes_the_size_and_an_old_session_keeps_its_model(self):
+    def test_the_answers_of_a_form_make_a_task_important(self):
+        self.add()
+        self.add(BUG_FORM.replace("Mức độ: Lỗi nhỏ", "Mức độ: Không dùng được"))
+        self.assertEqual([row["draft"]["size"] for row in self.store.open_drafts()], ["small", "medium"])
+        # A note makes a new version, and the model reads the importance again.
+        number = self.add("chat", None, extraction())
+        note = "Việc này quan trọng"
+        new = pipeline.revise(self.store, self.config, number, note, FakeClaude(revised(important=True)))
+        self.assertEqual(self.store.draft(new)["draft"]["size"], "medium")
+
+    def set_size(self, size):
+        with self.store.db:
+            self.store.db.execute("UPDATE draft SET body=json_set(body,'$.size',?) WHERE id=1", (size,))
+
+    def test_a_session_keeps_its_model(self):
         self.add()
         self.assertEqual(self.store.draft(1)["draft"]["size"], "small")
-        self.store.set_size(1, "large")
+        self.set_size("large")
         self.open()
         self.open()
         for command, _ in self.started:
             self.assertEqual(command[command.index("--model") + 1], "opus")
         self.assertNotIn("--permission-mode", self.started[1][0], "the owner can have approved the plan already")
-        self.store.set_size(1, "small")
-        self.assertEqual(self.store.draft(1)["draft"]["size"], "large", "the session is open")
         with self.store.db:
             self.store.db.execute("UPDATE draft SET body=json_remove(body,'$.size')")
         self.open()
@@ -467,24 +566,55 @@ class HandoffTests(Base):
         again = Store(self.store.folder)
         self.addCleanup(again.close)
         self.assertEqual(again.draft(1)["draft"]["size"], "large")
+        for size, kept in (("S", "large"), ("medium", "medium")):  # "S" is a size of the plans before D-043.
+            self.set_size(size)
+            Store(self.store.folder).close()
+            self.assertEqual(again.draft(1)["draft"]["size"], kept)
+
+    def test_owner_can_answer_the_session_in_the_app(self):
+        self.add()
+        hook = self.store.folder / "matricis-hook.exe"
+        hook.write_bytes(b"")
+        with mock.patch.object(handoff, "HOOK", hook):
+            self.open()
+            self.open()
+        path = self.store.folder / "tasks" / "T-0001" / "settings.json"
+        for command, _ in self.started:  # A new session, and the same session again.
+            self.assertEqual(command[5:7], ["--settings", str(path)])
+        settings = json.loads(path.read_text(encoding="utf-8"))
+        [group] = settings["hooks"]["PermissionRequest"]
+        self.assertEqual((group["matcher"], group["hooks"][0]["command"]), ("*", f'"{hook.as_posix()}" claude_code ask'))
+        for event in ("Stop", "StopFailure", "SessionStart"):  # An idle session must stay usable in its window.
+            self.assertTrue(settings["hooks"][event][0]["hooks"][0]["asyncRewake"])
+        self.assertIn("Bash(git push *)", settings["permissions"]["ask"])
 
     def test_the_rule_to_read_the_files_has_the_form_of_claude_code(self):
-        self.assertEqual(handoff._read_rule(PurePosixPath("/home/me/T-0001")), "Read(//home/me/T-0001/**)")
-        self.assertEqual(handoff._read_rule(PureWindowsPath(r"C:\Users\me\T-0001")), "Read(//c/Users/me/T-0001/**)")
+        self.assertEqual(handoff.read_rule(PurePosixPath("/home/me/T-0001")), "Read(//home/me/T-0001/**)")
+        self.assertEqual(handoff.read_rule(PureWindowsPath(r"C:\Users\me\T-0001")), "Read(//c/Users/me/T-0001/**)")
 
     def test_answers_open_questions_and_repeats_are_in_the_text(self):
-        number = self.add("chat", None, extraction())
+        number = self.add("chat", None, {**extraction(), "drafts": [
+            draft(questions=[{"text": text, "blocking": True} for text in ("Giờ nào?", "Which page?")])]})
         self.store.add_item(BUG_FORM, None)
         self.ask.same = [match("N1", "T-0001")]
         pipeline.run(self.store, self.config, self.ask)
         note = questions.NOTE + "Question: Giờ nào?\nAnswer: Dùng giờ mới"
-        new = pipeline.revise(self.store, self.config, number, note, FakeClaude(revised(questions=[{"text": "Which page?", "blocking": True}])))
+        new = pipeline.revise(self.store, self.config, number, note, FakeClaude())
         self.assertTrue(self.open(new))
         text = self.started[0][0][-1]
-        for part in ("Question: Giờ nào?", "Answer: Dùng giờ mới", "(important) Which page?", "ask me before you change a file",
-                     "The same request came again as T-0003", "bấm hai lần"):
+        for part in ("Question: Giờ nào?", "Answer: Dùng giờ mới", "(important) Which page?",
+                     "The same request came again as T-0002", "bấm hai lần"):
             self.assertIn(part, text)
         self.assertNotIn("The owner answered open questions", text, "these words are for the bot")
+        self.assertNotIn("(important) Giờ nào?", text)
+        self.assertNotIn("can also change this folder", text)
+
+    def test_session_knows_the_other_task_in_the_same_folder(self):
+        first = self.add("chat", None, extraction())
+        second = self.add("chat", None, extraction())
+        self.open(first)
+        self.open(second)
+        self.assertIn("- T-0001 can also change this folder now. Ask me if you must use a git worktree.", self.started[1][0][-1])
 
     def test_second_press_opens_the_same_session(self):
         self.add()
@@ -492,7 +622,7 @@ class HandoffTests(Base):
         session = self.store.draft(1)["draft"]["session"]
         self.open()
         self.assertEqual(self.started[1][0][-2:], ["--resume", session])
-        self.assertEqual(len(self.ask.wrote), 1, "no second translation")
+        self.assertEqual(self.ask.wrote, [], "no second translation")
 
         def lost(command):
             if "--resume" in command:
@@ -500,6 +630,21 @@ class HandoffTests(Base):
         self.open(start=lost)
         self.assertEqual(self.started[-1][0][-3], "--session-id")
         self.assertNotEqual(self.store.draft(1)["draft"]["session"], session)
+
+    def test_a_closed_task_opens_the_same_session_again(self):
+        self.add()
+        self.open()
+        session = self.store.draft(1)["draft"]["session"]
+        for state in board.CLOSED:
+            self.store.decide(1, state)
+            self.assertIn("open:1", str(cards.buttons(self.store.draft(1))))
+            with self.assertRaises(claude_cli.ClaudeError):
+                self.open(start=mock.Mock(side_effect=claude_cli.ClaudeError("no window")))
+            self.assertEqual(self.store.draft(1)["state"], state)
+            # The window of a closed task closes, so the task is open before the window.
+            self.assertTrue(self.open(start=lambda command: self.assertEqual(self.store.draft(1)["state"], "working")))
+            self.assertEqual(self.started[-1][0][-2:], ["--resume", session])
+            self.assertEqual(self.store.draft(1)["state"], "working")
 
     def test_task_does_not_change_when_the_window_does_not_open(self):
         self.add()
@@ -1086,6 +1231,17 @@ class ManyRepoTests(BotBase):
         self.assertEqual([row["draft"]["repo"] for row in self.store.drafts()], ["server"])
         self.assertEqual([row["text"] for row in self.store.waiting()], ["from the phone"])
 
+    def test_app_gives_the_files_of_a_form(self):
+        path = self.store.folder / "packages" / "k.zip"
+        path.parent.mkdir()
+        path.write_bytes(package(BUG_FORM, ("ảnh.png", PNG)))
+        for result, count in (("done", 1), ("error", 1)):  # The second time, the package is not there.
+            self.bot.order(json.dumps({"id": "k", "do": "add", "note": BUG_FORM, "repo": "server", "package": True}))
+            self.assertEqual(json.loads(self.store.get("replies"))[-1]["result"], result)
+            self.assertEqual(len(self.store.drafts()), count)
+        self.assertEqual(self.store.files_of(self.store.drafts()), [("ảnh.png", PNG)])
+        self.assertFalse(path.exists())
+
     def test_tasks_of_an_older_version_get_the_first_repository(self):
         self.store.add_batch([], "", [], [], [], [(draft("A"), []), (dict(draft("B"), repo="server"), [])])
         self.make_bot()
@@ -1227,8 +1383,9 @@ class QuotaTests(BotBase):
         self.push(text=BUG_FORM)
         self.do()
         self.now += telegram.QUIET_SECONDS
-        self.do()
         self.fake.limits = {name: self.now + 3600 for name in ("codex", "sonnet", "opus", "haiku")}
+        self.do()
+        self.assertIn("The task is not in English yet", self.texts()[-1])
         with mock.patch.object(handoff, "_start") as start, mock.patch.object(claude_cli, "find_claude", return_value="claude"):
             self.do("open:1")
             self.assertIn("tạm dừng ở bước viết tiếng Anh", self.texts()[-1])
@@ -1431,13 +1588,15 @@ class BotOpenTests(BotBase):
         self.assertIn("open:1", self.keys())
         self.tap("open:1", sender=7)
         self.assertEqual(self.started, [])
+        with self.store.db as db:  # A task of an older version is not in English.
+            db.execute("UPDATE draft SET body=json_remove(body,'$.in_english')")
         seen = []
         self.ask.watch = lambda: seen.append(json.loads(self.store.get("work")))
         self.tap("open:1")
         self.assertEqual((len(self.started), [(work["id"], work["step"]) for work in seen]), (1, [("T-0001", "english")]))
         self.assertEqual((self.store.draft(1)["state"], self.store.get("work")), ("working", ""))
         self.assertIn("T-0001: đã mở phiên Claude Code trong web", self.texts()[-1])
-        self.assertIn('"T-0001 Đồng hồ bị trễ"', html.unescape(self.texts()[-1]))
+        self.assertIn('"T-0001 The clock is late"', html.unescape(self.texts()[-1]))
         self.assertIn("done:1", self.keys())
         self.push(text="/tasks")
         self.bot.step()
@@ -1446,7 +1605,7 @@ class BotOpenTests(BotBase):
         self.assertEqual(self.store.draft(1)["state"], "done")
         self.assertIn("ĐÃ XONG", self.texts("editMessageText")[-1])
         self.tap("open:1")
-        self.assertIn(cards.CLOSED, self.texts())
+        self.assertEqual((len(self.started), self.store.draft(1)["state"]), (2, "working"), "the session continues")
 
     def test_error_keeps_the_task(self):
         self.send_form()

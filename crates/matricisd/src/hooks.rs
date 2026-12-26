@@ -568,9 +568,7 @@ pub fn handle(
         "Stop" => {
             heartbeat(engine, &key, &at);
             // Claude goes on by itself when its subagents end.
-            let agents = payload["background_tasks"]
-                .as_array()
-                .is_some_and(|tasks| tasks.iter().any(|task| task["type"] == "subagent"));
+            let agents = crate::asks::works_in_background(payload);
             let detail = agents.then(|| json!({"reason": "subagents"}));
             db.push(event(&at, &key, "HOOK_STOP", None, None, detail));
             HookReply::none()
@@ -871,8 +869,9 @@ fn pre_tool_reply(
             .unwrap_or_default();
         let task = result_task_text(&result, block);
         return HookReply::deny(sanitize(&format!(
-            "Matricis: {path} is claimed by another live session ({other}, task: {task}). \
-             Use a different file, wait, or ask the owner to release it."
+            "Matricis: {path} is claimed by another live session ({other}{task}). Use a different file, or wait. \
+             The file is free when that session ends, {EXPIRE_AFTER_MIN} minutes after its last event, or \
+             {CLAIM_TTL_MIN} minutes after its last write to the file. This is also true in a different git worktree."
         )));
     }
     // A WARN is sent again only if it is new or changed. A BLOCK is never held back (see above).
@@ -964,9 +963,9 @@ fn result_task_text(result: &Value, block: Option<&OverlapInfo>) -> String {
         .and_then(|item| str_field(item, "other_task_text"))
         .unwrap_or("");
     if text.is_empty() {
-        "none declared".to_owned()
+        String::new()
     } else {
-        text.chars().take(200).collect()
+        format!(", task: {}", text.chars().take(200).collect::<String>())
     }
 }
 

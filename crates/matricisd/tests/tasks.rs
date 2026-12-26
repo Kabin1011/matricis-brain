@@ -37,6 +37,7 @@ fn add_draft(conn: &Connection, number: i64, state: &str, body: Value) {
 }
 
 struct App {
+    state: matricisd::api::AppState,
     home: TempDir,
     router: axum::Router,
     token: String,
@@ -48,7 +49,8 @@ fn app() -> App {
     state.set_intake_dir(home.path.clone());
     let token = std::fs::read_to_string(home.path.join("token")).unwrap();
     App {
-        router: matricisd::api::app(state),
+        router: matricisd::api::app(state.clone()),
+        state,
         token: token.trim().to_owned(),
         home,
     }
@@ -100,6 +102,8 @@ async fn each_state_goes_to_its_column() {
     let ask = json!([{"text": "Which zone?", "blocking": true}, {"text": "Which colour?", "blocking": false}]);
     add_draft(&conn, 5, "draft", json!({"title": "ask", "questions": ask}));
     add_draft(&conn, 6, "working", json!({"title": "s", "session": "u"}));
+    conn.execute("UPDATE draft SET changed = unixepoch() WHERE id = 6", [])
+        .unwrap();
     add_draft(&conn, 7, "done", draft("done"));
     add_draft(&conn, 8, "approved", draft("older version"));
 
@@ -473,6 +477,10 @@ fn config_can_name_the_folder_of_the_bot() {
 
 /// Send one hook event of the session `u` to the daemon.
 async fn hook(app: &App, name: &str, more: Value) {
+    post(app, "/v0/hook", name, more).await;
+}
+
+async fn post(app: &App, path: &str, name: &str, more: Value) -> Value {
     let mut payload =
         json!({"session_id": "u", "cwd": env!("CARGO_MANIFEST_DIR"), "hook_event_name": name});
     for (key, value) in more.as_object().unwrap() {
@@ -480,7 +488,7 @@ async fn hook(app: &App, name: &str, more: Value) {
     }
     let request = Request::builder()
         .method("POST")
-        .uri("/v0/hook")
+        .uri(path)
         .header("host", "127.0.0.1:47700")
         .header("authorization", format!("Bearer {}", app.token))
         .header("content-type", "application/json")
@@ -490,6 +498,8 @@ async fn hook(app: &App, name: &str, more: Value) {
         .unwrap();
     let response = app.router.clone().oneshot(request).await.unwrap();
     assert_eq!(response.status(), StatusCode::OK);
+    let bytes = response.into_body().collect().await.unwrap().to_bytes();
+    serde_json::from_slice(&bytes).unwrap()
 }
 
 #[tokio::test]
@@ -650,14 +660,7 @@ async fn a_task_shows_its_stage_and_the_plan() {
             "code",
             Some(plan),
         ),
-        (
-            "PreToolUse",
-            json!({"tool_name": "Agent", "tool_input": {"subagent_type": "requirement-check"}}),
-            "works",
-            "check",
-            Some(plan),
-        ),
-        ("Stop", json!({}), "waits", "check", Some(plan)),
+        ("Stop", json!({}), "waits", "code", Some(plan)),
     ];
     for (name, more, state, stage, plan) in steps {
         hook(&app, name, more).await;
@@ -674,6 +677,79 @@ async fn a_task_shows_its_stage_and_the_plan() {
             state == "plan"
         );
     }
+    // The author waits while a separate session checks its work. A fault in the author still needs the owner.
+    let set = |state: &str| {
+        conn.execute(
+            "UPDATE draft SET body = json_set(body, '$.verify', json_object('state', ?1))",
+            [state],
+        )
+        .unwrap()
+    };
+    set("runs");
+    let task = app.get("/v0/ui/tasks/1").await;
+    assert_eq!(
+        (&task["column"], &task["note"], &task["verify"]),
+        (
+            &json!("working"),
+            &json!("A separate session checks the work."),
+            &json!({"state": "runs"})
+        )
+    );
+    hook(&app, "StopFailure", json!({"error": "unknown"})).await;
+    assert_eq!(app.get("/v0/ui/tasks/1").await["column"], "waiting");
+    hook(&app, "Stop", json!({})).await;
+    set("passed");
+    assert_eq!(app.get("/v0/ui/tasks/1").await["column"], "waiting");
+
+    // The record of the session says what a person must do. Git says if there is something to push.
+    let action = json!({"who": "Owner", "what": "Add credits at the provider", "seen": ""});
+    let long = json!({"who": "", "what": "é".repeat(500)});
+    for (verify, note) in [
+        (
+            json!({"state": "passed", "commits": 0, "waits": [action]}),
+            "Next: Owner: Add credits at the provider".to_owned(),
+        ),
+        (
+            json!({"state": "passed", "commits": 2, "waits": [action]}),
+            "Ready to push.".into(),
+        ),
+        (
+            json!({"state": "passed", "commits": 1, "items": [{"result": "met"}, {"result": "cannot tell"}, {"result": "cannot tell"}]}),
+            "Ready to push, but 2 of 3 points are not confirmed.".into(),
+        ),
+        (
+            json!({"state": "error", "commits": 1}),
+            "Ready to push, but not checked.".into(),
+        ),
+        (
+            json!({"state": "failed", "commits": 0, "waits": [action]}),
+            "The independent check found faults.".into(),
+        ),
+        (
+            json!({"state": "passed", "commits": 0, "waits": [long]}),
+            format!("Next: {}...", "é".repeat(160)),
+        ),
+        (
+            json!({"state": "passed", "commits": 0, "waits": []}),
+            "Nothing is open. Look at the result, then select Done.".into(),
+        ),
+        (
+            json!({"state": "passed", "commits": 0, "waits": "wrong"}),
+            "Claude Code waits for your answer.".into(),
+        ),
+    ] {
+        conn.execute(
+            "UPDATE draft SET body = json_set(body, '$.verify', json(?1))",
+            [verify.to_string()],
+        )
+        .unwrap();
+        let task = app.get("/v0/ui/tasks/1").await;
+        assert_eq!(
+            (&task["column"], &task["note"]),
+            (&json!("waiting"), &json!(note))
+        );
+    }
+
     // After a new start, the event log says that the owner approved the plan. A new event keeps this stage.
     let state = matricisd::init_state(&app.home.path).unwrap();
     state.set_intake_dir(app.home.path.clone());
@@ -682,4 +758,145 @@ async fn a_task_shows_its_stage_and_the_plan() {
     let task = app.get("/v0/ui/tasks/1").await;
     assert_eq!(task["session"]["stage"], "code");
     assert_eq!(task["session"]["plan"], Value::Null);
+}
+
+#[tokio::test]
+async fn a_session_without_a_sign_does_not_show_as_work() {
+    let mut app = app();
+    let conn = bot_db(&app.home.path);
+    for (number, session) in [(1, "u"), (2, "no-hooks")] {
+        add_draft(
+            &conn,
+            number,
+            "working",
+            json!({"title": "Clock", "session": session}),
+        );
+    }
+    conn.execute("UPDATE draft SET changed = unixepoch() WHERE id = 2", [])
+        .unwrap();
+    hook(&app, "UserPromptSubmit", json!({})).await;
+    for number in [1, 2] {
+        let task = app.get(&format!("/v0/ui/tasks/{number}")).await;
+        assert_eq!(task["column"], "working", "{task}");
+    }
+    // Only the time changes. Task 1 has an old event, and task 2 has no event.
+    let old = chrono::Utc::now() - chrono::Duration::minutes(12);
+    let log = Connection::open(app.home.path.join("matricis.db")).unwrap();
+    log.execute("UPDATE event SET at = ?1", [old.to_rfc3339()])
+        .unwrap();
+    conn.execute(
+        "UPDATE draft SET changed = unixepoch() - 10800 WHERE id = 2",
+        [],
+    )
+    .unwrap();
+    let state = matricisd::init_state(&app.home.path).unwrap();
+    state.set_intake_dir(app.home.path.clone());
+    app.router = matricisd::api::app(state);
+    for (number, time) in [(1, "12 minutes"), (2, "3 hours")] {
+        let task = app.get(&format!("/v0/ui/tasks/{number}")).await;
+        assert_eq!(task["column"], "waiting", "{task}");
+        assert_eq!(
+            task["note"],
+            format!("No sign from Claude Code for {time}. Look at its window.")
+        );
+    }
+    // A new event makes the task normal again.
+    hook(
+        &app,
+        "PostToolUse",
+        json!({"tool_name": "Read", "tool_input": {}}),
+    )
+    .await;
+    assert_eq!(app.get("/v0/ui/tasks/1").await["column"], "working");
+}
+
+#[tokio::test]
+async fn the_owner_answers_the_session_in_the_app() {
+    let app = app();
+    let conn = bot_db(&app.home.path);
+    add_draft(
+        &conn,
+        1,
+        "working",
+        json!({"title": "Clock", "session": "u"}),
+    );
+    let question = |id: &str| json!({"tool_name": "AskUserQuestion", "matricis_id": id, "tool_input": {"questions": [{"question": "SECRET zone?"}]}});
+    let none = json!({"action": "none"});
+    let ask = |more: Value| post(&app, "/v0/ask", "PermissionRequest", more);
+
+    hook(&app, "PreToolUse", question("t1")).await;
+    assert_eq!(ask(question("t1")).await["action"], "wait");
+    let task = app.get("/v0/ui/tasks/1").await;
+    assert_eq!(task["session"]["ask"]["id"], "t1");
+    assert_eq!(task["note"], "Claude Code asks a question.");
+    let asks = app.get("/v0/ui/asks").await;
+    assert_eq!(asks["asks"][0]["id"], "T-0001");
+    assert_eq!(asks["asks"][0]["session"]["ask"]["kind"], "question");
+
+    // The entry for t2 has the signature of a different one.
+    let orders = r#"[{"id": "t0", "order": "{\"do\":\"reply\",\"answers\":{\"0\":\"UTC\"}}", "mac": "fba0c9486aadf94327103a22da66c04ff537fd627ede39a6f4220ece3913852d"}, {"id": "t1", "order": "{\"do\":\"reply\",\"answers\":{\"0\":\"UTC\"}}", "mac": "ed868e1efca8559e52b94972bbd3aed228d0b13d4e9179c189834288fccf13dd"}, {"id": "t2", "order": "{\"do\":\"reply\",\"answers\":{\"0\":\"UTC\"}}", "mac": "ed868e1efca8559e52b94972bbd3aed228d0b13d4e9179c189834288fccf13dd"}]"#;
+    conn.execute(
+        "INSERT INTO setting(name, value) VALUES('session_orders', ?1)",
+        [orders],
+    )
+    .unwrap();
+    assert_eq!(ask(question("t1")).await["action"], "wait", "no key");
+    app.state.set_order_key("key\n");
+    let answer = json!({"action": "answer", "answers": {"SECRET zone?": "UTC"}});
+    assert_eq!(ask(question("t1")).await, answer);
+    let task = app.get("/v0/ui/tasks/1").await;
+    assert_eq!(task["session"]["ask"], Value::Null);
+    assert_eq!(ask(question("t2")).await["action"], "wait");
+
+    // The owner answers in Claude Code.
+    hook(&app, "PostToolUse", question("t2")).await;
+    assert_eq!(ask(question("t2")).await, none);
+
+    let plan = json!({"tool_name": "ExitPlanMode", "matricis_id": "p", "tool_input": {"plan": "SECRET plan"}});
+    ask(plan).await;
+    let task = app.get("/v0/ui/tasks/1").await;
+    assert_eq!(task["note"], "The plan waits for your approval.");
+    conn.execute("UPDATE draft SET state = 'done'", []).unwrap();
+    assert_eq!(app.get("/v0/ui/asks").await["asks"], json!([]));
+    let log = std::fs::read(app.home.path.join("matricis.db")).unwrap();
+    assert!(!String::from_utf8_lossy(&log).contains("SECRET "));
+}
+
+#[tokio::test]
+async fn the_window_of_a_closed_task_closes_when_the_session_waits() {
+    let app = app();
+    let conn = bot_db(&app.home.path);
+    add_draft(
+        &conn,
+        1,
+        "working",
+        json!({"title": "Clock", "session": "u"}),
+    );
+    let report = |id: &'static str| post(&app, "/v0/ask", "Stop", json!({"matricis_id": id}));
+    let set = |state: &str, seconds: i64| {
+        conn.execute(
+            "UPDATE draft SET state = ?1, changed = unixepoch() + ?2",
+            rusqlite::params![state, seconds],
+        )
+        .unwrap();
+    };
+    hook(&app, "UserPromptSubmit", json!({})).await;
+    assert_eq!(report("r1").await["action"], "wait");
+    // The owner wrote in the window after the task was closed, so the owner still uses it.
+    set("done", -60);
+    assert_eq!(report("r1").await["action"], "wait");
+    for state in ["done", "rejected"] {
+        set(state, 60);
+        assert_eq!(report("r1").await["action"], "close");
+    }
+    set("working", 0);
+    assert_eq!(report("r2").await["action"], "wait", "opened again");
+    // Matricis did not open this session.
+    set("done", 60);
+    conn.execute(
+        "UPDATE draft SET body = json_set(body, '$.session', 'x')",
+        [],
+    )
+    .unwrap();
+    assert_eq!(report("r3").await["action"], "wait");
 }

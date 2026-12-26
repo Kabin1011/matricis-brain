@@ -21,6 +21,7 @@ import handoff
 import pipeline
 import questions
 import repo
+import sessions
 import talk
 import telegram
 from desk import Desk, command
@@ -119,10 +120,33 @@ class ListTests(TalkBase):
             self.send(text)
             self.assertIn("Cần bạn:\n• T-0001, 2 câu hỏi chờ bạn: Old page\n• T-0002, sẵn sàng để làm: Slow clock", self.texts()[-1])
         rows = self.last()["reply_markup"]["inline_keyboard"]
-        self.assertEqual([[key["text"] for key in row] for row in rows], [["Answer: T-0001 Old page"], ["Start: T-0002 Slow clock"]])
-        self.assertEqual((self.keys(), self.store.waiting_count(), self.ask.calls), (["card:d1", "card:d2"], 0, []))
+        self.assertEqual([[key["text"] for key in row] for row in rows],
+                         [["All 2 questions in one list"], ["Answer: T-0001 Old page"], ["Start: T-0002 Slow clock"]])
+        self.assertEqual((self.keys(), self.store.waiting_count(), self.ask.calls), (["qlist:0", "card:d1", "card:d2"], 0, []))
         self.tap("card:d1")
         self.assertEqual(self.keys()[:2], ["q:d1:0", "open:1"])
+
+    def test_session_that_waits_for_the_owner_is_first(self):
+        for _ in range(3):
+            self.task(draft())
+        with self.store.db as db:
+            db.execute("UPDATE draft SET state='working' WHERE id > 1")
+            db.execute("UPDATE draft SET body=json_set(body, '$.verify', json(?)) WHERE id = 3",
+                       [json.dumps({"state": "passed", "now": "The plan is ready.", "commits": 0, "waits": [], "mark": "x"})])
+        app = {"T-0002": {"column": "working", "note": "Claude Code works."}, "T-0003": {"column": "waiting", "note": "The plan waits for your approval."}}
+        with mock.patch.object(sessions, "states", lambda: app):
+            self.send("/tasks")
+            seen = talk.overview(self.store, ["T-0003"], ["web"], "")
+        text = self.last()["text"]
+        self.assertIn("Cần bạn:\n• T-0003, Claude Code chờ bạn (The plan waits for your approval): ", text)
+        self.assertLess(text.index("T-0003"), text.index("T-0001"))
+        self.assertIn("Đang làm:\n• T-0002, đang mở trong Claude Code (Claude Code works): ", text)
+        found = {item["id"]: item for item in seen["open"]}
+        self.assertEqual({name: item.get("session_now") for name, item in found.items()},
+                         {"T-0001": None, "T-0002": "Claude Code works.", "T-0003": "The plan waits for your approval."})
+        self.assertEqual(found["T-0003"]["details"]["record_and_check"], {"now": "The plan is ready.", "state": "passed"})
+        # Without the daemon, the answer must not guess.
+        self.assertIn("Not known", talk.overview(self.store, [], ["web"], "")["open"][-1]["session_now"])
 
     def test_long_list_has_pages_in_one_message(self):
         self.task(*[draft(f"Task {number}", questions=[]) for number in range(1, 12)])
@@ -137,7 +161,7 @@ class ListTests(TalkBase):
 
     def test_finished_tasks_come_last_and_need_nothing(self):
         self.task(draft("Old page", questions=[]), draft("New", questions=[]))
-        self.store.start_work(1, "s")
+        self.store.start_work(1, "s", "small")
         self.assertEqual([(item["id"], item["next"]) for item in board.open_work(self.store)], [("T-0002", "open"), ("T-0001", "in_session")])
         self.store.decide(1, "done")
         self.assertEqual([(item["id"], item["next"]) for item in board.open_work(self.store)], [("T-0002", "open")])
@@ -167,11 +191,11 @@ class QuestionTests(TalkBase):
         self.assertEqual([key["callback_data"] for row in end["reply_markup"]["inline_keyboard"] for key in row], ["qsend:d1", "q:d1:1", "qreview:0"])
         self.assertEqual(self.ask.calls, [], "no model for the questions")
 
-        self.step("qsend:d1", revised())
-        note = self.ask.calls[0]["text"]
-        self.assertIn("Question: Bỏ trang cũ hay thay?\nAnswer: Thay bằng trang mới", note)
-        self.assertIn("Question: Ai được xem?\nAnswer: You decide.", note)
+        self.tap("qsend:d1")
+        self.assertEqual(self.ask.calls, [], "no model for the answers")
         new = self.store.draft(2)
+        self.assertEqual(new["draft"]["questions"], [])
+        self.assertIn("Question: Ai được xem?\nAnswer: You decide.", new["draft"]["notes"][1])
         self.assertEqual((self.store.draft(1)["state"], new["state"], questions.given(self.store, "d1")), ("replaced", "draft", {}))
         self.assertIn("Thay bằng trang mới", new["draft"]["notes"][0], "the session gets the exact words")
         self.assertIn("open:2", self.keys())
@@ -197,7 +221,8 @@ class QuestionTests(TalkBase):
     def test_answers_stay_after_an_error_and_old_buttons_do_nothing(self):
         self.task()
         questions.give(self.store, "d1", 0, questions.OPTION, "Bỏ hẳn")
-        self.step("qsend:d1", base.claude_cli.ClaudeError("no network"))
+        with mock.patch.object(pipeline, "revise", side_effect=base.claude_cli.ClaudeError("no network")):
+            self.tap("qsend:d1")
         self.assertIn("no network", self.texts()[-1])
         self.assertEqual(questions.given(self.store, "d1")[0]["text"], "Bỏ hẳn")
         self.tap("reject:1")
@@ -211,11 +236,11 @@ class QuestionTests(TalkBase):
         self.step("inbox:web")
         number = self.store.open_drafts()[0]["number"]
         self.tap(f"q:d{number}:0")
-        self.assertIn("Sếp chưa điền cột: Tóm tắt", self.texts()[-1])
+        self.assertIn("Sếp chưa điền cột: Summary", self.texts()[-1])
         self.assertNotIn(f"qpick:d{number}:0:decide", self.keys(), "the bot does not invent a field of a form")
         self.send("Đồng hồ chậm 1 giờ", reply_to_message={"message_id": len(self.state["sent"])})
         self.tap(f"qsend:d{number}")
-        self.assertEqual(self.store.open_drafts()[-1]["draft"]["title"], "Đồng hồ chậm 1 giờ")
+        self.assertEqual(self.store.open_drafts()[-1]["draft"]["form"]["values"]["summary"], "Đồng hồ chậm 1 giờ")
 
     def test_old_questions_get_simple_words_one_time(self):
         self.task(draft(questions=[{"text": "Ý m là sao?", "blocking": True}]))
@@ -236,7 +261,7 @@ def said(number, quote, text="", option=0, you_decide=False):
     return {"number": number, "option": option, "you_decide": you_decide, "text": text, "quote": quote}
 
 
-class ListTests(TalkBase):
+class QuestionListTests(TalkBase):
     """All open questions in one list, and one reply for them."""
 
     def setUp(self):
@@ -289,14 +314,15 @@ class ListTests(TalkBase):
         self.assertEqual((self.store.draft(1)["state"], self.ask.calls), ("draft", []), "nothing changes before the owner sends")
 
         send = self.button("Send to 2 tasks")
-        self.ask.results += [revised(), revised()]
         self.tap(send)
         self.assertEqual([self.store.draft(number)["state"] for number in (1, 2)], ["replaced", "replaced"])
-        self.assertIn("Answer: Bỏ hẳn", self.ask.calls[0]["text"])
-        self.assertIn("Answer: Chỉ bản production", self.ask.calls[1]["text"])
+        new = [row["draft"] for row in self.store.open_drafts()]
+        self.assertIn("Answer: Bỏ hẳn", new[0]["notes"][0])
+        self.assertIn("Answer: Chỉ bản production", new[1]["notes"][0])
+        self.assertEqual([len(draft["questions"]) for draft in new], [1, 0], "question 2 has no answer and stays")
         self.tap(send)
         self.assertIn(cards.CHANGED, self.texts()[-2:])
-        self.assertEqual(len(self.ask.calls), 2, "a second press sends nothing")
+        self.assertEqual(len(self.store.drafts()), 4, "a second press sends nothing")
 
     def test_short_reply_needs_no_model(self):
         self.tap("qlist:0")
@@ -360,10 +386,9 @@ class ListTests(TalkBase):
         self.match(said(3, "production", option=1))
         self.bot._idle()
         self.assertEqual([item["n"] for item in json.loads(self.store.get("listed"))], [1, 2, 3])
-        self.ask.results += [revised(), revised()]
         asked = {item["n"]: item["text"] for item in json.loads(self.store.get("listed"))}
         self.bot.order(json.dumps({"id": "s", "do": "answer_all", "note": "", "answers": {"1": "Bỏ hẳn", "2": "", "3": "Production"}, "asked": asked}))
-        self.assertIn("Answer: You decide", self.ask.calls[0]["text"])
+        self.assertIn("Answer: You decide", self.store.open_drafts()[0]["draft"]["notes"][1])
         self.assertEqual(json.loads(self.store.get("replies"))[-1]["result"], "done")
         self.assertEqual(self.store.get("answers"), "{}")
         self.bot.order(json.dumps({"id": "t", "do": "answer_all", "answers": {"7": "x"}}))
@@ -610,10 +635,10 @@ class AnswerTests(TalkBase):
 
     def test_answers_from_the_app(self):
         self.task()
-        self.ask.results = [revised()]
         self.bot.order(json.dumps({"id": "k", "do": "correct", "number": 1, "task": "T-0001", "answers": {"0": "Bỏ hẳn", "1": ""}}))
         self.assertEqual(json.loads(self.store.get("replies"))[-1]["result"], "done")
-        self.assertIn("Answer: Bỏ hẳn\nQuestion: Ai được xem?\nAnswer: You decide.", self.ask.calls[0]["text"])
+        new = self.store.draft(2)["draft"]
+        self.assertEqual((len(new["notes"]), new["questions"], self.ask.calls), (2, [], []))
 
     def test_answer_comes_during_long_work(self):
         """The thread that answers has its own store and its own agents."""

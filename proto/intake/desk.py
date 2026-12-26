@@ -7,7 +7,8 @@ for Telegram. It keeps each update in the store, and it does only what needs no 
   - it says that a pressed button waits for the present job,
   - it shows what the bot does now, and the list of tasks,
   - it goes through the open questions of a task with the owner, or lists the questions of all tasks,
-  - it keeps a question to Claude for the thread that answers (talk.py).
+  - it keeps a question to Claude for the thread that answers (talk.py),
+  - it gives a decision of the owner to a session of Claude Code (sessions.py).
 """
 from __future__ import annotations
 
@@ -17,9 +18,12 @@ import time
 
 import board
 import cards
+import forms
 import gather
 import questions
+import sessions
 import talk
+from pipeline import file_mark
 from store import Store
 from telegram_api import TelegramError
 
@@ -40,20 +44,38 @@ def command(text: str) -> str:
 
 
 def content(message: dict) -> str:
-    """Return what the bot can read in a message: "text", "picture", "file" or ""."""
+    """Return what the bot can use in a message: "text", "picture", "file" or ""."""
     document = message.get("document", {})
     if message.get("photo") or document.get("mime_type", "").startswith("image/"):
         return "picture"
-    if document.get("file_name", "").lower().endswith(TEXT_FILES) and document.get("file_size", 0) <= LONGEST_FILE:
+    if document and not message.get("animation"):  # Telegram also gives a document for an animation.
         return "file"
     return "text" if message.get("text") or message.get("caption") else ""
+
+
+def load(api, message: dict) -> tuple[str, bytes | None, list[tuple[str, bytes]]]:
+    """Return the text, the picture and the files of a message.
+
+    The bot reads a short text file and the form in a package of the page. The session of the task gets all files.
+    """
+    text, kind, document = message.get("text") or message.get("caption") or "", content(message), message.get("document", {})
+    if kind == "picture":  # The last size of a photo is the largest.
+        return text, api.download((message["photo"][-1] if message.get("photo") else document)["file_id"]), []
+    if kind != "file":
+        return text, None, []
+    name, data = " ".join(document.get("file_name", "").split()) or "file", api.download(document["file_id"])
+    if name.lower().endswith(".zip") and (package := forms.unpack(data)):
+        return f"{text}\n{package[0]}".strip(), None, package[1]
+    words = data.decode("utf-8", errors="replace") if name.lower().endswith(TEXT_FILES) and len(data) <= LONGEST_FILE else ""
+    return f"{text}\n{file_mark(name)}\n{words}".strip(), None, [(name, data)]
 
 
 class Desk:
     """`api` can be None: the app works without Telegram. Each thread needs a `Desk` with a store of its own."""
 
-    def __init__(self, api, store: Store, owner: int, clock=time.time):
+    def __init__(self, api, store: Store, owner: int, clock=time.time, phone=None):
         self.api, self.store, self.owner, self._clock = api, store, owner, clock
+        self._phone = phone  # The cards of the sessions (sessions.py). Only the desk that gets the updates has it.
 
     def mine(self, update: dict) -> bool:
         """True for a button and for a private message of the owner."""
@@ -89,7 +111,7 @@ class Desk:
 
     BUTTONS = {"card": "_show", "list": "_turn", "q": "_question", "qpick": "_pick", "qtype": "_type", "qcopy": "_copy",
                "qlist": "_list_questions", "qall": "_type_all", "qreview": "review", "talkrest": "_rest",
-               "talk": "_ask_inbox", "talkagain": "_ask_again", "talkrepo": "_ask_repo", "talktask": "_to_inbox"}
+               "talk": "_ask_inbox", "talkagain": "_ask_again", "talkrepo": "_ask_repo", "talktask": "_to_inbox", "s": "_session"}
 
     def _answer_now(self, message: dict, update_id: int) -> bool:
         """Answer a message that needs no work of the bot. Return False for the other messages."""
@@ -113,7 +135,11 @@ class Desk:
         waits, self_made = self._expected(), not forwarded
         if waits.get("forwarded") and self_made:
             waits = {}  # Only the other parts of the forwarded reply belong to it.
-        if place := questions.by_card(self.store, card):
+        name = self._phone.of_card(card) if self._phone else ""
+        if self_made and (name := name or (waits.get("ask", "") if waits.get("for") == "session" else "")):
+            if not self._phone.typed(self.store, name, text):
+                self._send(cards.SESSION_CLOSED)
+        elif place := questions.by_card(self.store, card):
             self._own_answer(*place, text)
         elif (card and card in json.loads(self.store.get("list_cards") or "[]")) or waits.get("for") == "answers":
             self._all_answers(text, message, update_id)
@@ -213,10 +239,10 @@ class Desk:
 
     # State
     def status(self, page: int = 0, old: int = 0) -> None:
-        """Say what the bot does now and what waits for the owner. This reads the store only."""
+        """Say what the bot does now and what waits for the owner. The state of a session comes from the daemon."""
         work = json.loads(self.store.get("work") or "{}")
         held = json.loads(self.store.get("held", "[]"))
-        tasks = board.open_work(self.store) + board.closed_work(self.store)
+        tasks = board.open_work(self.store, sessions.states()) + board.closed_work(self.store)
         text, keys = cards.status(work, self._clock(), tasks, held, self._count() if self.many() else 0, page)
         if not old or self._quietly("editMessageText", chat_id=self.owner, message_id=old, text=text, reply_markup=keys) is None:
             self._send(text, reply_markup=keys)
@@ -267,6 +293,15 @@ class Desk:
         key, index = value.split(":")
         self._expect({"for": "answer", "key": key, "index": int(index)})
         self._send(cards.TYPE_ANSWER)
+
+    def _session(self, value: str, _card: int) -> None:
+        """Use a button on the card of a session."""
+        result = self._phone.button(self.store, value) if self._phone else "closed"
+        if result == "type":
+            self._expect({"for": "session", "ask": value.split(":")[0]})
+            self._send(cards.TYPE_ANSWER)
+        elif result:
+            self._send(cards.SESSION_CLOSED)
 
     def _own_answer(self, key: str, index: int, text: str) -> None:
         questions.give(self.store, key, index, questions.OWN, text)
@@ -386,7 +421,8 @@ class Desk:
 
     # Cards. `call` does the request, so the bot can keep a card that it cannot send now.
     def row(self, number: int) -> dict:
-        return dict(self.store.draft(number), repeats=self.store.repeats(number), can_move=self.many())
+        return dict(self.store.draft(number), repeats=self.store.repeats(number), can_move=self.many(),
+                    attached=self.store.count_attached(number))
 
     def _post(self, call, text: str, keys: dict, keep) -> None:
         sent = call("sendMessage", chat_id=self.owner, text=text, parse_mode="HTML", reply_markup=keys)

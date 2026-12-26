@@ -5,7 +5,10 @@
 //!
 //! The orders of the owner go from the window through this process to the standard input of the bot.
 //! There is no HTTP route and no file for them, because each program of the user can use these.
+//! The daemon reads some of these orders in the database of the bot. For this, the app makes a key at its start and gives it
+//! to both programs through their standard input. The bot signs with it, and the daemon checks the signature (D-051).
 
+use base64::{engine::general_purpose::STANDARD as BASE64, Engine};
 use matricis_cli::{daemon, dashboard_url, install};
 use serde_json::{json, Value};
 use std::fs;
@@ -13,7 +16,7 @@ use std::io::{self, Write};
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, ExitStatus, Stdio};
 use std::sync::mpsc::{Receiver, RecvTimeoutError};
-use std::sync::Mutex;
+use std::sync::{Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
 const TICK: Duration = Duration::from_secs(3);
@@ -29,6 +32,8 @@ const DAEMON_PAUSE: Duration = Duration::from_secs(15);
 const LOG_LIMIT: u64 = 1024 * 1024;
 /// Longest text of the owner in one order, in characters.
 const LONGEST_NOTE: usize = 20_000;
+/// Largest package with the files of a request. The page permits 19 MB of files.
+const LARGEST_PACKAGE: usize = 20_000_000;
 const LONGEST_ANSWER: usize = 4_000;
 /// Questions of one task.
 const MOST_ANSWERS: usize = 100;
@@ -61,8 +66,8 @@ pub enum Order {
     PauseBot(bool),
     /// Start the bot again now, for example after a change of its settings.
     RestartBot,
-    /// Give one line to the bot. The line comes from `page_order`.
-    Bot(String),
+    /// Give one order to the bot. It comes from `page_order`.
+    Bot(PageOrder),
     /// Stop the bot and the daemon, and end the supervisor.
     Quit,
 }
@@ -75,6 +80,8 @@ pub struct PageOrder {
     pub line: String,
     /// The app asks this question in a window of its own before it sends the line.
     pub question: Option<String>,
+    /// The ZIP file with the files of a new request. It is too large for the line.
+    pub package: Option<Vec<u8>>,
 }
 
 /// Return the address of a source or of a page in Notion that the owner opens in the browser. The address comes from
@@ -99,6 +106,12 @@ fn good_answers(answers: &Value) -> bool {
         })
 }
 
+/// True for the id of an item of a session that waits for the owner.
+fn good_ask(id: &str) -> bool {
+    let plain = |b: u8| b.is_ascii_alphanumeric() || b"_-".contains(&b);
+    (1..=100).contains(&id.len()) && id.bytes().all(plain)
+}
+
 /// Read a message of the page. Return `None` if it is not an order that the app knows.
 pub fn page_order(text: &str) -> Option<PageOrder> {
     let order: Value = serde_json::from_str(text).ok()?;
@@ -116,10 +129,20 @@ pub fn page_order(text: &str) -> Option<PageOrder> {
         "errand" | "write" | "refuse" | "again" | "totask" | "tonotion"
     );
     let prefixes: &[&str] = if about_errand { &["R-", "N-"] } else { &["T-"] };
+    // What the owner decided about an item of a session. `ask` is the id of the item.
+    let about_ask = matches!(action, "reply" | "allow" | "deny" | "say");
+    let ask = order["ask"].as_str().unwrap_or("");
     let known_task = prefixes
         .iter()
         .find_map(|prefix| task.strip_prefix(prefix))
         .is_some_and(|digits| !digits.is_empty() && digits.bytes().all(|b| b.is_ascii_digit()));
+    let package = match order["package"].as_str() {
+        None => None,
+        Some(text) if action == "add" && text.len() / 4 * 3 <= LARGEST_PACKAGE => {
+            Some(BASE64.decode(text).ok()?)
+        }
+        Some(_) => return None,
+    };
     let question = match action {
         "open" => Some(format!(
             "Do you want to open {task} in Claude Code?\n\nThis starts a session in a new window. It works in your folder of the repository. It shows you a plan first, and changes no file before you approve it."
@@ -137,23 +160,23 @@ pub fn page_order(text: &str) -> Option<PageOrder> {
         // One reply that the bot puts below the open questions. The tasks change only after "answer_all".
         "match" if !note.trim().is_empty() => None,
         "answer_all" if order["answers"].as_object().is_some_and(|all| !all.is_empty()) => None,
+        "reply" if order["answers"].as_object().is_some_and(|all| !all.is_empty()) => None,
+        "allow" | "deny" => None,
+        "say" if !note.trim().is_empty() => None,
         _ => return None,
     };
     if id.is_empty()
         || id.len() > 40
         || !id.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-')
         || note.chars().count() > LONGEST_NOTE
+        || (about_ask && !good_ask(ask))
         || (!(about_repo
             || matches!(
                 action,
                 "add" | "read" | "clear" | "go" | "ask" | "match" | "answer_all"
             ))
             && !known_task)
-        || !match action {
-            // The size of the task selects the model and the reviews.
-            "open" => matches!(kind, "" | "small" | "medium" | "large"),
-            _ => matches!(kind, "" | "research" | "notion"),
-        }
+        || !matches!(kind, "" | "research" | "notion")
         || (about_repo && repo.is_empty())
         || !good_answers(&order["answers"])
         // The text of each question that the owner answered. The bot compares it with the present question.
@@ -165,11 +188,12 @@ pub fn page_order(text: &str) -> Option<PageOrder> {
     {
         return None;
     }
-    let line = json!({"id": id, "do": action, "number": number, "task": task, "note": note, "repo": repo, "kind": kind, "answers": order["answers"], "asked": order["asked"]});
+    let line = json!({"id": id, "do": action, "number": number, "task": task, "note": note, "repo": repo, "kind": kind, "ask": ask, "answers": order["answers"], "asked": order["asked"], "package": package.is_some()});
     Some(PageOrder {
         id: id.to_owned(),
         line: line.to_string(),
         question,
+        package,
     })
 }
 
@@ -204,6 +228,8 @@ pub struct Bot {
     next_start: Instant,
     delay: Duration,
     group: process::Group,
+    /// The first order for each new bot: how it talks to the daemon.
+    link: Option<String>,
 }
 
 impl Bot {
@@ -215,6 +241,7 @@ impl Bot {
             next_start: Instant::now(),
             delay: FIRST_DELAY,
             group: process::Group::new(),
+            link: None,
         }
     }
 
@@ -235,7 +262,12 @@ impl Bot {
             return;
         }
         match self.spawn() {
-            Ok(child) => self.child = Some((child, now)),
+            Ok(child) => {
+                self.child = Some((child, now));
+                if let Some(link) = self.link.clone() {
+                    self.give(&link);
+                }
+            }
             Err(error) => {
                 self.log(&format!(
                     "Cannot start Python: {error}. Install Python 3 from python.org."
@@ -255,6 +287,21 @@ impl Bot {
         if !sent {
             self.log("The bot does not run, so it did not get an order of the app.");
         }
+    }
+
+    /// Give one order of the page to the bot. The files of a request go in a file that the bot reads and deletes.
+    /// A different program can also write there, but only the line in the pipe starts work, and this work is a draft.
+    fn give_order(&mut self, order: &PageOrder) {
+        if let (Some(package), Some(_)) = (&order.package, &self.child) {
+            let folder = self.data.join("packages");
+            let path = folder.join(format!("{}.zip", order.id));
+            if let Err(error) = fs::create_dir_all(&folder).and_then(|()| fs::write(path, package))
+            {
+                // Without the file, the bot tells the owner that the files did not arrive.
+                self.log(&format!("Cannot write the files of a request: {error}"));
+            }
+        }
+        self.give(&order.line);
     }
 
     fn plan_restart(&mut self, now: Instant, status: ExitStatus) {
@@ -417,6 +464,19 @@ pub fn run_always(orders: &Receiver<Order>, shared: &Mutex<State>) {
     }
 }
 
+/// Return the key that signs the orders of the owner. It is new at each start of the app, and it is never in a file.
+fn order_key() -> &'static str {
+    static KEY: OnceLock<String> = OnceLock::new();
+    KEY.get_or_init(|| matricisd::config::new_token().unwrap_or_default())
+}
+
+/// Return the first order for the bot: the address and the token of the daemon, and the key.
+fn link(target: &daemon::Target, key: &str) -> Option<String> {
+    let url = format!("http://127.0.0.1:{}", target.port);
+    let token = target.token().ok()?;
+    Some(json!({"do": "link", "url": url, "token": token, "key": key}).to_string())
+}
+
 /// Run until the order `Quit`. Put each new state in `shared`.
 fn run(orders: &Receiver<Order>, shared: &Mutex<State>) {
     let Ok(target) = daemon::Target::from_env() else {
@@ -424,19 +484,39 @@ fn run(orders: &Receiver<Order>, shared: &Mutex<State>) {
     };
     let mut bot = bot_paths(&target.dir).map(|(script, data)| Bot::new(script, data));
     let (mut paused, mut last_start, mut last_restart) = (false, None::<Instant>, None);
+    let key = order_key();
+    let start = |target: &daemon::Target| {
+        daemon::start_with_key(target, daemon_exe(), Some(key));
+    };
     loop {
         match target.health() {
             // A hook handler that does not end blocks the daemon.
             Ok(health) => {
-                daemon::restart_if_stuck(&target, &health, daemon_exe(), &mut last_restart);
+                let known = health["order_key"] == daemon::token_fingerprint(key);
+                // The installer or a command started this daemon, so it does not have the key.
+                if !known && last_start.is_none_or(|at| at.elapsed() > DAEMON_PAUSE) {
+                    last_start = Some(Instant::now());
+                    daemon::stop(&target);
+                    start(&target);
+                } else {
+                    let exe = daemon_exe();
+                    daemon::restart_if_stuck(&target, &health, exe, &mut last_restart, Some(key));
+                }
             }
             Err(_) if last_start.is_none_or(|at| at.elapsed() > DAEMON_PAUSE) => {
                 last_start = Some(Instant::now());
-                daemon::start(&target, daemon_exe());
+                start(&target);
             }
             Err(_) => {}
         }
         if let Some(bot) = bot.as_mut().filter(|_| !paused) {
+            // The daemon makes the token at its first start, so the bot can need a later try.
+            if bot.link.is_none() {
+                bot.link = link(&target, key);
+                if let Some(link) = bot.link.clone().filter(|_| bot.child.is_some()) {
+                    bot.give(&link);
+                }
+            }
             bot.tick(Instant::now());
         }
         let state = read_state(&target, paused);
@@ -453,9 +533,9 @@ fn run(orders: &Receiver<Order>, shared: &Mutex<State>) {
                     bot.stop();
                 }
             }
-            Ok(Order::Bot(line)) => {
+            Ok(Order::Bot(order)) => {
                 if let Some(bot) = &mut bot {
-                    bot.give(&line);
+                    bot.give_order(&order);
                 }
             }
             Ok(Order::Quit) | Err(RecvTimeoutError::Disconnected) => break,
@@ -671,6 +751,30 @@ mod tests {
     }
 
     #[test]
+    fn the_files_of_a_request_go_in_a_file_for_the_bot() {
+        let order = |action: &str, package: &str| {
+            page_order(
+                &json!({"id": "a-1", "do": action, "note": "x", "package": package}).to_string(),
+            )
+        };
+        assert_eq!(order("ask", "UEs="), None);
+        assert_eq!(order("add", "not base64"), None);
+        assert_eq!(order("add", &"A".repeat(LARGEST_PACKAGE / 3 * 4 + 8)), None);
+        let order = order("add", "UEs=").unwrap();
+        assert!(order.line.contains("\"package\":true") && !order.line.contains("UEs="));
+        let mut bot = bot("package", "input()");
+        let path = bot.data.join("packages").join("a-1.zip");
+        fs::write(bot.data.join("bot.json"), "{}").unwrap();
+        bot.give_order(&order);
+        assert!(!path.exists(), "no bot reads and deletes this file");
+        bot.tick(Instant::now());
+        bot.give_order(&order);
+        assert_eq!(fs::read(path).unwrap(), b"PK");
+        wait(&mut bot);
+        fs::remove_dir_all(&bot.data).unwrap();
+    }
+
+    #[test]
     fn a_session_and_a_change_in_notion_need_a_second_answer() {
         let order = |action: &str, task: &str, id: &str| {
             page_order(&json!({"id": id, "do": action, "number": 3, "task": task}).to_string())
@@ -703,19 +807,6 @@ mod tests {
         assert!(kind("notion").unwrap().line.contains("\"kind\":\"notion\""));
         assert_eq!(kind("all"), None);
         assert_eq!(kind("large"), None);
-        let size = |size: &str| {
-            page_order(
-                &json!({"id": "a", "do": "open", "number": 2, "task": "T-0002", "kind": size})
-                    .to_string(),
-            )
-        };
-        for name in ["small", "medium", "large"] {
-            assert!(size(name)
-                .unwrap()
-                .line
-                .contains(&format!("\"kind\":\"{name}\"")));
-        }
-        assert_eq!(size("notion"), None);
         let long = json!({"id": "a", "do": "add", "note": "x".repeat(LONGEST_NOTE + 1)});
         assert_eq!(page_order(&long.to_string()), None);
     }
@@ -748,6 +839,28 @@ mod tests {
         let seen: Value = serde_json::from_str(&line).unwrap();
         assert_eq!(seen["asked"], json!({"3": "Is it new?"}));
         assert_eq!(page("match", "1a, 2b", Value::Null), Some(None));
+
+        let ask = |action: &str, task: &str, ask: &str, note: &str, answers: Value| {
+            let order = json!({"id": "a", "do": action, "task": task, "ask": ask, "note": note, "answers": answers});
+            page_order(&order.to_string()).map(|order| order.question)
+        };
+        let yes = json!({"0": "UTC"});
+        assert_eq!(ask("reply", "T-0002", "1-2", "", yes.clone()), Some(None));
+        assert_eq!(ask("reply", "T-0002", "1-2", "", json!({})), None);
+        assert_eq!(ask("reply", "T-0002", "", "", yes.clone()), None);
+        assert_eq!(ask("reply", "T-0002", "a b", "", yes.clone()), None);
+        assert_eq!(ask("reply", "", "1-2", "", yes), None);
+        for (action, note, good) in [
+            ("allow", "", true),
+            ("deny", "", true),
+            ("deny", "Change b", true),
+            ("say", "Push it", true),
+            ("say", " ", false),
+            ("hand_back", "", false),
+        ] {
+            let order = ask(action, "T-0002", "1-2", note, Value::Null);
+            assert_eq!(order.is_some(), good, "{action} {note}");
+        }
         assert_eq!(page("match", " ", Value::Null), None);
         for wrong in [
             json!(["a"]),

@@ -132,6 +132,15 @@ pub fn find_daemon_exe(own_dir: Option<&Path>, bin_dir: Option<&Path>) -> Option
 
 /// `matricis daemon start`. Return the exit code.
 pub fn start(target: &Target, daemon_exe: Option<PathBuf>) -> i32 {
+    start_with_key(target, daemon_exe, None)
+}
+
+/// Start the daemon. `order_key` signs the orders of the owner (D-051). It goes through a pipe, so no other program sees it.
+pub fn start_with_key(
+    target: &Target,
+    daemon_exe: Option<PathBuf>,
+    order_key: Option<&str>,
+) -> i32 {
     if target.healthy() {
         println!(
             "The daemon is already running on 127.0.0.1:{}.",
@@ -153,6 +162,9 @@ pub fn start(target: &Target, daemon_exe: Option<PathBuf>) -> i32 {
     let log = fs::File::create(&log_path).ok();
     let mut command = Command::new(&exe);
     command.stdin(Stdio::null()).stdout(Stdio::null());
+    if order_key.is_some() {
+        command.arg("--order-key").stdin(Stdio::piped());
+    }
     match log {
         Some(file) => command.stderr(Stdio::from(file)),
         None => command.stderr(Stdio::null()),
@@ -173,6 +185,10 @@ pub fn start(target: &Target, daemon_exe: Option<PathBuf>) -> i32 {
             return 1;
         }
     };
+    if let (Some(key), Some(mut input)) = (order_key, child.stdin.take()) {
+        use std::io::Write;
+        let _ = writeln!(input, "{key}");
+    }
     let deadline = Instant::now() + START_WAIT;
     while Instant::now() < deadline {
         if target.healthy() {
@@ -315,6 +331,7 @@ pub fn restart_if_stuck(
     health: &serde_json::Value,
     daemon_exe: Option<PathBuf>,
     last_restart: &mut Option<Instant>,
+    order_key: Option<&str>,
 ) -> bool {
     let stuck = stuck_hooks(health);
     if stuck.is_empty() || last_restart.is_some_and(|at| at.elapsed() < WATCHDOG_PAUSE) {
@@ -334,7 +351,7 @@ pub fn restart_if_stuck(
         let _ = file.write_all(watchdog_line(seconds, &stuck).as_bytes());
     }
     stop(target);
-    start(target, daemon_exe) == 0
+    start_with_key(target, daemon_exe, order_key) == 0
 }
 
 pub fn print_health_warnings(dir: &Path, local: Option<&str>, remote: Option<&str>) {
@@ -489,12 +506,12 @@ mod tests {
         };
         let mut last = None;
         let ok = serde_json::json!({"status": "ok", "hooks_stuck": []});
-        assert!(!restart_if_stuck(&target, &ok, None, &mut last));
+        assert!(!restart_if_stuck(&target, &ok, None, &mut last, None));
         assert!(last.is_none());
         let stuck =
             serde_json::json!({"hooks_stuck": [{"event": "Stop", "stage": "engine", "age_s": 11}]});
         let mut recent = Some(Instant::now());
-        assert!(!restart_if_stuck(&target, &stuck, None, &mut recent));
+        assert!(!restart_if_stuck(&target, &stuck, None, &mut recent, None));
     }
 
     const NETSTAT: &str = "\

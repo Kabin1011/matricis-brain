@@ -1,6 +1,7 @@
 //! The pages of the window and the data that they read (`/ui` and `/v0/ui`). They only read (D-019).
 
 use crate::api::{error_response, lock, AppState};
+use crate::asks::Task;
 use crate::{activity, changes, hooks, tasks};
 use axum::extract::{Path as UrlPath, Query, State};
 use axum::http::{header, HeaderMap, HeaderValue, StatusCode};
@@ -13,7 +14,7 @@ use rusqlite::{Connection, OptionalExtension};
 use serde::Deserialize;
 use serde_json::{json, Value};
 use std::path::Path;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 const DAY: Duration = Duration::from_secs(24 * 60 * 60);
 
@@ -28,6 +29,7 @@ pub(crate) fn routes() -> Router<AppState> {
         .route("/v0/ui/state", get(ui_state))
         .route("/v0/ui/tasks", get(ui_tasks))
         .route("/v0/ui/tasks/{number}", get(ui_task))
+        .route("/v0/ui/asks", get(ui_asks))
         .route("/v0/ui/repos", get(ui_repos))
         .route("/v0/ui/commits", get(ui_commits))
         .route("/v0/ui/commits/{sha}", get(ui_commit))
@@ -47,6 +49,14 @@ const UI_HEADER: [(&str, &str); 3] = [
     ("/*HEADERCSS*/", include_str!("../ui/header.css")),
     ("<!--TABS-->", include_str!("../ui/header.html")),
 ];
+/// The forms for a new request. The web page of the requester uses the same files.
+const UI_FORMS: [(&str, &str); 2] = [
+    (
+        "/*FORMS*/null",
+        include_str!("../../../proto/intake/forms.json"),
+    ),
+    ("/*FORMJS*/", include_str!("../../../proto/intake/form.js")),
+];
 const UI_TOKEN_SLOT: &str = r#"<meta name="matricis-token" content="">"#;
 
 /// Return true if the request is a top-level page load that the user started: an address typed
@@ -64,7 +74,7 @@ fn user_page_load(headers: &HeaderMap) -> bool {
 /// token file of the user in any case.
 fn ui_page(html: &str, path: &str, headers: &HeaderMap, token: &str) -> String {
     let mut page = html.to_owned();
-    for (slot, text) in UI_HEADER {
+    for (slot, text) in UI_HEADER.into_iter().chain(UI_FORMS) {
         page = page.replacen(slot, text, 1);
     }
     let page = page
@@ -239,6 +249,14 @@ async fn ui_tasks(State(state): State<AppState>) -> Response {
     read_tasks(state, |folder, look| tasks::list(folder, look).map(Some)).await
 }
 
+/// All that waits for the owner in the sessions. The bot asks this each second, and shows it in Telegram.
+async fn ui_asks(State(state): State<AppState>) -> Response {
+    read_tasks(state, |folder, look| {
+        Ok(Some(json!({"asks": tasks::waiting(folder, look)?})))
+    })
+    .await
+}
+
 async fn ui_task(State(state): State<AppState>, UrlPath(number): UrlPath<i64>) -> Response {
     read_tasks(state, move |folder, look| {
         tasks::detail(folder, number, look)
@@ -256,7 +274,22 @@ async fn read_tasks(
     let work = move || {
         read(&folder, &|session| {
             let key = format!("claude_code:{session}");
-            state.0.sessions.get(&key, &state.0.read_db)
+            let mut now = state.0.sessions.get(&key, &state.0.read_db)?;
+            let at = Instant::now();
+            // The owner can send a message at the moment when the window closes. It must not disappear.
+            if let Some(id) = state.0.asks.closed(session) {
+                let key = lock(&state.0.order_key).clone();
+                if let Ok(Task::Open(Some(order))) =
+                    tasks::task_of(&folder, &key, session, &id, |_| true)
+                {
+                    state.0.asks.late(session, order, at);
+                }
+            }
+            now.add(
+                state.0.asks.of(session, at),
+                state.0.asks.message(session, at),
+            );
+            Some(now)
         })
     };
     let (status, code, message) = match tokio::task::spawn_blocking(work).await {
@@ -300,8 +333,8 @@ fn ui_response(page: String) -> Response {
 #[cfg(test)]
 mod tests {
     use super::{
-        ui_page, HeaderMap, CHANGES_HTML, TASKS_HTML, UI_AUTH, UI_AUTH_SLOT, UI_HEADER, UI_THEME,
-        UI_THEME_SLOT, UI_TOKEN_SLOT,
+        ui_page, HeaderMap, CHANGES_HTML, TASKS_HTML, UI_AUTH, UI_AUTH_SLOT, UI_FORMS, UI_HEADER,
+        UI_THEME, UI_THEME_SLOT, UI_TOKEN_SLOT,
     };
 
     /// The dashboard must open from a bookmark or a new tab. Thus the page keeps the token in
@@ -340,6 +373,16 @@ mod tests {
             assert_eq!(page.matches(r#"aria-current="page">"#).count(), 1);
             assert!(page.contains(&format!(r#"<a href="{path}" aria-current="page">"#)));
             assert!(html.contains("matricis-drawn"));
+        }
+    }
+
+    #[test]
+    fn tasks_page_has_the_forms() {
+        let page = ui_page(TASKS_HTML, "/ui", &HeaderMap::new(), "");
+        for (slot, text) in UI_FORMS {
+            assert_eq!(TASKS_HTML.matches(slot).count(), 1);
+            assert!(!page.contains(slot) && page.contains(text));
+            assert!(!text.contains("</script"));
         }
     }
 

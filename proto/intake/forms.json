@@ -1,0 +1,37 @@
+{
+  "bug": {
+    "header": "BUG REPORT", "old": "BÁO LỖI", "name": "Bug report",
+    "fields": [
+      {"key": "summary", "label": "Summary", "old": "Tóm tắt", "hint": "Write one sentence. Example: I select Save, but the page does not keep the data.", "required": true, "kind": "line", "options": []},
+      {"key": "time", "label": "Time of the problem", "old": "Lúc xảy ra", "hint": "An approximate time is sufficient. It helps to find the correct part of the log.", "required": true, "kind": "moment", "options": ["Now"]},
+      {"key": "place", "label": "Page or link", "old": "Trang hoặc link", "hint": "Paste the link from the address bar, or write the name of the screen.", "required": true, "kind": "line", "options": []},
+      {"key": "environment", "label": "Environment", "old": "Môi trường", "hint": "", "required": true, "kind": "choice", "options": ["Production", "Test version", "Local computer", "Not known"]},
+      {"key": "steps", "label": "Steps", "old": "Các bước đã làm", "hint": "Write one step on each line. Use the exact names of the buttons.", "required": true, "kind": "long", "options": []},
+      {"key": "actual", "label": "Actual result", "old": "Kết quả nhìn thấy", "hint": "Copy the exact words of the error message, if there is one.", "required": true, "kind": "long", "options": []},
+      {"key": "expected", "label": "Expected result", "old": "Kết quả mong đợi", "hint": "Write what the page must show.", "required": true, "kind": "long", "options": []},
+      {"key": "frequency", "label": "Frequency", "old": "Tần suất", "hint": "", "required": true, "kind": "choice", "options": ["Each time", "Sometimes", "One time", "Not tried again"]},
+      {"key": "severity", "label": "Severity", "old": "Mức độ", "hint": "", "required": true, "kind": "choice", "options": ["I cannot use it", "I can use it with difficulty", "Small fault"]},
+      {"key": "device", "label": "Device", "old": "Thiết bị", "hint": "", "required": false, "kind": "choice", "options": ["Computer", "Phone", "Tablet"]},
+      {"key": "browser", "label": "Browser", "old": "Trình duyệt", "hint": "", "required": false, "kind": "choice", "options": ["Chrome", "Safari", "Edge", "Firefox", "Other"]},
+      {"key": "account", "label": "Account with the problem", "old": "Tài khoản bị lỗi", "hint": "Write the display name or the type of the account. Do not write a password.", "required": false, "kind": "line", "options": []},
+      {"key": "related", "label": "Links and files", "old": "Tài liệu liên quan", "hint": "Paste links here. Add screenshots, logs and documents as files. To add a copied picture, press Ctrl+V.", "required": false, "kind": "files", "options": []},
+      {"key": "notes", "label": "Notes", "old": "Ghi chú", "hint": "", "required": false, "kind": "long", "options": []}
+    ]
+  },
+  "change": {
+    "header": "CHANGE PROPOSAL", "old": "ĐỀ XUẤT THAY ĐỔI", "name": "Change proposal",
+    "fields": [
+      {"key": "summary", "label": "Summary", "old": "Tóm tắt", "hint": "Write one sentence. Example: Add an export button to the report page.", "required": true, "kind": "line", "options": []},
+      {"key": "place", "label": "Page or link", "old": "Trang hoặc link", "hint": "Write which part of the product must change.", "required": true, "kind": "line", "options": []},
+      {"key": "current", "label": "Current behavior", "old": "Hiện tại", "hint": "Write how it works now.", "required": true, "kind": "long", "options": []},
+      {"key": "wanted", "label": "Wanted behavior", "old": "Muốn đổi thành", "hint": "Write what the user sees and can do after the change.", "required": true, "kind": "long", "options": []},
+      {"key": "reason", "label": "Reason", "old": "Lý do", "hint": "Write who needs the change, and which problem it removes.", "required": true, "kind": "long", "options": []},
+      {"key": "done", "label": "Done when", "old": "Xong khi", "hint": "Write one result on each line. A person must be able to check each result.", "required": true, "kind": "long", "options": []},
+      {"key": "keep", "label": "Do not change", "old": "Không đụng tới", "hint": "Write which parts must stay the same.", "required": true, "kind": "long", "options": ["None"]},
+      {"key": "priority", "label": "Priority", "old": "Ưu tiên", "hint": "", "required": true, "kind": "choice", "options": ["Immediately", "This week", "No fixed time"]},
+      {"key": "deadline", "label": "Deadline", "old": "Hạn chót", "hint": "", "required": false, "kind": "day", "options": []},
+      {"key": "related", "label": "Links and files", "old": "Branch hoặc tài liệu liên quan", "hint": "Paste links here. Add screenshots, logs and documents as files. To add a copied picture, press Ctrl+V. You can also write the name of a branch.", "required": false, "kind": "files", "options": []},
+      {"key": "notes", "label": "Notes", "old": "Ghi chú", "hint": "", "required": false, "kind": "long", "options": []}
+    ]
+  }
+}

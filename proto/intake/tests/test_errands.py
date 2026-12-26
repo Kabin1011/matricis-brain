@@ -160,7 +160,7 @@ class DeskTests(ErrandBase):
         self.ask.watch = work
         self.step("web:0", RESEARCH)
         self.assertIn("Đang làm: R-0001 tìm trên web, đã 3 phút.", seen["texts"][-2])
-        self.assertIn("• T-0001, sẵn sàng để làm: Đồng hồ bị trễ", seen["texts"][-2])
+        self.assertIn("• T-0001, sẵn sàng để làm: The clock is late", seen["texts"][-2])
         self.assertIn("1 tin này là việc gì?", seen["texts"][-1])
         self.assertIn("Tôi đang làm việc khác (R-0001 tìm trên web)", seen["notes"][-1])
         self.bot.step()
@@ -188,9 +188,9 @@ class DeskTests(ErrandBase):
         self.push(voice={"file_id": "v"}, message_id=5)
         self.bot.step()
         self.assertIn("tin thoại", self.texts()[-1])
-        self.push(document={"file_id": "p", "file_name": "a.pdf", "mime_type": "application/pdf"})
+        self.push(animation={"file_id": "g"}, document={"file_id": "g", "file_name": "a.mp4"})
         self.bot.step()
-        self.assertIn("loại file này", self.texts()[-1])
+        self.assertIn("ảnh động", self.texts()[-1])
         self.assertEqual(self.store.waiting_count(), 0)
         self.push(video={"file_id": "v"}, caption="Bị lỗi ở đây")
         self.bot.step()
@@ -202,6 +202,35 @@ class DeskTests(ErrandBase):
         self.push(document={"file_id": "p", "file_name": "Log.TXT", "file_size": 30})
         self.bot.step()
         self.assertEqual(self.store.waiting()[0]["text"], "[Log.TXT]\nLỗi 500 ở /login")
+
+    def test_other_file_waits_for_the_task(self):
+        self.state["download"] = b"%PDF"
+        self.push(document={"file_id": "p", "file_name": "a b.pdf", "mime_type": "application/pdf"}, caption="xem trang 2")
+        self.bot.step()
+        [item] = self.store.waiting()
+        self.assertEqual((item["text"], item["file"]), ("xem trang 2\n[a b.pdf]", "a b.pdf"))
+
+    def test_package_of_the_page_makes_one_task(self):
+        self.state["download"] = base.package(BUG_FORM, ("ảnh.png", PNG), ("server.log", b"500"))
+        self.push(document={"file_id": "p", "file_name": "bug-report.zip"})
+        self.bot.step()
+        self.step("inbox:web")
+        [row] = self.store.drafts()
+        self.assertEqual([name for name, _ in self.store.files_of([row])], ["ảnh.png", "server.log"])
+        self.assertIn("Đã nhận kèm: 0 ảnh, 2 file", self.texts()[-1])
+        self.assertEqual(self.ask.calls, [])
+
+    def test_reply_to_a_card_with_a_file_adds_it_to_the_task(self):
+        self.send(BUG_FORM)
+        self.step("inbox:web")
+        self.state["download"] = b"500"
+        for more in ({"document": {"file_id": "p", "file_name": "server.log"}}, {"photo": [{"file_id": "a"}], "caption": "ảnh mới"}):
+            card = self.store.open_drafts()[0]["card"]
+            self.push(**more, reply_to_message={"message_id": card})
+            self.bot.step()
+        [row] = self.store.open_drafts()
+        self.assertEqual((self.store.files_of([row]), self.store.pictures_of([row])), ([("server.log", b"500")], (b"500",)))
+        self.assertEqual((row["draft"]["notes"], self.store.waiting_count(), self.ask.calls), (["ảnh mới"], 0, []))
 
     def test_file_that_telegram_does_not_give(self):
         self.state["fail"] = {"getFile": 400}

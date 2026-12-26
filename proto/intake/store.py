@@ -15,6 +15,9 @@ _SCHEMA = """
 CREATE TABLE IF NOT EXISTS item(
   id INTEGER PRIMARY KEY, update_id INTEGER UNIQUE, text TEXT NOT NULL, picture BLOB,
   received REAL NOT NULL, batch INTEGER);
+CREATE TABLE IF NOT EXISTS attachment(
+  id INTEGER PRIMARY KEY, message INTEGER NOT NULL REFERENCES item(id), name TEXT NOT NULL, data BLOB NOT NULL);
+CREATE INDEX IF NOT EXISTS attachment_message ON attachment(message);
 CREATE TABLE IF NOT EXISTS batch(
   id INTEGER PRIMARY KEY, created REAL NOT NULL, commit_id TEXT, messages TEXT NOT NULL,
   warnings TEXT NOT NULL, stats TEXT NOT NULL);
@@ -50,8 +53,9 @@ class Store:
         self.db = sqlite3.connect(folder / "intake.db")
         self.db.row_factory = sqlite3.Row
         self.db.executescript(_SCHEMA)
-        with self.db:  # A task from before D-045 that is not in a session has no size.
-            for row in self.db.execute("SELECT id, body FROM draft WHERE state='draft' AND json_extract(body,'$.size') IS NULL").fetchall():
+        with self.db:  # A task from before D-045 that is not in a session has no size, or a size of the old plans, such as "S".
+            for row in self.db.execute("SELECT id, body FROM draft WHERE state='draft' AND "
+                                       "coalesce(json_extract(body,'$.size'),'') NOT IN ('small','medium','large')").fetchall():
                 self.db.execute("UPDATE draft SET body=? WHERE id=?", (_body(json.loads(row["body"])), row["id"]))
 
     def close(self) -> None:
@@ -100,19 +104,25 @@ class Store:
             self.db.execute("DELETE FROM news WHERE id=?", (number,))
 
     # Inbox
-    def add_item(self, text: str, picture: bytes | None, update_id: int | None = None) -> bool:
-        """Keep one message. Return False when the same update is in the store already."""
+    def add_item(self, text: str, picture: bytes | None, update_id: int | None = None, files=()) -> int:
+        """Keep one message with its files (name and data). Return its number, also when the same update is in the store already."""
         with self.db:
             done = self.db.execute(
                 "INSERT OR IGNORE INTO item(update_id,text,picture,received) VALUES(?,?,?,?)",
                 (update_id, text, picture, time.time()))
-        return done.rowcount == 1
+            if done.rowcount != 1:
+                return self.db.execute("SELECT id FROM item WHERE update_id=?", (update_id,)).fetchone()["id"]
+            self.db.executemany("INSERT INTO attachment(message,name,data) VALUES(?,?,?)",
+                                [(done.lastrowid, name, data) for name, data in files])
+        return done.lastrowid
 
     def newest_item(self) -> int:
         return self.db.execute("SELECT coalesce(max(id),0) FROM item").fetchone()[0]
 
     def waiting(self) -> list[sqlite3.Row]:
-        return self.db.execute("SELECT * FROM item WHERE batch IS NULL ORDER BY id").fetchall()
+        """Return the messages of the inbox. `file` is the name of the first file of the message, or None."""
+        return self.db.execute("SELECT *, (SELECT name FROM attachment WHERE message=item.id ORDER BY id LIMIT 1) AS file "
+                               "FROM item WHERE batch IS NULL ORDER BY id").fetchall()
 
     def waiting_count(self) -> int:
         return self.db.execute("SELECT count(*) FROM item WHERE batch IS NULL").fetchone()[0]
@@ -282,19 +292,36 @@ class Store:
             self.db.execute("UPDATE draft SET state='working', body=json_set(body,'$.session',?,'$.size',?), changed=? "
                             "WHERE id=? AND state IN ('draft','working')", (session, size, time.time(), number))
 
-    def set_size(self, number: int, size: str) -> None:
-        """The owner selected the size of a task that is not in a session."""
+    def set_verify(self, number: int, verify: dict) -> None:
+        """Keep the state of the check of a finished work."""
         with self.db:
-            self.db.execute("UPDATE draft SET body=json_set(body,'$.size',?) WHERE id=? AND state='draft'", (size, number))
+            self.db.execute("UPDATE draft SET body=json_set(body,'$.verify',json(?)), changed=? WHERE id=? AND state='working'",
+                            (json.dumps(verify), time.time(), number))
 
-    def pictures_of(self, rows: list[dict]) -> tuple[bytes, ...]:
-        """Return the pictures of tasks. A form names its own ones. A chat gives all its pictures to each of its tasks."""
+    def _messages_of(self, rows: list[dict]) -> list[int]:
+        """Return the messages with the pictures and the files of tasks. A form names its own ones. A chat gives all of them
+        to each of its tasks."""
         items = []
         for row in rows:
             if "form" not in row["draft"]:
                 items += [item["id"] for item in self.db.execute("SELECT id FROM item WHERE batch=? ORDER BY id", (row["batch"],))]
             items += row["draft"].get("pictures", [])
-        return self.pictures(list(dict.fromkeys(items)))
+        return list(dict.fromkeys(items))
+
+    def pictures_of(self, rows: list[dict]) -> tuple[bytes, ...]:
+        return self.pictures(self._messages_of(rows))
+
+    def files_of(self, rows: list[dict]) -> list[tuple[str, bytes]]:
+        """Return the name and the data of each file of tasks."""
+        return [(file["name"], file["data"]) for item in self._messages_of(rows) for file in
+                self.db.execute("SELECT name, data FROM attachment WHERE message=? ORDER BY id", (item,))]
+
+    def count_attached(self, number: int) -> tuple[int, int]:
+        """Return the number of pictures and of files of a task."""
+        marks = json.dumps(self._messages_of([self.draft(number)]))
+        return tuple(self.db.execute(
+            "SELECT (SELECT count(*) FROM item WHERE picture IS NOT NULL AND id IN (SELECT value FROM json_each(?1))), "
+            "(SELECT count(*) FROM attachment WHERE message IN (SELECT value FROM json_each(?1)))", (marks,)).fetchone())
 
     def replace(self, number: int, body: dict, quotes: list[str] | None = None) -> int | None:
         """Close a draft and add its new version. Return None when the draft is closed already."""

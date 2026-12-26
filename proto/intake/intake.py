@@ -50,6 +50,7 @@ import handoff  # noqa: E402
 import model  # noqa: E402
 import pipeline  # noqa: E402
 import questions  # noqa: E402
+import sessions  # noqa: E402
 import talk  # noqa: E402
 import telegram  # noqa: E402
 from claude_cli import ClaudeError  # noqa: E402
@@ -176,7 +177,7 @@ def read_settings(path: Path) -> tuple[list[pipeline.Config], str, dict]:
             raise SettingsError(f"In bot.json, repo is not a folder: {folder or '(empty)'}")
         configs.append(pipeline.Config(Path(folder), own.get("ref", "origin/main"), tuple(own.get("skip", ())), name))
     _check_agents(values.get("agents", {}))
-    return configs, values.get("form_url", ""), values.get("agents", {})
+    return configs, values.get("form_url") or forms.PAGE_URL, values.get("agents", {})
 
 
 def _beat(folder: Path) -> None:
@@ -193,7 +194,8 @@ def _beat(folder: Path) -> None:
 def app_orders(folder: Path) -> queue.Queue:
     """Read the orders of the app from the standard input, in a thread.
 
-    A question to Claude goes directly to its own thread, so that the answer also comes during long work.
+    A question to Claude goes directly to its own thread, so that the answer also comes during long work. A decision
+    for a session goes directly to the store, because the session waits.
     This pipe comes from the app process only. A different program on this computer cannot write to it.
     """
     events = queue.Queue()
@@ -207,7 +209,7 @@ def app_orders(folder: Path) -> queue.Queue:
         store = Store(folder)
         for line in iter(lines.readline, b""):
             text = line.decode("utf-8", errors="replace")
-            if not talk.from_app(store, text):
+            if not (talk.from_app(store, text) or sessions.from_app(store, text)):
                 gather.order_sent(store, text)
                 events.put(("order", text))
         store.close()
