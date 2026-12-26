@@ -21,6 +21,7 @@ import gather
 import model
 import questions
 import repo as repository
+import sessions
 from claude_cli import ClaudeError
 from store import Store
 
@@ -139,12 +140,15 @@ def _details(store: Store, key: str) -> dict:
     found = {name: row["draft"][name] for name in ("title", "type", "what", "why", "done_when", "findings", "suspects",
                                                      "assumptions", "notes") if row["draft"].get(name)}
     found["open_questions"] = [item["text"] for item in board.questions(row)]
-    return found
+    # The session wrote "now" and "waits". The separate check wrote the other two (verify.py).
+    record = {name: value for name in ("now", "waits", "state", "summary") if (value := row["draft"].get("verify", {}).get(name))}
+    return dict(found, record_and_check=record) if record else found
 
 
 NEXT = {"answer": "Waits for the answers of the owner.",
         "open": "Waits for the owner. \"Open in Claude Code\" opens a session that does the work.",
-        "in_session": "In a session of Claude Code. The bot does not see what the session does. The owner presses \"Done\" at the end.",
+        "in_session": "In a session of Claude Code. The owner presses \"Done\" at the end.",
+        "session_waits": "In a session of Claude Code that waits for the owner.",
         "approve_errand": "The change waits for the owner.",
         "retry": "It failed.",
         "running": "The bot works on it, or it waits for the bot.", "done": "Closed."}
@@ -153,10 +157,11 @@ NEXT = {"answer": "Waits for the answers of the owner.",
 def overview(store: Store, named: list[str], repos: list[str], help_text: str) -> dict:
     """Return the state of all work. The named tasks and the first open tasks have all details."""
     now, work = time.time(), json.loads(store.get("work") or "{}")
-    opened, closed = board.open_work(store), board.closed_work(store)
+    opened, closed = board.open_work(store, sessions.states()), board.closed_work(store)
 
     def line(item: dict, details: bool) -> dict:
         short = {"id": item["id"], "title": item["title"], "repository": item["repo"], "state": NEXT[item["next"]],
+                 **({"session_now": item.get("now") or "Not known. The app does not answer."} if item["next"] in ("in_session", "session_waits") else {}),
                  "open_questions": item["questions"],
                  "buttons": cards.button_names(item["key"], dict(board.find(store, item["key"]), can_move=len(repos) > 1)), "hours_since_change": round((now - item["changed"]) / 3600, 1)}
         return dict(short, details=_details(store, item["key"])) if details else short

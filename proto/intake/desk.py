@@ -21,6 +21,7 @@ import cards
 import forms
 import gather
 import questions
+import sessions
 import talk
 from pipeline import file_mark
 from store import Store
@@ -238,10 +239,10 @@ class Desk:
 
     # State
     def status(self, page: int = 0, old: int = 0) -> None:
-        """Say what the bot does now and what waits for the owner. This reads the store only."""
+        """Say what the bot does now and what waits for the owner. The state of a session comes from the daemon."""
         work = json.loads(self.store.get("work") or "{}")
         held = json.loads(self.store.get("held", "[]"))
-        tasks = board.open_work(self.store) + board.closed_work(self.store)
+        tasks = board.open_work(self.store, sessions.states()) + board.closed_work(self.store)
         text, keys = cards.status(work, self._clock(), tasks, held, self._count() if self.many() else 0, page)
         if not old or self._quietly("editMessageText", chat_id=self.owner, message_id=old, text=text, reply_markup=keys) is None:
             self._send(text, reply_markup=keys)

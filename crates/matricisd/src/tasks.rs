@@ -471,7 +471,18 @@ fn next_step(verify: &Value) -> Option<String> {
     match verify["state"].as_str()? {
         "failed" => return Some("The independent check found faults.".into()),
         "runs" => return None,
-        "passed" if pushes => return Some("Ready to push.".into()),
+        "passed" if pushes => {
+            // The check found no fault, but it can leave points without a proof.
+            let points = items(&verify["items"]);
+            let open = points.iter().filter(|p| p["result"] != "met").count();
+            return Some(match open {
+                0 => "Ready to push.".into(),
+                _ => format!(
+                    "Ready to push, but {open} of {} points are not confirmed.",
+                    points.len()
+                ),
+            });
+        }
         _ if pushes => return Some("Ready to push, but not checked.".into()),
         _ => {}
     }

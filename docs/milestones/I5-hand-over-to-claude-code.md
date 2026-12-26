@@ -263,7 +263,7 @@ questions stay. The session gets the path of the old plan. If an old build made 
 - The session works in the folder of the owner, and not in a copy. Two tasks of one repository at the same time share the
   files, the branch and the results of the tests. The second session gets the number of the first task, and can ask for a
   worktree. The first session does not get a message. Matricis stops a write only when the other session changed the same
-  file.
+  file. A worktree does not change this rule: the write stops also there, until the other session ends or its claim ends.
 - Claude Code must be signed in, and the owner must trust the repository one time by hand. Claude Code
   keeps this answer for the repository. Matricis does not give this answer, because the files of a trusted repository can
   run commands.

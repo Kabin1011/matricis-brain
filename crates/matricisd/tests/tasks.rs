@@ -714,6 +714,10 @@ async fn a_task_shows_its_stage_and_the_plan() {
             "Ready to push.".into(),
         ),
         (
+            json!({"state": "passed", "commits": 1, "items": [{"result": "met"}, {"result": "cannot tell"}, {"result": "cannot tell"}]}),
+            "Ready to push, but 2 of 3 points are not confirmed.".into(),
+        ),
+        (
             json!({"state": "error", "commits": 1}),
             "Ready to push, but not checked.".into(),
         ),

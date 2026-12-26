@@ -8,7 +8,7 @@ from store import Store
 RECENT_SECONDS = 7 * 86400
 MOST_RECENT = 5
 # What the owner can do next, in the order of the list. The other entries need nothing from the owner.
-NEEDS_OWNER = ("answer", "open", "approve_errand", "retry")
+NEEDS_OWNER = ("session_waits", "answer", "open", "approve_errand", "retry")
 OPEN = ("draft", "working")  # "working" is a task in a session of Claude Code.
 CLOSED = ("done", "rejected")
 
@@ -34,11 +34,15 @@ def can_open(row: dict) -> bool:
     return row["state"] in OPEN or (row["state"] in CLOSED and bool(row["draft"].get("session")))
 
 
-def _task(row: dict) -> dict:
+def _task(row: dict, now: dict | None = None) -> dict:
+    """`now` is what the app says about the session of the task (`sessions.states`)."""
     blocked = any(item["blocking"] for item in questions(row))
     todo = {"working": "in_session", "done": "done"}.get(row["state"], "answer" if blocked else "open")
+    if todo == "in_session" and now and now["column"] == "waiting":
+        todo = "session_waits"
     return {"key": f"d{row['number']}", "id": row["id"], "title": row["draft"]["title"], "repo": row["draft"].get("repo", ""),
-            "next": todo, "questions": len(questions(row)) if row["state"] == "draft" else 0, "changed": row["changed"]}
+            "next": todo, "questions": len(questions(row)) if row["state"] == "draft" else 0, "changed": row["changed"],
+            "now": now["note"] if now and row["state"] == "working" else ""}
 
 
 def _errand(row: dict, todo: str) -> dict:
@@ -46,9 +50,9 @@ def _errand(row: dict, todo: str) -> dict:
             "questions": 1 if row.get("question") else 0, "changed": row["changed"]}
 
 
-def open_work(store: Store) -> list[dict]:
-    """Return the open tasks and errands. The ones that need the owner come first."""
-    found = [_task(row) for row in store.open_drafts()]
+def open_work(store: Store, sessions: dict | None = None) -> list[dict]:
+    """Return the open tasks and errands. The ones that need the owner come first. For `sessions`, see `sessions.states`."""
+    found = [_task(row, (sessions or {}).get(row["id"])) for row in store.open_drafts()]
     for state, todo in (("waiting", "approve_errand"), ("failed", "retry"), ("running", "running"), ("writing", "running")):
         for row in store.errands(state):
             asks = todo == "approve_errand" and not any(call["state"] == "open" for call in row.get("calls", []))

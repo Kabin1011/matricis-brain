@@ -86,6 +86,20 @@ class SessionsTest(unittest.TestCase):
         sessions._link.clear()
         self.assertFalse(sessions._sign(self.store, "b", {"do": "allow"}))
 
+    def test_a_check_that_could_not_confirm_all_does_not_say_passed(self):
+        points = [{"text": "One", "result": "met"}, {"text": "Two", "result": "cannot tell"}, {"text": "Three", "result": "cannot tell"}]
+        verify = {"state": "passed", "code": True, "commits": 1, "items": points, "waits": []}
+        self.show(waits(ask("1", "report", "Ready."), verify=verify))
+        text = self.last()[0]
+        self.assertIn("Kiểm tra độc lập không thấy lỗi, nhưng 2 trên 3 điều kiện chưa xác nhận được.", text)
+        self.assertIn("nhưng 2 trên 3 điều kiện CHƯA XÁC NHẬN.", text)
+        self.assertNotIn("ĐẠT.", text)
+        self.assertNotIn("đã đạt", text)
+        self.show(waits(ask("1", "report", "Ready."), verify={**verify, "items": points[:1]}))
+        self.assertIn("Kiểm tra độc lập: ĐẠT.", self.last()[0])
+        self.show(waits(ask("1", "report", "Ready."), verify={**verify, "code": False, "commits": 0, "items": points[:2]}))
+        self.assertIn("nhưng 1 trên 2 điểm CHƯA XÁC NHẬN.", self.last()[0])
+
     def test_the_app_gives_the_key_and_the_decisions(self):
         def give(**order):
             return sessions.from_app(self.store, json.dumps({"id": "k", **order}))

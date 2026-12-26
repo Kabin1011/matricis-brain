@@ -240,11 +240,11 @@ def _minutes(seconds: float) -> str:
     return "chưa tới 1 phút" if seconds < 60 else f"{int(seconds // 60)} phút"
 
 
-TODO = {"answer": "{n} câu hỏi chờ bạn", "open": "sẵn sàng để làm", "in_session": "đang mở trong Claude Code",
+TODO = {"answer": "{n} câu hỏi chờ bạn", "open": "sẵn sàng để làm", "in_session": "đang mở trong Claude Code", "session_waits": "Claude Code chờ bạn",
         "approve_errand": "chờ duyệt thay đổi Notion", "retry": "bị lỗi, thử lại được",
         "running": "đang làm", "done": "đã xong"}
 # The name of the button in the list says what the owner does next.
-DO = {"answer": "Answer", "open": "Start", "in_session": "Open",
+DO = {"answer": "Answer", "open": "Start", "in_session": "Open", "session_waits": "Open",
       "approve_errand": "Approve change", "retry": "Try again", "running": "Open", "done": "Open"}
 PAGE = 8  # Tasks in one message.
 
@@ -263,7 +263,8 @@ def status(work: dict, now: float, tasks: list[dict], held: list[dict], inbox: i
         if name != group:
             lines += ["", f"{name}:"]
             group = name
-        lines.append(f"• {item['id']}, {TODO[item['next']].format(n=item['questions'])}: {_cut(item['title'], 90)}")
+        now = f" ({_cut(item['now'].rstrip('.'), 120)})" if item.get("now") else ""
+        lines.append(f"• {item['id']}, {TODO[item['next']].format(n=item['questions'])}{now}: {_cut(item['title'], 90)}")
     keys = [[_button(_cut(f"{DO[item['next']]}: {item['id']} {item['title']}", 48), "card", item["key"])]
             for item in tasks[page * PAGE:(page + 1) * PAGE]]
     count = sum(item["questions"] for item in tasks if item["key"][0] == "d" and item["next"] != "done")
@@ -609,6 +610,13 @@ def _ask_of(item: dict) -> dict:
     return item["session"]["ask"]
 
 
+def _not_confirmed(result: dict) -> str:
+    """Return "2 trên 3" when the check found no fault but could not confirm 2 of 3 points. Return "" when all are confirmed."""
+    items = result.get("items") or []
+    count = sum(one.get("result") != "met" for one in items)
+    return f"{count} trên {len(items)}" if count and result.get("state") == "passed" else ""
+
+
 def check_runs(item: dict) -> bool:
     return (item.get("verify") or {}).get("state") == "runs"
 
@@ -637,7 +645,7 @@ def _next_step(item: dict, scale: float) -> list[str]:
     if result.get("state") == "failed":
         lines = ["<b>ĐỌC LỖI TRƯỚC</b>", "Kiểm tra độc lập thấy lỗi, xem bên dưới. Reply để nói Claude Code cần làm gì." + (" Chỉ bấm Push nếu bạn chấp nhận lỗi đó." if can_push(item) else "")]
     elif can_push(item):
-        lines = ["<b>QUYẾT ĐỊNH PUSH</b>", ("Kiểm tra độc lập đã đạt." if result.get("state") == "passed" else "Kiểm tra độc lập không chạy được, bạn đọc kỹ báo cáo.") + (" Xem việc cần người làm bên dưới trước, vì có thể có việc phải làm trước khi push." if actions else "") + " Đồng ý thì bấm Push."]
+        lines = ["<b>QUYẾT ĐỊNH PUSH</b>", (f"Kiểm tra độc lập không thấy lỗi, nhưng {open_points} điều kiện chưa xác nhận được. Xem các mục \"không rõ\" bên dưới trước." if (open_points := _not_confirmed(result)) else "Kiểm tra độc lập đã đạt." if result.get("state") == "passed" else "Kiểm tra độc lập không chạy được, bạn đọc kỹ báo cáo.") + (" Xem việc cần người làm bên dưới trước, vì có thể có việc phải làm trước khi push." if actions else "") + " Đồng ý thì bấm Push."]
     elif actions:
         lines = ["<b>VIỆC CẦN LÀM BÂY GIỜ</b>"]
         for number, one in enumerate(actions, 1):
@@ -687,6 +695,8 @@ def _check_lines(item: dict, scale: float) -> list[str]:
     if not result:
         return ["", f"<b>{NOT_CHECKED if is_push(item) else NO_COMMIT}</b>"]
     states = {**CHECK_STATE, **(DOUBT_STATE if result.get("code") is False else {})}
+    if open_points := _not_confirmed(result):
+        states["passed"] = f"Kiểm tra độc lập: không thấy lỗi, nhưng {open_points} {'điểm' if result.get('code') is False else 'điều kiện'} CHƯA XÁC NHẬN."
     lines = [""]
     # In the other case, the first lines of the card have the actions.
     if (actions := open_actions(item)) and (can_push(item) or is_push(item) or result.get("state") == "failed"):
