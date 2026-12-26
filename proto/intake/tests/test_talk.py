@@ -73,10 +73,6 @@ class TalkBase(errand_base.ErrandBase):
     def last(self, method="sendMessage"):
         return next(body for name, body in reversed(self.state["sent"]) if name == method)
 
-    def send_key(self, key):
-        """Return the button that sends the answers of a task. It has a mark of the answers that the owner saw."""
-        return f"qsend:{key}:{cards.mark_of({key: questions.given(self.store, key)})}"
-
     def tap(self, data, card=0):
         self.press(data)
         if card:
@@ -168,10 +164,10 @@ class QuestionTests(TalkBase):
         self.tap("qpick:d1:1:decide", card)
         end = self.last("editMessageText")
         self.assertIn("<b>Thay bằng trang mới</b>", end["text"])
-        self.assertEqual([key["callback_data"] for row in end["reply_markup"]["inline_keyboard"] for key in row], [self.send_key("d1"), "q:d1:1", "qreview:0"])
+        self.assertEqual([key["callback_data"] for row in end["reply_markup"]["inline_keyboard"] for key in row], ["qsend:d1", "q:d1:1", "qreview:0"])
         self.assertEqual(self.ask.calls, [], "no model for the questions")
 
-        self.tap(self.send_key("d1"))
+        self.tap("qsend:d1")
         self.assertEqual(self.ask.calls, [], "no model for the answers")
         new = self.store.draft(2)
         self.assertEqual(new["draft"]["questions"], [])
@@ -202,7 +198,7 @@ class QuestionTests(TalkBase):
         self.task()
         questions.give(self.store, "d1", 0, questions.OPTION, "Bỏ hẳn")
         with mock.patch.object(pipeline, "revise", side_effect=base.claude_cli.ClaudeError("no network")):
-            self.tap(self.send_key("d1"))
+            self.tap("qsend:d1")
         self.assertIn("no network", self.texts()[-1])
         self.assertEqual(questions.given(self.store, "d1")[0]["text"], "Bỏ hẳn")
         self.tap("reject:1")
@@ -219,7 +215,7 @@ class QuestionTests(TalkBase):
         self.assertIn("Sếp chưa điền cột: Tóm tắt", self.texts()[-1])
         self.assertNotIn(f"qpick:d{number}:0:decide", self.keys(), "the bot does not invent a field of a form")
         self.send("Đồng hồ chậm 1 giờ", reply_to_message={"message_id": len(self.state["sent"])})
-        self.tap(self.send_key(f"d{number}"))
+        self.tap(f"qsend:d{number}")
         self.assertEqual(self.store.open_drafts()[-1]["draft"]["title"], "Đồng hồ chậm 1 giờ")
 
     def test_old_questions_get_simple_words_one_time(self):

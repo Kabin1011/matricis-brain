@@ -154,8 +154,7 @@ def _compare_repo(store: Store, repo: str, ask, result: Found) -> None:
             continue
         known = row["draft"].get("same", {}).get("number") == first["number"]
         store.set_same(row["number"], same(first["number"], item))
-        # The owner decides about a request that a requester sent (requester.py), so that it changes no task by itself.
-        if item["certain"] and "requester" not in row["draft"] and store.join(row["number"]):
+        if item["certain"] and store.join(row["number"]):
             result.joined.append(row["number"])
         elif not known:  # The owner saw the card of a known one before.
             result.possible.append(row["number"])

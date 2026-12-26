@@ -42,11 +42,10 @@ def given(store: Store, key: str) -> dict[int, dict]:
     return {int(index): item for index, item in _all(store).get(key, {}).get("given", {}).items()}
 
 
-def give(store: Store, key: str, index: int, kind: str, text: str = "", by: str = "") -> None:
-    """Keep an answer until the owner sends it. `by` is the name of the requester who gave it."""
+def give(store: Store, key: str, index: int, kind: str, text: str = "") -> None:
     with _LOCK:
         flows = _all(store)
-        flows.setdefault(key, {}).setdefault("given", {})[str(index)] = {"kind": kind, "text": text, **({"by": by} if by else {})}
+        flows.setdefault(key, {}).setdefault("given", {})[str(index)] = {"kind": kind, "text": text}
         _save(store, flows)
 
 

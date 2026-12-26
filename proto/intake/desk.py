@@ -50,17 +50,6 @@ def content(message: dict) -> str:
     return "text" if message.get("text") or message.get("caption") else ""
 
 
-def read(api, message: dict) -> tuple[str, bytes | None, str]:
-    """Return the text and the picture of a message, and the kind of content that the bot cannot read, or ""."""
-    text, kind, document = message.get("text") or message.get("caption") or "", content(message), message.get("document", {})
-    if kind == "file":
-        words = api.download(document["file_id"]).decode("utf-8", errors="replace")
-        return f"{text}\n[{document['file_name']}]\n{words}".strip(), None, ""
-    if kind == "picture":  # The last size of a photo is the largest.
-        return text, api.download((message["photo"][-1] if message.get("photo") else document)["file_id"]), ""
-    return text, None, next((name for name in cards.CANNOT_READ if message.get(name)), "")
-
-
 class Desk:
     """`api` can be None: the app works without Telegram. Each thread needs a `Desk` with a store of its own."""
 
@@ -267,11 +256,6 @@ class Desk:
         else:
             self._quietly("editMessageText", chat_id=self.owner, message_id=card, text=text, parse_mode="HTML", reply_markup=keys)
         questions.show(self.store, key, min(index, count - 1), card)
-
-    def show_answers(self, key: str) -> None:
-        """Show the list of the answers of one task again, below the newest message."""
-        row = board.find(self.store, key)
-        self._question(f"{key}:{len(board.questions(row)) if board.is_open(row) else 0}", 0, new=True)
 
     def _pick(self, value: str, card: int) -> None:
         key, index, choice = value.split(":")
