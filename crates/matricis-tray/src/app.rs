@@ -297,20 +297,21 @@ impl App {
             );
             true
         } else {
-            order.question.is_some_and(|question| {
+            order.question.as_ref().is_some_and(|question| {
                 let kind = MB_YESNO | MB_DEFBUTTON2;
-                message_over(self.window.get(), &question, kind) != IDYES
+                message_over(self.window.get(), question, kind) != IDYES
             })
         };
+        let id = order.id.clone();
         let answer = if refused {
             "orderStopped"
         } else {
-            self.order(Order::Bot(order.line));
+            self.order(Order::Bot(order));
             "orderSent"
         };
         if let Some(view) = self.view.borrow().as_ref() {
             // `page_order` permits only letters, digits and hyphens in the id.
-            let _ = view.evaluate_script(&format!("{answer}('{}')", order.id));
+            let _ = view.evaluate_script(&format!("{answer}('{id}')"));
         }
     }
 

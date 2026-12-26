@@ -25,6 +25,8 @@ The data stays in `%USERPROFILE%\.matricis\intake`.
 
 ## Forms
 
+The forms have attachments and English labels since 26 December 2026. See `I6-forms-with-files.md`. This section is the first version.
+
 On 23 December 2026 the owner asked for forms, so that the tool does not guess. There are two forms:
 bug report and change proposal. `proto/intake/forms.py` holds the fields.
 

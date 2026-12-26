@@ -18,9 +18,11 @@ import time
 
 import board
 import cards
+import forms
 import gather
 import questions
 import talk
+from pipeline import file_mark
 from store import Store
 from telegram_api import TelegramError
 
@@ -41,13 +43,30 @@ def command(text: str) -> str:
 
 
 def content(message: dict) -> str:
-    """Return what the bot can read in a message: "text", "picture", "file" or ""."""
+    """Return what the bot can use in a message: "text", "picture", "file" or ""."""
     document = message.get("document", {})
     if message.get("photo") or document.get("mime_type", "").startswith("image/"):
         return "picture"
-    if document.get("file_name", "").lower().endswith(TEXT_FILES) and document.get("file_size", 0) <= LONGEST_FILE:
+    if document and not message.get("animation"):  # Telegram also gives a document for an animation.
         return "file"
     return "text" if message.get("text") or message.get("caption") else ""
+
+
+def load(api, message: dict) -> tuple[str, bytes | None, list[tuple[str, bytes]]]:
+    """Return the text, the picture and the files of a message.
+
+    The bot reads a short text file and the form in a package of the page. The session of the task gets all files.
+    """
+    text, kind, document = message.get("text") or message.get("caption") or "", content(message), message.get("document", {})
+    if kind == "picture":  # The last size of a photo is the largest.
+        return text, api.download((message["photo"][-1] if message.get("photo") else document)["file_id"]), []
+    if kind != "file":
+        return text, None, []
+    name, data = " ".join(document.get("file_name", "").split()) or "file", api.download(document["file_id"])
+    if name.lower().endswith(".zip") and (package := forms.unpack(data)):
+        return f"{text}\n{package[0]}".strip(), None, package[1]
+    words = data.decode("utf-8", errors="replace") if name.lower().endswith(TEXT_FILES) and len(data) <= LONGEST_FILE else ""
+    return f"{text}\n{file_mark(name)}\n{words}".strip(), None, [(name, data)]
 
 
 class Desk:
@@ -401,7 +420,8 @@ class Desk:
 
     # Cards. `call` does the request, so the bot can keep a card that it cannot send now.
     def row(self, number: int) -> dict:
-        return dict(self.store.draft(number), repeats=self.store.repeats(number), can_move=self.many())
+        return dict(self.store.draft(number), repeats=self.store.repeats(number), can_move=self.many(),
+                    attached=self.store.count_attached(number))
 
     def _post(self, call, text: str, keys: dict, keep) -> None:
         sent = call("sendMessage", chat_id=self.owner, text=text, parse_mode="HTML", reply_markup=keys)

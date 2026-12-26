@@ -150,6 +150,24 @@ dialog { width: min(600px, calc(100vw - 32px)); margin-top: 10vh; padding: 24px;
 dialog::backdrop { background: rgb(0 0 0 / 0.4); }
 dialog h2 { margin-bottom: 4px; font-size: 17px; line-height: 24px; }
 dialog textarea { margin: 16px 0; }
+#request { width: min(720px, calc(100vw - 32px)); margin-top: 5vh; padding-bottom: 0; }
+/* The buttons stay in sight below a long form. */
+#request .end { position: sticky; bottom: 0; z-index: 1; justify-content: space-between; margin: 0 -24px; padding: 12px 24px 16px; border-top: 1px solid var(--line); background: var(--panel); }
+#request .end .row { margin: 0; }
+#request-state { flex: 1 1 200px; }
+#request-form { display: grid; gap: 20px; margin: 20px 0; padding: 0; list-style: none; }
+#request-form .name { display: block; font-weight: 600; }
+#request-form :is(small, .hint) { color: var(--muted); font-size: 12px; font-weight: 400; line-height: 16px; }
+#request-form .hint { display: block; }
+#request-form :is(input, textarea) { display: block; width: 100%; margin: 6px 0 0; }
+#request-form input:is([type="datetime-local"], [type="date"]) { width: auto; min-height: 32px; padding: 5px 10px; border: 1px solid var(--control); border-radius: 8px; background: var(--bg); color: var(--text); font: inherit; }
+#request-form input[type="file"] { min-height: 32px; color: transparent; font: inherit; }
+#request-form input::file-selector-button { min-height: 32px; margin-right: 12px; padding: 5px 12px; border: 0; border-radius: 8px; background: var(--raised); color: var(--text); font: inherit; cursor: pointer; }
+#request-form .picks { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 6px; }
+#request-form .picks .button[aria-pressed="true"] { box-shadow: inset 0 0 0 2px var(--accent); }
+#request-form .files { margin: 0; padding: 0; list-style: none; }
+#request-form .files li { display: flex; align-items: center; gap: 12px; margin-top: 6px; }
+#request-form .files span { flex: 1; min-width: 0; overflow-wrap: anywhere; }
 dialog .row { justify-content: flex-end; margin-top: 16px; }
 dialog .repos { justify-content: flex-start; gap: 8px 16px; }
 dialog #request-kind { margin-top: 12px; }
@@ -226,13 +244,16 @@ summary { cursor: pointer; }
 <h2 id="request-title">New request</h2>
 <p id="request-help" class="muted"></p>
 <div id="request-kind" class="row repos" role="radiogroup" aria-label="Kind of work">
-<label><input type="radio" name="kind" value="" checked>Code</label>
+<label><input type="radio" name="kind" value="bug" checked>Bug report</label>
+<label><input type="radio" name="kind" value="change">Change proposal</label>
+<label><input type="radio" name="kind" value="">Chat text</label>
 <label><input type="radio" name="kind" value="research">Web research</label>
 <label><input type="radio" name="kind" value="notion">Notion</label>
 </div>
 <textarea id="request-text" rows="10" maxlength="20000" aria-label="Text of the request"></textarea>
+<ol id="request-form"></ol>
 <div id="request-repos" class="row repos" role="radiogroup" aria-label="Repository"></div>
-<div class="row"><button class="button" value="">Cancel</button><button class="button next" value="add">Start</button></div>
+<div class="row end"><p id="request-state" class="muted" role="status"></p><div class="row"><button class="button" value="" formnovalidate>Cancel</button><button class="button next" value="add">Start</button></div></div>
 </form>
 </dialog>
 <dialog id="repo-list" aria-labelledby="repo-title">
@@ -396,12 +417,12 @@ const HELD_STEPS = { intake: "reading", english: "translation" };
 const quota = held => held.until * 1000 > Date.now() ? "No agent has quota for the " + (HELD_STEPS[held.step] || held.step) + ". Expected again: " + when(held.until) + ". The finished steps stay." : "Quota can be back. Continue when you want.";
 const orderKey = task => task ? task.id : "";
 const ASKED = ["open", "write"];
-function give(task, action, number, { note = "", name = orderKey(task), repo = "", kind = "", answers = null, asked = null, ask = "", words = note, box = null } = {}) {
+function give(task, action, number, { note = "", name = orderKey(task), repo = "", kind = "", answers = null, asked = null, ask = "", words = note, box = null, data = undefined } = {}) {
   const id = crypto.randomUUID();
   // For these orders, the time starts after the answer in the dialog. The owner can read the task first.
   const asks = ASKED.includes(action);
   orders.set(orderKey(task), { id, action, at: asks ? Infinity : Date.now(), text: asks ? "Answer the question in the dialog." : "Sent to the bot.", waits: true, answers, asked, words, note: box, task: name });
-  app.postMessage(JSON.stringify({ id, do: action, number, task: name, note, repo, kind, answers, asked, ask }));
+  app.postMessage(JSON.stringify({ id, do: action, number, task: name, note, repo, kind, answers, asked, ask, package: data || undefined }));
   redraw();
   setTimeout(poll, 700);
 }
@@ -439,7 +460,7 @@ function readReplies(data) {
     // For "held", the task or the inbox box shows the time and the button to continue.
     if (reply.result === "done" || reply.result === "held") orders.delete(key);
     else Object.assign(order, { waits: false, text: reply.result === "error" ? RESULTS.error + reply.detail : RESULTS[reply.result] || reply.result });
-    if (reply.result === "done" && order.note) order.note.value = "";
+    if (reply.result === "done" && order.note) { if (order.note === form) form.clear(); else order.note.value = ""; }
     const made = reply.errand || reply.number;
     if (reply.result === "done" && made && (key === "" || key === (ids.get(selected) || selected))) { selected = made; changedByOwner = true; history.replaceState(null, "", "?task=" + selected); }
   }
@@ -523,15 +544,50 @@ function repeated(task) {
 }
 if (app) {
   addButton.hidden = false;
-  addButton.addEventListener("click", () => { dialog.returnValue = ""; dialog.showModal(); requestText.focus(); });
+  addButton.addEventListener("click", () => { dialog.returnValue = ""; dialog.showModal(); if (!isForm()) requestText.focus(); });
+  dialog.querySelector("form").addEventListener("submit", event => {
+    const text = isForm() && event.submitter?.value === "add" ? form.text() : "";
+    if (text.length > MOST_TEXT) { event.preventDefault(); drawFormState("The form has too much text. Put a long log in a file."); }
+  });
   dialog.addEventListener("close", () => {
-    const text = requestText.value.trim();
+    const filled = isForm();
+    if (filled && dialog.returnValue === "add" && !form.empty()) { sendForm(repos.length > 1 ? repoChoice.querySelector("input:checked")?.value || "" : repos[0] || ""); return; }
+    const text = filled ? "" : requestText.value.trim();
     const kind = requestKind();
     const repo = kind ? "" : repos.length > 1 ? repoChoice.querySelector("input:checked")?.value || "" : repos[0] || "";
     if (dialog.returnValue === "add" && text) { give(null, "add", 0, { note: text, repo, kind }); orders.get("").note = requestText; }
   });
 }
+// The same forms as on the web page of the requester.
+const FORMS = /*FORMS*/null, MOST_TEXT = 20000;
+/*FORMJS*/
+const form = requestForm(FORMS, document.getElementById("request-form"), text => drawFormState(text));
+const isForm = () => requestKind() in FORMS;
+function drawFormState(text = "") {
+  const left = isForm() ? form.missing().length : 0;
+  document.getElementById("request-state").textContent = text || (left ? left + (left === 1 ? " required field is" : " required fields are") + " empty. The task waits for the answers." : "");
+}
+async function sendForm(repo) {
+  const text = form.text();
+  let data = null;
+  if (form.files.length) {
+    try {
+      const reader = new FileReader();
+      reader.readAsDataURL(await form.package());
+      await new Promise((resolve, reject) => { reader.onload = resolve; reader.onerror = reject; });
+      data = reader.result.slice(reader.result.indexOf(",") + 1);
+    } catch { // For example, the owner deleted a file after its selection.
+      orders.set("", { waits: false, text: "The app cannot read one of the files, so it sent nothing. Open New request, remove the file and add it again." });
+      redraw();
+      return;
+    }
+  }
+  give(null, "add", 0, { note: text, repo, data });
+  orders.get("").note = form;  // A task without an error clears the form.
+}
 const HELP = {
+  bug: "Fill in the fields. You can write in your language.",
+  change: "Fill in the fields. You can write in your language.",
   "": "Paste the chat text or a filled form. Claude reads it and makes the tasks. Send pictures in Telegram.",
   research: "Write the question. The bot searches the web, and checks each source of its answer. Do not write names of persons or private projects.",
   notion: "Say what to change in Notion. The bot prepares the changes, and writes them after your approval. To set your usual database one time, write \"remember: my tasks are in ...\".",
@@ -540,11 +596,17 @@ const requestKind = () => dialog.querySelector('[name="kind"]:checked').value;
 function drawKind() {
   const kind = requestKind();
   document.getElementById("request-help").textContent = HELP[kind];
-  repoChoice.hidden = Boolean(kind) || repos.length < 2;
+  const code = !KINDS[kind];
+  if (isForm() && form.kind !== kind) form.draw(kind);
+  document.getElementById("request-form").hidden = !isForm();
+  requestText.hidden = isForm();
+  drawFormState();
+  repoChoice.hidden = !code || repos.length < 2;
   // A hidden field that is required stops the form.
-  repoChoice.querySelectorAll("input").forEach(item => { item.disabled = Boolean(kind); });
+  repoChoice.querySelectorAll("input").forEach(item => { item.disabled = !code; });
 }
 document.getElementById("request-kind").addEventListener("change", drawKind);
+form.draw();
 // The owner must select a repository each time. A wrong default opens the wrong code.
 function drawRepos() {
   repoChoice.replaceChildren(el("span", { class: "muted" }, "Repository"), ...repos.map(name => el("label", null, el("input", { type: "radio", name: "repo", value: name, required: "" }), name)));
@@ -663,13 +725,14 @@ function costs(body) {
     return [el("span", null, (STEP_NAMES[step.step] || step.step) + (step.agent ? ", " + step.agent : "")), bar, el("span", null, Number(step.seconds || 0).toFixed(0) + " s"), el("span", { class: "muted" }, money(step.cost_usd))];
   })), el("p", { class: "muted" }, "Cost at API prices. A Claude plan pays with its usage limits.")];
 }
-// A filled form has one "label: value" line for each field. All other text stays as it is.
+// The task of a form has one "label: value" line for each field. All other text stays as it is.
 function request(draft) {
   if (!draft.what) return [];
-  const rows = [];
+  const rows = [], fields = draft.form && FORMS[draft.form.kind] ? FORMS[draft.form.kind].fields : [];
+  const labels = new Set(fields.flatMap(field => [field.label, field.old]));
   for (const line of draft.what.split("\n")) {
     const match = /^([^:]{2,40}): (.*)$/.exec(line);
-    if (match) rows.push([match[1], match[2]]); else if (rows.length) rows[rows.length - 1][1] += "\n" + line; else return lines("Task", draft.what);
+    if (match && labels.has(match[1])) rows.push([match[1], match[2]]); else if (rows.length) rows[rows.length - 1][1] += "\n" + line; else return lines("Task", draft.what);
   }
   if (!draft.form || rows.length < 2) return lines("Task", draft.what);
   return [el("h4", null, "Task"), el("dl", { class: "form" }, rows.map(([name, value]) => [el("dt", null, name), el("dd", { class: "text" }, value)]))];
@@ -1016,7 +1079,7 @@ const questionsButton = document.getElementById("questions");
 questionsButton.addEventListener("click", () => choose("questions"));
 let soon = 0, turn = 0, shownTask = null, fresh = "";
 const empty = document.getElementById("empty");
-empty.lastChild.textContent = app ? "Select New request, then paste a chat text or a filled form." : "Send a request in the Matricis app or in Telegram.";
+empty.lastChild.textContent = app ? "Select New request, then fill in a form or paste a chat text." : "Send a request in the Matricis app or in Telegram.";
 // The number of open questions. An answer that the owner sent does not count, also before the bot has it.
 let openItems = { questions: [], sessions: [] };
 function drawCount() {

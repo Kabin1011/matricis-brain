@@ -49,6 +49,14 @@ const UI_HEADER: [(&str, &str); 3] = [
     ("/*HEADERCSS*/", include_str!("../ui/header.css")),
     ("<!--TABS-->", include_str!("../ui/header.html")),
 ];
+/// The forms for a new request. The web page of the requester uses the same files.
+const UI_FORMS: [(&str, &str); 2] = [
+    (
+        "/*FORMS*/null",
+        include_str!("../../../proto/intake/forms.json"),
+    ),
+    ("/*FORMJS*/", include_str!("../../../proto/intake/form.js")),
+];
 const UI_TOKEN_SLOT: &str = r#"<meta name="matricis-token" content="">"#;
 
 /// Return true if the request is a top-level page load that the user started: an address typed
@@ -66,7 +74,7 @@ fn user_page_load(headers: &HeaderMap) -> bool {
 /// token file of the user in any case.
 fn ui_page(html: &str, path: &str, headers: &HeaderMap, token: &str) -> String {
     let mut page = html.to_owned();
-    for (slot, text) in UI_HEADER {
+    for (slot, text) in UI_HEADER.into_iter().chain(UI_FORMS) {
         page = page.replacen(slot, text, 1);
     }
     let page = page
@@ -325,8 +333,8 @@ fn ui_response(page: String) -> Response {
 #[cfg(test)]
 mod tests {
     use super::{
-        ui_page, HeaderMap, CHANGES_HTML, TASKS_HTML, UI_AUTH, UI_AUTH_SLOT, UI_HEADER, UI_THEME,
-        UI_THEME_SLOT, UI_TOKEN_SLOT,
+        ui_page, HeaderMap, CHANGES_HTML, TASKS_HTML, UI_AUTH, UI_AUTH_SLOT, UI_FORMS, UI_HEADER,
+        UI_THEME, UI_THEME_SLOT, UI_TOKEN_SLOT,
     };
 
     /// The dashboard must open from a bookmark or a new tab. Thus the page keeps the token in
@@ -365,6 +373,16 @@ mod tests {
             assert_eq!(page.matches(r#"aria-current="page">"#).count(), 1);
             assert!(page.contains(&format!(r#"<a href="{path}" aria-current="page">"#)));
             assert!(html.contains("matricis-drawn"));
+        }
+    }
+
+    #[test]
+    fn tasks_page_has_the_forms() {
+        let page = ui_page(TASKS_HTML, "/ui", &HeaderMap::new(), "");
+        for (slot, text) in UI_FORMS {
+            assert_eq!(TASKS_HTML.matches(slot).count(), 1);
+            assert!(!page.contains(slot) && page.contains(text));
+            assert!(!text.contains("</script"));
         }
     }
 

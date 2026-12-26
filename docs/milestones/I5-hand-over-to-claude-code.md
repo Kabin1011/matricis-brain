@@ -13,7 +13,8 @@ session of Claude Code does the code.
 
 1. A message becomes a task, and the owner answers the questions. This does not read the code any more. The task gets the
    exact words of each answer at once, without a model (D-047).
-2. "Open in Claude Code" translates the task one time (D-036). It then opens Claude Code in a new window, in the folder of
+2. "Open in Claude Code" translates the notes and answers of the owner. The intake translated the task already (D-056).
+   It then opens Claude Code in a new window, in the folder of
    the repository. The first message of the session is the full task: the translation, the first words, the answers, the
    open questions, repeated requests, and the paths of the pictures.
 3. The owner works in the window, or in the Claude app on the phone. Remote Control is on, and the session has the id and
@@ -41,7 +42,7 @@ the review of the plan.
 
 Matricis selects the model, and there is no menu for it (D-049). A task is important when a fault can lose data, show private
 data, or break the payment, the sign-in, the permissions or the database, or when people cannot work now. For a chat, the
-model that reads it answers this in the same call. For a form, the answers "Không dùng được" and "Cần ngay" count. The page
+model that reads it answers this in the same call. For a form, the answers "I cannot use it" and "Immediately" count. The page
 shows the model and the reason. The owner can still change the model in the session with `/model`.
 
 The rules are few (D-047). The session decides how it works, also if it starts more subagents. The rules only say that a new
@@ -244,7 +245,7 @@ These are the parts of the test in I4 at API prices. They are not a new measurem
 | Part | Cost |
 |---|---|
 | Read the messages (Sonnet) | 0.03 USD |
-| Translate the task (Sonnet) | 0.06 USD |
+| Translate the task (Sonnet). Since D-056 this is a part of the intake | 0.06 USD |
 | Read the code at intake | 0 USD. It was 0.44 USD, and this step is gone |
 | The session | The same as a session that the owner opens |
 

@@ -19,7 +19,7 @@ LIMIT = 4096  # Telegram limit for one message, after the HTML is parsed.
 STATE = {"working": "ĐANG MỞ TRONG CLAUDE CODE", "done": "ĐÃ XONG", "approved": "ĐÃ LƯU", "rejected": "ĐÃ BỎ", "replaced": "ĐÃ THAY BẰNG BẢN MỚI", "duplicate": "ĐÃ GỘP"}
 TYPE = {"bug": "Lỗi", "change": "Thay đổi", "investigate": "Cần điều tra", "question": "Câu hỏi"}
 
-HELP = ("Gửi hoặc chia sẻ tin của sếp vào đây: chữ, ảnh chụp, file chữ. Tôi hỏi ngay các tin đó là việc gì, "
+HELP = ("Gửi hoặc chia sẻ tin của sếp vào đây: chữ, ảnh chụp, file. Tôi hỏi ngay các tin đó là việc gì, "
         "và làm khi bạn chọn: task cho một repo, tìm trên web, hoặc cập nhật Notion.\n\n"
         "Muốn hỏi thì gõ thẳng, không cần lệnh. Tôi trả lời cả khi đang bận, và không sửa gì. Ví dụ:\n"
         "• Task nào nên làm trước?\n"
@@ -27,7 +27,7 @@ HELP = ("Gửi hoặc chia sẻ tin của sếp vào đây: chữ, ảnh chụp,
         "• Tuần này repo có gì mới?\n"
         "• Nên dùng Stripe hay Paddle?\n\n"
         "Bấm Tasks để xem các task đang mở. Bấm một task để trả lời câu hỏi của nó, mở nó trong Claude Code, hoặc bỏ.\n"
-        "Muốn sửa một thẻ: trả lời (reply) vào thẻ, nói cần sửa gì.\n"
+        "Muốn sửa một thẻ: trả lời (reply) vào thẻ, nói cần sửa gì, hoặc gửi thêm ảnh, file.\n"
         "Tin bắt đầu bằng \"nhớ:\" rồi chọn Update Notion: tôi nhớ ghi chú đó cho mọi lần cập nhật Notion.\n"
         "Ẩn hoặc hiện repo: trong app trên máy tính.\n\n"
         "Nút Open in Claude Code mở một phiên Claude Code trên máy tính, đúng repo, với yêu cầu đã rõ. Khi phiên hỏi, đưa kế hoạch, "
@@ -52,7 +52,6 @@ CANNOT_READ = {
     "video": "Tôi chưa xem được video. Bạn chụp màn hình lúc có lỗi rồi gửi ảnh nhé.",
     "video_note": "Tôi chưa xem được video. Bạn chụp màn hình lúc có lỗi rồi gửi ảnh nhé.",
     "animation": "Tôi chưa xem được ảnh động. Bạn gửi ảnh chụp nhé.",
-    "document": "Tôi chưa đọc được loại file này. Tôi đọc được ảnh, và file chữ dưới 200 KB (.txt, .md, .log, .csv, .json).",
     "sticker": "Tôi không đọc sticker.",
     "location": "Tôi không đọc vị trí. Bạn gửi địa chỉ bằng chữ nhé.",
     "contact": "Tôi không đọc danh bạ. Bạn gửi nội dung bằng chữ nhé.",
@@ -90,8 +89,10 @@ CLOSED = "Task này đã được xử lý trước đó."
 REVISING = "Đang sửa {id} theo ý bạn."
 ASK_BOSS = ("Câu hỏi để gửi lại sếp (chạm để copy). Khi sếp trả lời, gửi câu trả lời vào đây rồi chọn task này:")
 TELL_BOSS = "Tin để gửi sếp (chạm để copy):"
-FORM_LINK = "Gửi link này cho sếp, chọn loại rồi điền:\n{url}\n\nNếu sếp không muốn mở link, gửi một trong hai mẫu dưới."
-FORM_TEXT = "Gửi một trong hai mẫu dưới cho sếp. Cột có (*) là bắt buộc."
+FORM_LINK = ("Gửi link này cho sếp, chọn loại rồi điền:\n{url}\n\nCó ảnh hay file thì trang gói tất cả thành một file .zip. "
+             "Sếp gửi file đó cho bạn, bạn chuyển nguyên file vào đây.\n\n"
+             "Nếu sếp không muốn mở link, gửi một trong hai mẫu dưới. Ảnh và file thì gửi ngay sau mẫu.")
+FORM_TEXT = "Gửi một trong hai mẫu dưới cho sếp. Cột có (*) là bắt buộc. Ảnh và file thì gửi ngay sau mẫu."
 MISSING = "Còn thiếu cột, nên chưa duyệt được. Trả lời thẻ này theo dạng \"Tên cột: nội dung\"."
 NO_QUESTIONS = "Không có câu hỏi nào."
 CHECK = "Cần bạn xem lại:"
@@ -154,6 +155,9 @@ def _card(row: dict, scale: float) -> str:
     if "form" not in draft:
         sections.insert(len(repeats), ("Bạn đã trả lời", [_answers(text) for text in draft.get("notes", [])], 4, 400))
         sections += [("Xong khi", draft["done_when"], 4, 180), ("Sếp nói", row["quotes"], 3, 160)]
+    pictures, files = row.get("attached", (0, 0))
+    if pictures or files:
+        head += f"\nĐã nhận kèm: {pictures} ảnh, {files} file"
     lines = [head, f"<b>{escape(_cut(draft['title'], 120))}</b>", "", escape(_cut(draft["what"], int(size * scale)))]
     for title, items, count, width in sections:
         lines += _list(title, items, count, int(width * scale))

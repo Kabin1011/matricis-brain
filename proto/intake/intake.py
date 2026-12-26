@@ -177,7 +177,7 @@ def read_settings(path: Path) -> tuple[list[pipeline.Config], str, dict]:
             raise SettingsError(f"In bot.json, repo is not a folder: {folder or '(empty)'}")
         configs.append(pipeline.Config(Path(folder), own.get("ref", "origin/main"), tuple(own.get("skip", ())), name))
     _check_agents(values.get("agents", {}))
-    return configs, values.get("form_url", ""), values.get("agents", {})
+    return configs, values.get("form_url") or forms.PAGE_URL, values.get("agents", {})
 
 
 def _beat(folder: Path) -> None:
