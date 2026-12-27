@@ -914,7 +914,8 @@ class Bot:
         self._ended.clear()
         checker = threading.Thread(target=self._check, daemon=True)
         checker.start()
-        threading.Thread(target=self._wake, daemon=True).start()
+        waker = threading.Thread(target=self._wake, daemon=True)
+        waker.start()
         if self.api is not None:
             with contextlib.suppress(TelegramError):
                 self.api.call("setMyCommands", commands=[{"command": name, "description": text} for name, text in cards.COMMANDS])
@@ -950,6 +951,7 @@ class Bot:
         self._ended.set()
         self.talker.stop()
         checker.join(TALKER_SECONDS)
+        waker.join(TALKER_SECONDS)
         self.talker.join(TALKER_SECONDS)  # The next bot has a thread of its own, and one question needs one answer.
 
     def _tell_news(self) -> None:
