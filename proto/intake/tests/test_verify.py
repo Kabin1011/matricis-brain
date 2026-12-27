@@ -147,6 +147,37 @@ class CheckTests(CheckBase):
         self.assertEqual((found["now"], found["waits"], found["state"]), ("Pushed.", [{"who": "", "what": "Deploy main", "seen": ""}], "passed"))
         self.assertEqual(len(self.calls), 1, "the commit is the same")
 
+    def test_new_words_about_the_same_commit_start_no_new_check(self):
+        number, go = self.add(), threading.Event()
+        self.addCleanup(go.set)
+        self.results = [lambda: go.wait(20) and result(), result()]
+        self.write(number, now="Committed.")
+        self.checker.look()
+        self.write(number, now="The owner looks at the page.", notes="The check still runs.")
+        self.checker.look()
+        self.assertEqual((self.state(number)["state"], self.state(number)["now"]), ("runs", "The owner looks at the page."))
+        go.set()
+        found = self.check(number)
+        self.assertEqual((found["state"], found["now"], len(self.calls)), ("passed", "The owner looks at the page.", 1))
+        self.write(number, now="The owner saw the page.", notes="The owner asked where the page is.")
+        self.assertEqual((self.check(number)["state"], self.state(number)["now"], len(self.calls)), ("passed", "The owner saw the page.", 1))
+        test_intake.git(self.repo, "commit", "-q", "--allow-empty", "-m", "third")
+        self.write(number)
+        self.check(number)
+        self.assertEqual(len(self.calls), 2, "a new commit gets a check")
+
+    def test_new_work_during_a_check_starts_a_new_check(self):
+        number, go = self.add(), threading.Event()
+        self.addCleanup(go.set)
+        self.results = [lambda: go.wait(20) and result("not met"), result()]
+        self.write(number)
+        self.checker.look()
+        test_intake.git(self.repo, "commit", "-q", "--allow-empty", "-m", "third")
+        self.write(number)
+        self.checker.look()
+        go.set()
+        self.assertEqual((self.check(number)["state"], len(self.calls), self.told), ("passed", 2, []), "the old result has no use")
+
     def test_an_action_in_a_strange_form_does_not_stop_the_task(self):
         self.assertEqual(verify._waits(None), [])
         self.assertEqual(verify._waits("Deploy"), [{"who": "", "what": "Deploy", "seen": ""}])
@@ -190,7 +221,8 @@ class CheckTests(CheckBase):
         first, second = self.calls
         self.assertEqual((first["session"], second["again"], second["text"]), (second["session"], True, verify.CONTINUE))
         for text in ("Not checked. ValueError: x", "Not checked. It broke."):
-            self.write(number, notes=text)
+            test_intake.git(self.repo, "commit", "-q", "--allow-empty", "-m", text)
+            self.write(number)
             found = self.check(number)
             self.assertEqual((found["state"], found["summary"]), ("error", text))
 
@@ -227,7 +259,8 @@ class CheckTests(CheckBase):
         number, self.results = self.add(), [ends_of_lines, change]
         self.write(number)
         self.assertNotIn("changed during the check", self.check(number)["summary"], "a built file with other ends of lines")
-        self.write(number, notes="Look again.")
+        test_intake.git(self.repo, "commit", "-q", "--allow-empty", "-m", "third")
+        self.write(number)
         self.assertIn("changed during the check", self.check(number)["summary"])
 
     def test_the_model_does_not_decide_the_state(self):

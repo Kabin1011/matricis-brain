@@ -287,7 +287,7 @@ class Checker:
         self._store, self._repo_of, self._read_rule, self._to_author = store, repo_of, read_rule, to_author
         self._clock, self._run = clock, run or self._session
         self._ended: queue.Queue = queue.Queue()
-        self._job: tuple[int, float] | None = None  # The draft and the time of its file.
+        self._job: tuple[int, str] | None = None  # The draft and the session of its check.
         self._process: subprocess.Popen | None = None
         self._stopped = False
         self._counted: dict[int, float] = {}  # The time of the last look at git for each task.
@@ -303,7 +303,7 @@ class Checker:
             self.stop()  # The owner closed the task.
         for row in rows.values():
             verify = self._news(row)
-            if self._job and self._job[0] == row["number"] and self._job[1] != verify.get("work"):
+            if self._job and self._job[0] == row["number"] and self._job[1] != verify.get("session"):
                 self.stop()  # The author changed the work, so the result of this check has no use.
             if verify.get("back"):
                 self._give_back(row, verify)
@@ -335,14 +335,19 @@ class Checker:
         return row["draft"].get("verify", {})
 
     def _same_work(self, row: dict, verify: dict) -> dict | None:
-        """Return the new record if only its words changed, for example after a push. Then a second check has no use."""
-        if verify.get("state") not in ("passed", "failed") or "mark" not in verify:
+        """Return the new record if only its words changed, for example after a push or an answer to the owner.
+
+        Then a new check has no use, and a check that runs continues. After faults, the author can write the same commit
+        again with a note, and this is something new to check.
+        """
+        if verify.get("state") not in ("passed", "failed", "runs") or "mark" not in verify or "back" in verify:
             return None
         try:
             record = _record(read_work(work_file(self.folder(row)), self._repo_of(row)))
         except (BadWork, RepoError, OSError):
             return None
-        return record if record["mark"] == verify["mark"] else None
+        same_code = record["code"] and all(record[key] == verify.get(key) for key in ("commit", "base"))
+        return record if record["mark"] == verify["mark"] or (same_code and verify["state"] != "failed") else None
 
     def _save(self, row: dict, verify: dict) -> None:
         self._store.set_verify(row["number"], verify)
@@ -368,7 +373,7 @@ class Checker:
         now = self._clock()
         self._save(row, {**{key: verify[key] for key in ("work", "returns")}, "state": "runs", "at": now, "until": now + LIMIT_SECONDS, **_record(work),
                          "session": session, "items": [], "summary": "A separate session checks the work."})
-        self._job, self._stopped = (row["number"], verify["work"]), False
+        self._job, self._stopped = (row["number"], session), False
         threading.Thread(target=self._thread, args=(self._job, row, work, prompt(row, work, task) if not again else CONTINUE, session, again), daemon=True).start()
 
     def _thread(self, job, row: dict, work: dict, text: str, session: str, again: bool) -> None:
@@ -432,7 +437,7 @@ class Checker:
                 self._job = None
             row = self._store.draft(job[0])
             old = row["draft"].get("verify", {}) if row and row["state"] == "working" else {}
-            if old.get("work") != job[1]:
+            if old.get("session") != job[1]:
                 continue  # The task is closed, or the author changed the work during the check.
             self._finish(row, {**old, "at": self._clock(), **verify})
 
