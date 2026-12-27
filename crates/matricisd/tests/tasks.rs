@@ -812,6 +812,60 @@ async fn a_session_without_a_sign_does_not_show_as_work() {
     assert_eq!(app.get("/v0/ui/tasks/1").await["column"], "working");
 }
 
+/// "Open again" stops the session without an event, so its last report is still on the page for some seconds.
+#[tokio::test]
+async fn an_answer_to_the_report_before_a_new_start_goes_to_the_new_start() {
+    use hmac::{Hmac, KeyInit, Mac};
+    let app = app();
+    app.state.set_order_key("key\n");
+    let conn = bot_db(&app.home.path);
+    let draft = json!({"title": "Clock", "session": "u"});
+    add_draft(&conn, 1, "working", draft);
+    let report = |event: &'static str, id: &str| {
+        post(
+            &app,
+            "/v0/ask",
+            event,
+            json!({"matricis_id": id, "last_assistant_message": "Ready."}),
+        )
+    };
+    hook(
+        &app,
+        "PostToolUse",
+        json!({"tool_name": "Read", "tool_input": {}}),
+    )
+    .await;
+    assert_eq!(report("Stop", "r1").await["action"], "wait");
+    let order = r#"{"do": "say", "text": "Push it"}"#;
+    let mut mac = Hmac::<sha2::Sha256>::new_from_slice(b"key").unwrap();
+    mac.update(format!("r1\n{order}").as_bytes());
+    let mac: String = mac
+        .finalize()
+        .into_bytes()
+        .iter()
+        .map(|byte| format!("{byte:02x}"))
+        .collect();
+    let orders = json!([{"id": "r1", "order": order, "mac": mac}]).to_string();
+    conn.execute(
+        "INSERT INTO setting(name, value) VALUES('session_orders', ?1)",
+        [orders],
+    )
+    .unwrap();
+    assert_eq!(report("SessionStart", "r2").await["action"], "wake");
+    let task = app.get("/v0/ui/tasks/1").await;
+    assert_eq!(task["session"]["message"]["text"], "Push it");
+    let get = json!({"tool_name": "AskUserQuestion", "matricis_id": "q",
+        "tool_input": {"questions": [{"question": "Which message waits for me in Matricis?"}]}});
+    let reply = post(&app, "/v0/ask", "PermissionRequest", get).await;
+    assert_eq!(
+        reply["answers"]["Which message waits for me in Matricis?"],
+        "Push it"
+    );
+    // The order is used, so the next report does not get it again.
+    assert_eq!(report("Stop", "r3").await["action"], "wait");
+    assert_eq!(report("Stop", "r4").await["action"], "wait");
+}
+
 #[tokio::test]
 async fn the_owner_answers_the_session_in_the_app() {
     let app = app();

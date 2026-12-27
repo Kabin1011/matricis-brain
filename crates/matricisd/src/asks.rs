@@ -430,6 +430,16 @@ impl Asks {
         Some(ask.id.clone())
     }
 
+    /// Return the id of the report that a new report replaces. After a new start of the session, the owner can still see the
+    /// old report and answer it, and this order must not disappear.
+    pub fn replaced(&self, payload: &Value) -> Option<String> {
+        let call = call(payload).filter(|call| call.kind == Kind::Report)?;
+        let state = lock(&self.0);
+        let mut reports = state.asks.iter().filter(|ask| ask.kind == Kind::Report);
+        let old = reports.find(|ask| ask.session == call.session)?;
+        (old.id != call.id && !state.over.iter().any(|id| id == call.id)).then(|| old.id.clone())
+    }
+
     /// Keep an order for a session that does not run. The session gets it at its next start.
     pub fn late(&self, session: &str, order: Order, now: Instant) {
         if let Order::Say(text) = order {

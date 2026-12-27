@@ -100,7 +100,11 @@ Claude Code stops a session that waits for the next message when nobody looks at
 this earlier: on the laptop, after 3 minutes, with about 1 GB of free memory. The hook of the session does not prevent it. A
 session that asks a question, shows a plan or asks for a permission does not stop. So Matricis keeps the last report without the
 hook. A message for the session waits in the daemon. If the session does not take it in 5 seconds and has no process, the
-bot starts the session again (`handoff.wake`).
+bot starts the session again (`handoff.wake`). It then waits 45 seconds before it tries again, and it tries 3 times. A start
+took up to 20 seconds on the laptop, and `claude agents` does not show the session during a part of it.
+
+"Open again" stops the old process without an event, so the old report stays on the page for some seconds. If the owner
+answers this report, the daemon gives the answer to the new start.
 
 ## The separate check
 

@@ -116,8 +116,10 @@ class SessionsTest(unittest.TestCase):
             look(sessions.WAKE_SECONDS - 1, 0)  # A session that waits takes it in this time.
             look(1, 1)
             wake.assert_called_with("repo 2", "s1")
-            for times in (2, 3, 3):
-                look(sessions.WAKE_SECONDS, times)
+            look(sessions.START_SECONDS - 1, 1)  # The session starts.
+            look(1, 2)
+            for times in (3, 3):
+                look(sessions.START_SECONDS, times)
             item["session"]["message"] = {"text": "Push it now", "lost": False}
             look(0, 3)
             look(sessions.WAKE_SECONDS, 4)

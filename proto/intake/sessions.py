@@ -27,6 +27,7 @@ LOOK_SECONDS = 1
 LATE_SECONDS = 20  # The session takes a decision in one second. After this time, the owner must try again.
 KEPT_CARDS = 50
 WAKE_SECONDS = 5  # A session that runs starts with a message in this time, or it works already.
+START_SECONDS = 45  # A start can take 20 seconds, and `claude agents` does not show a session during a part of it.
 WAKES = 3
 SENDERS = {"owner": "The owner says: ", "check": "The check session says. This is not an approval of the owner: "}
 AGAIN = ("I did one or more of the open actions of this task, or I want to know what is left. If you have a record, look at each open "
@@ -120,9 +121,10 @@ class Waker:
         for (number, _), plan in self._seen.items():
             if self._clock() < plan[0] or plan[1] == WAKES:
                 continue
-            plan[:] = [self._clock() + WAKE_SECONDS, plan[1] + 1]
-            if session := store.draft(number)["draft"].get("session"):
-                handoff.wake(self._repo_of(number), session)
+            plan[0] = self._clock() + WAKE_SECONDS
+            session = store.draft(number)["draft"].get("session")
+            if session and handoff.wake(self._repo_of(number), session):
+                plan[:] = [self._clock() + START_SECONDS, plan[1] + 1]
 
 
 class Phone:
