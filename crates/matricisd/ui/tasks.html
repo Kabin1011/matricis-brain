@@ -815,10 +815,20 @@ const notConfirmed = check => {
 const openActions = task => many(task.verify && task.verify.waits);
 const canPush = task => Boolean(task.verify) && task.verify.commits !== 0 && !checkRuns(task) && task.session.stage !== "plan";
 const canLookAgain = task => (openActions(task).length > 0 || !task.verify) && !canPush(task) && !checkRuns(task) && task.session.stage !== "plan";
+// A check can take many minutes. Without its times and its next step, the task looks as if it is stuck.
+const clock = seconds => new Date(seconds * 1000).toLocaleTimeString([], { timeStyle: "short" });
+function waitForCheck(check) {
+  if (check.back) return { title: "Claude Code repairs the faults", text: "You do nothing now. The check found faults, and Claude Code gets them. After the repair, a second check starts." };
+  if (!check.session) return { title: "The check starts soon", text: "You do nothing now. One check runs at a time, so this one can wait for the check of a different task." };
+  const then = check.code === false ? "Then this box says what you do next." : "If the work is correct, the Push button shows here after the check.";
+  return { title: "Wait for the independent check", text: "You do nothing now. The check started at " + clock(check.at) + (check.until ? " and stops at " + clock(check.until) + " at the latest" : "") + ".\n" + then +
+    (check.returns ? "" : " If it finds faults, Claude Code gets them and repairs them.") };
+}
 // What the owner does now, and which button ends the task. The page knows this only while the session waits after a report.
 function nextStep(task) {
   const now = task.session, ask = now && now.ask, order = ask && orders.get("ask:" + ask.id);
-  if (!now || !["waits", "closed"].includes(now.state) || now.stage === "plan" || now.message || ask && ask.kind !== "report" || order && order.waits || checkRuns(task)) return null;
+  if (!now || !["waits", "closed"].includes(now.state) || now.stage === "plan" || now.message || ask && ask.kind !== "report" || order && order.waits) return null;
+  if (checkRuns(task)) return waitForCheck(task.verify);
   const check = task.verify, actions = openActions(task), first = now.state === "closed" ? "select Open again, then " : "", select = first || "select ";
   const again = "If it is still there, or if you are not sure, " + select + "Check again. Claude Code then looks and says what is left.";
   if (check && check.state === "failed") return { title: "Read the faults", text: "The independent check found faults. Read them below, then " + first + "write to Claude Code what to do." + (canPush(task) ? " Select Push only if you accept the faults." : "") };
@@ -838,6 +848,7 @@ const isPush = ask => ask.kind === "permission" && /\bgit\b[\s\S]*\bpush\b|\bgh\
 function checkOf(task) {
   const check = task.verify, step = nextStep(task), actions = step && step.actions ? [] : openActions(task), [mark, style, text] = notConfirmed(check) ? ["question", "maybe", notConfirmed(check)] : check && (check.code === false ? DOUBTS : CHECKS)[check.state] || ["question", "maybe", check || isPush(task.session.ask) ? "Not checked by an independent session." : "The session reported no commit, so there is nothing to push."];
   return el("div", { class: "cards" }, check && check.now ? card("file", "", "Where the task is", check.now) : null,
+    actions.length && checkRuns(task) ? el("p", { class: "muted" }, "Later, after the check:") : null,
     actions.map(item => card("box", "", actionText(item), item.seen ? "Done when: " + item.seen : "")),
     card(mark, style, text, check && check.summary), many(check && check.items).map(item => {
     const [sign, look, word] = RESULT_MARKS[item.result] || RESULT_MARKS["cannot tell"];

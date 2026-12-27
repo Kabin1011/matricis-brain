@@ -159,6 +159,10 @@ fixed version from npm. The first use needs the internet. Without Node.js there 
 
 One check runs at a time, because two copies of a product can need the same port.
 
+While the check runs, the first text of the task says that the owner does nothing now, when the check started, the latest
+time when it stops, and what comes next. Before 27 Dec 2026 the page showed only the open actions and a disabled button, so
+the first real task looked stuck after 4 minutes of a check that worked correctly.
+
 Risks that stay: the server of the product is outside the browser rule. The session gets the instruction to examine the
 start command, and auto mode refuses many production changes, but no program proves that a command is safe. The answers of
 the owner come through the author, because the bot does not have the questions that the owner answered in the window.
