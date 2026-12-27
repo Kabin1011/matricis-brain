@@ -12,8 +12,8 @@
 <style>
 /*THEME*/
 /*HEADERCSS*/
-/* The diagram fills the window. The sidebar, the controls and the inspector are glass above it.
-   The element #room is the part of the diagram that nothing covers. */
+/* The sidebar has the details of the selection. The table of the commits stands above the diagram,
+   and the line between them moves. The element #room is the part of the diagram that nothing covers. */
 h2 { font-size: 17px; line-height: 24px; overflow-wrap: anywhere; }
 h3 { margin: 24px 0 8px; }
 p { overflow-wrap: anywhere; }
@@ -21,24 +21,50 @@ p + p { margin-top: 8px; }
 code { overflow-wrap: anywhere; }
 #message { position: fixed; z-index: 3; top: 16px; left: 50%; max-width: 60ch; padding: 10px 16px; transform: translateX(-50%); border-radius: 12px; }
 
-/* Commits */
 .side label { display: grid; gap: 4px; }
 .side .muted { padding-left: 8px; }
-.find { flex: none; padding: 0 12px 8px; }
-#commits { flex: 1; min-height: 0; padding: 0 8px 8px; overflow: auto; position: relative; }
-.commit { display: flex; width: 100%; height: 62px; padding: 0 10px 0 0; border: 0; border-radius: 8px; background: none; color: var(--text); font: inherit; text-align: left; cursor: pointer; }
+.work { display: flex; flex-direction: column; min-width: 0; min-height: 0; }
+
+/* Commits. The size of the columns follows the width of the table, not of the window. */
+#log { --columns: var(--graph, 56px) minmax(0, 1fr) 36px 112px 104px 116px 64px; container-type: inline-size; flex: none; display: flex; flex-direction: column; height: var(--log, 46%); min-height: 120px; }
+.filters { flex: none; display: flex; flex-wrap: wrap; align-items: center; gap: 8px 16px; padding: 8px 12px 6px; }
+.filters label { display: flex; align-items: center; gap: 8px; }
+.filters select { width: 220px; }
+.filters input[type="checkbox"] { width: 16px; height: 16px; margin: 0; accent-color: var(--accent); }
+#find { flex: 1; width: auto; min-width: 160px; max-width: 320px; margin-left: auto; }
+.columns, .commit { display: grid; grid-template-columns: var(--columns); align-items: center; column-gap: 12px; padding: 0 8px; }
+.columns { flex: none; height: 28px; margin: 0 4px; border-bottom: 1px solid var(--line); overflow: hidden; scrollbar-gutter: stable; }
+#commits { flex: 1; min-height: 0; margin: 0 4px; overflow: hidden auto; scrollbar-gutter: stable; }
+.commit { width: 100%; height: 24px; border: 0; border-radius: 6px; background: none; color: var(--text); font: inherit; text-align: left; cursor: pointer; }
 .commit:hover { background: var(--fill); }
 .commit[aria-current="true"] { background: var(--raised); }
 .commit:focus-visible { outline-offset: -2px; }
-.commit svg { flex: none; }
-.commit span { display: block; min-width: 0; flex: 1; align-self: center; }
-.commit b, .commit i { display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-style: normal; }
-.commit b { font-weight: 600; }
-.commit i { color: var(--muted); font-size: 12px; line-height: 16px; }
-#more { width: calc(100% - 16px); margin: 8px; }
+.commit svg { display: block; }
+.commit > span { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--muted); font-size: 12px; }
+.commit > .subject { display: flex; align-items: center; gap: 6px; color: var(--text); font-size: 14px; }
+.commit.merge > .subject { color: var(--muted); }
+.commit.head .words { font-weight: 600; }
+.words { flex: 1 1 0; min-width: 72px; overflow: hidden; text-overflow: ellipsis; white-space: pre; }
+.number { text-align: right; font-variant-numeric: tabular-nums; }
+.commit > .sha { font: 12px/16px "Cascadia Mono", Consolas, ui-monospace, monospace; }
+#more { margin: 8px; }
+/* The name of a branch or a tag. The icon has the color of the line. */
+.ref { flex: 0 1 auto; display: inline-flex; align-items: center; min-width: 44px; max-width: 260px; height: 18px; border-radius: 5px; background: color-mix(in srgb, var(--lane) 16%, transparent); box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--lane) 55%, transparent); color: var(--text); font-size: 12px; font-weight: 400; line-height: 18px; }
+.ref.current { font-weight: 700; }
+.ref svg { flex: none; width: 12px; height: 12px; margin: 0 4px 0 5px; stroke: var(--lane); }
+.ref b { overflow: hidden; padding-right: 6px; font-weight: inherit; text-overflow: ellipsis; white-space: nowrap; }
+.ref i { flex: none; padding: 0 6px; border-left: 1px solid color-mix(in srgb, var(--lane) 55%, transparent); }
+.refs { display: flex; flex-wrap: wrap; gap: 6px; }
+@container (max-width: 860px) { .columns, .commit { --columns: var(--graph, 56px) minmax(0, 1fr) 100px 92px 116px 64px; } .files-of { display: none; } }
+@container (max-width: 720px) { .columns, .commit { --columns: var(--graph, 56px) minmax(0, 1fr) 92px 116px 64px; } .files-of, .agent-of { display: none; } }
+@container (max-width: 520px) { .columns, .commit { --columns: var(--graph, 56px) minmax(0, 1fr) 64px; } .author-of, .date-of { display: none; } }
+
+#split { flex: none; height: 9px; cursor: row-resize; touch-action: none; }
+#split::before { content: ""; display: block; height: 1px; margin: 4px 0; background: var(--line); }
+#split:hover::before, #split:focus-visible::before { background: var(--control); }
 
 /* Diagram */
-.stage { position: relative; display: flex; flex-direction: column; justify-content: space-between; min-width: 0; min-height: 0; padding: 8px var(--side); }
+.stage { flex: 1; position: relative; display: flex; flex-direction: column; justify-content: space-between; min-width: 0; min-height: 0; padding: 4px 0 8px; overflow: hidden; }
 #canvas { position: absolute; inset: 0; width: 100%; height: 100%; display: block; cursor: grab; touch-action: none; }
 #canvas.panning { cursor: grabbing; }
 #canvas text { pointer-events: none; }
@@ -98,7 +124,7 @@ code { overflow-wrap: anywhere; }
 .small .shelf { font-size: 20px; }
 
 /* Inspector */
-#details { min-width: 0; min-height: 0; overflow: auto; padding: 20px 20px 32px; }
+#details { flex: 1; min-width: 0; min-height: 0; overflow: auto; padding: 16px 20px 32px; border-top: 1px solid var(--line); }
 #details .text { white-space: pre-wrap; }
 #details h2 + p { margin-top: 4px; }
 .rows { margin: 0; padding: 0; list-style: none; }
@@ -114,20 +140,19 @@ button.row:hover { background: var(--fill); }
 .actions { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 12px; }
 .status { display: flex; align-items: center; gap: 8px; margin: 8px 0; }
 
-@media (min-width: 1061px) {
-  .stage { grid-area: 1 / 1 / 2 / -1; }
-  #details { grid-area: 1 / 2; z-index: 1; justify-self: end; width: calc(var(--side) - 16px); margin: 8px; border-radius: 14px; }
-}
-@media (max-width: 1060px) {
-  body { --side: 300px; display: grid; grid-template-columns: var(--side) minmax(0, 1fr); grid-template-rows: auto; height: auto; overflow: visible; }
-  .sidebar { grid-area: 1 / 1; height: calc(72vh - 16px); margin: 8px; }
-  .stage { grid-area: 1 / 1 / 2 / -1; height: 72vh; padding-right: 0; }
-  #details { grid-column: 1 / -1; box-shadow: 0 -1px var(--line); }
-}
-@media (max-width: 700px) {
-  body { display: block; }
-  .sidebar { height: 420px; margin: 0; }
-  .stage { height: 70vh; padding-left: 0; }
+.parents { display: flex; flex-wrap: wrap; align-items: baseline; gap: 4px 8px; }
+.parents button { padding: 0; border: 0; background: none; color: var(--accent); font: 12px/18px "Cascadia Mono", Consolas, ui-monospace, monospace; cursor: pointer; }
+
+@media (min-width: 900px) { .work { grid-area: 1 / 2; } }
+/* A narrow window: the tabs, the commits, the diagram, and then the details. */
+@media (max-width: 899px) {
+  body { display: flex; flex-direction: column; }
+  .sidebar { display: contents; }
+  .work { order: 1; }
+  #log { height: 60vh; }
+  #split { display: none; }
+  .stage { flex: none; height: 70vh; }
+  #details { order: 2; }
 }
 </style>
 </head>
@@ -137,16 +162,22 @@ button.row:hover { background: var(--fill); }
 <!--TABS-->
 <div class="side"><label><span class="muted">Repository</span><select id="repo"></select></label></div>
 </header>
-<div class="find"><input id="find" type="search" placeholder="Find words or a commit id" aria-label="Find a commit by its words or its id"></div>
-<div id="commits" role="group" aria-label="Commits"></div>
+<aside id="details" aria-label="Details"></aside>
 </div>
-<main class="stage" aria-label="Component diagram">
+<main class="work">
+<section id="log" aria-label="Commits">
+<div class="filters"><label>Branches <select id="branch"></select></label><label><input id="remotes" type="checkbox"> Show remote branches</label><input id="find" type="search" placeholder="Find words or a commit id" aria-label="Find a commit by its words or its id"></div>
+<div class="columns muted" aria-hidden="true"><span>Graph</span><span>Description</span><span class="files-of number">Files</span><span class="agent-of">Agent</span><span class="author-of">Author</span><span class="date-of">Date</span><span>Commit</span></div>
+<div id="commits" role="group" aria-label="Commits"></div>
+</section>
+<div id="split" role="separator" tabindex="0" aria-orientation="horizontal" aria-label="Height of the commit table" aria-valuemin="15" aria-valuemax="85"></div>
+<section class="stage" aria-label="Component diagram">
 <svg id="canvas" role="group" aria-label="Components at the selected commit"></svg>
 <div class="bar"><div class="where glass"><nav id="crumbs" aria-label="Open folder"></nav><span id="summary" class="muted" role="status"></span></div><div class="tools glass"><button id="smaller" class="button" type="button" aria-label="Zoom out">&minus;</button><button id="larger" class="button" type="button" aria-label="Zoom in">+</button><button id="fit" class="button" type="button">Fit</button></div></div>
 <div id="room"></div>
 <div class="key glass muted"><span><i class="badge changed">~</i>Changed</span><span><i class="badge created">+</i>Created</span><span><i class="badge deleted">&minus;</i>Deleted</span><span>An arrow goes to an import.</span><span>Double-click a folder to open it.</span></div>
+</section>
 </main>
-<aside id="details" class="glass" aria-label="Details"></aside>
 <div id="message" class="glass bad" role="alert" hidden></div>
 <script>
 (() => { "use strict";
@@ -157,13 +188,21 @@ const BOX = { width: 212, height: 70, gap: 24, row: 58 };
 const NAME_FONT = '600 14px "Segoe UI Variable Text", "Segoe UI", system-ui, sans-serif', TEXT_FONT = '12px "Segoe UI Variable Text", "Segoe UI", system-ui, sans-serif', SHORT_FONT = '600 20px "Segoe UI Variable Text", "Segoe UI", system-ui, sans-serif';
 /** Below SMALL, the boxes show only their names. LEAST is the smallest scale that the page selects alone: names then have 10 px. */
 const SMALL = 0.9, LEAST = 0.5;
-const ROW = 62, LANE = 13;
+/** The commit table: the height of a row, the distance of two branch lines, and the largest part of the table for the lines. */
+const ROW = 24, LANE = 13, GRAPH_PART = 0.36;
+/** The number of line colors in the theme, and the color of the line to the changes without a commit. */
+const COLORS = 5, GRAY = -1;
+/** The id of the changes without a commit. The daemon uses the same word. */
+const UNCOMMITTED = "uncommitted";
+/** The number of names that a row shows. */
+const NAMES = 4;
 const SIGNS = { created: "+", changed: "~", deleted: "\u2212" };
 const TOOLS = { claude_code: "Claude Code", codex: "Codex" };
 const byId = id => document.getElementById(id);
 const canvas = byId("canvas"), details = byId("details"), list = byId("commits"), message = byId("message");
+const inLog = byId("log"), split = byId("split");
 const address = new URLSearchParams(location.search);
-const state = { repo: address.get("repo") || "", sha: address.get("commit") || "", scope: address.get("scope") || "", commits: [], more: false, view: null, selected: null, zoom: null, moved: false, trail: [] };
+const state = { repo: address.get("repo") || "", sha: address.get("commit") || "", scope: address.get("scope") || "", branch: address.get("branch") || "", remotes: address.get("remotes") !== "0", commits: [], branches: [], uncommitted: null, more: false, view: null, selected: null, zoom: null, moved: false, trail: [] };
 /** Views by address. The commits of git do not change, so a view stays correct. */
 const views = new Map();
 let request = 0;
@@ -181,7 +220,8 @@ function make(space, name, attributes, children) {
 const el = (name, attributes, ...children) => make(null, name, attributes, children);
 const svg = (name, attributes, ...children) => make("http://www.w3.org/2000/svg", name, attributes, children);
 const plural = (count, one, more = one + "s") => count + " " + (count === 1 ? one : more);
-const when = seconds => new Date(seconds * 1000).toLocaleString([], { dateStyle: "medium", timeStyle: "short" });
+const clock = new Intl.DateTimeFormat("en-GB", { day: "2-digit", month: "short", year: "numeric", hour: "2-digit", minute: "2-digit", hour12: false });
+const when = seconds => clock.format(new Date(seconds * 1000)).replace(",", "");
 const badge = status => el("span", { class: "badge " + status, "aria-hidden": "true" }, SIGNS[status] || "");
 const pen = document.createElement("canvas").getContext("2d");
 /** Cut a text so that it is not wider than the box. */
@@ -205,57 +245,113 @@ function agentText(commit) {
   return "Event log: " + commit.sessions.map(item => (TOOLS[item.tool] || item.tool) + " (" + item.files + " of " + plural(commit.file_count, "file") + ")").join(", ");
 }
 function sessionLines(sessions, of) {
-  return sessions.map(item => el("p", { class: "muted" }, "The Matricis event log shows that ", (TOOLS[item.tool] || item.tool), " session ", el("code", null, item.id), " edited " + plural(item.files, "file") + " of this " + of + " in the 3 days before it."));
+  return sessions.map(item => el("p", { class: "muted" }, "The Matricis event log shows that ", (TOOLS[item.tool] || item.tool), " session ", el("code", null, item.id), " edited " + plural(item.files, "file") + " of " + of + "."));
 }
 
-// ---- Commit list with the branch lines ----
-/** Give each commit a lane, and each row the lines that go through it. */
+// ---- Commit table with the branch lines ----
+/** Give each commit a lane and a color, and each row the lines that go through it. A line keeps its
+    lane and its color until the commit where the branch started. */
 function lanes(commits) {
   let open = [];
+  const free = () => { const index = open.indexOf(null); return index < 0 ? open.length : index; };
+  const fresh = () => {
+    const used = Array(COLORS).fill(0);
+    open.forEach(line => { if (line && line.color !== GRAY) used[line.color]++; });
+    return used.indexOf(Math.min(...used));
+  };
   return commits.map(commit => {
-    const before = [...open];
-    let lane = open.indexOf(commit.sha);
-    if (lane < 0) { lane = open.indexOf(null); if (lane < 0) lane = open.length; }
-    open = open.map(sha => sha === commit.sha ? null : sha);
+    const before = [...open], here = open.filter(line => line?.sha === commit.sha);
+    const lane = here.length ? open.indexOf(here[0]) : free();
+    const color = commit.sha === UNCOMMITTED ? GRAY : (here.find(line => line.color !== GRAY)?.color ?? fresh());
+    open = open.map(line => line?.sha === commit.sha ? null : line);
     const targets = commit.parents.map((parent, index) => {
-      let target = open.indexOf(parent);
-      if (target < 0) { target = index === 0 ? lane : open.indexOf(null); if (target < 0) target = open.length; open[target] = parent; }
-      return target;
+      if (index === 0) { open[lane] = { sha: parent, color }; return { lane, color }; }
+      let target = open.findIndex(line => line?.sha === parent);
+      if (target < 0) { const next = fresh(); target = free(); open[target] = { sha: parent, color: next }; }
+      return { lane: target, color: open[target].color };
     });
-    for (let index = 0; index < open.length; index++) if (open[index] === undefined) open[index] = null;
-    while (open.length && open[open.length - 1] === null) open.pop();
-    return { lane, before, after: [...open], targets, sha: commit.sha };
+    while (open.length && !open[open.length - 1]) open.pop();
+    for (let index = 0; index < open.length; index++) open[index] ??= null;
+    return { sha: commit.sha, lane, color, before, targets, width: Math.max(lane + 1, before.length, open.length) };
   });
 }
-function laneMark(row, width) {
-  const x = lane => 14 + lane * LANE, middle = ROW / 2, paths = [];
-  row.before.forEach((sha, lane) => {
-    if (sha === null) return;
-    if (sha === row.sha) paths.push(`M${x(lane)} 0C${x(lane)} ${middle / 2} ${x(row.lane)} ${middle / 2} ${x(row.lane)} ${middle}`);
-    else paths.push(`M${x(lane)} 0V${ROW}`);
-  });
-  row.targets.forEach(lane => paths.push(`M${x(row.lane)} ${middle}C${x(row.lane)} ${middle * 1.5} ${x(lane)} ${middle * 1.5} ${x(lane)} ${ROW}`));
-  return svg("svg", { width, height: ROW, "aria-hidden": "true" },
-    svg("path", { d: paths.join("") || "M0 0", fill: "none", stroke: "var(--control)", "stroke-width": 1.5 }),
-    svg("circle", { cx: x(row.lane), cy: middle, r: 4.5, fill: row.sha === state.sha ? "var(--text)" : "var(--panel)", stroke: row.sha === state.sha ? "var(--text)" : "var(--muted)", "stroke-width": 1.5 }));
+const paint = color => color === GRAY ? "var(--control)" : `var(--lane-${color + 1})`;
+function laneMark(row, width, step, head) {
+  const x = lane => 12 + lane * step, middle = ROW / 2, own = x(row.lane), color = paint(row.color);
+  const line = (d, color) => svg("path", { d, fill: "none", stroke: paint(color), "stroke-width": step < 6 ? 1 : 2, "stroke-dasharray": color === GRAY ? "2 2" : null });
+  // The own line comes last, so no other line covers it.
+  const through = row.before.flatMap((open, lane) => !open || open.sha === row.sha ? [] : [line(`M${x(lane)} 0V${ROW}`, open.color)]);
+  const into = row.before.flatMap((open, lane) => open?.sha === row.sha ? [line(lane === row.lane ? `M${own} 0V${middle}` : `M${x(lane)} 0C${x(lane)} ${middle} ${x(lane)} ${middle} ${own} ${middle}`, open.color)] : []);
+  const out = row.targets.map(({ lane, color }) => line(lane === row.lane ? `M${own} ${middle}V${ROW}` : `M${own} ${middle}C${x(lane)} ${middle} ${x(lane)} ${middle} ${x(lane)} ${ROW}`, color));
+  const hollow = head || row.color === GRAY;
+  return svg("svg", { width, height: ROW, "aria-hidden": "true" }, through, into.reverse(), out.reverse(),
+    svg("circle", { cx: own, cy: middle, r: hollow ? 3.5 : 4, fill: hollow ? "var(--bg)" : color, stroke: hollow ? color : "none", "stroke-width": 2 }));
+}
+const ICONS = { branch: "M5 3v10M5 9.5c0-2.5 6-1.5 6-5M11 4.5V3", tag: "M2.5 2.5h5l6 6-5 5-6-6zM5.5 5.5h.01" };
+/** The names at a commit. A local branch and its remote branch with the same name are one mark, as in "main | origin". */
+function refMarks(commit, color) {
+  const refs = commit.refs.filter(ref => state.remotes || ref.kind !== "remote");
+  const remotes = refs.filter(ref => ref.kind === "remote").map(ref => { const cut = ref.name.indexOf("/"); return { ...ref, remote: ref.name.slice(0, cut), branch: ref.name.slice(cut + 1) }; });
+  const own = refs.filter(ref => ref.kind !== "remote").map(ref => ({ ...ref, remotes: ref.kind === "branch" ? remotes.filter(item => item.branch === ref.name) : [] }));
+  const joined = new Set(own.flatMap(ref => ref.remotes));
+  const order = { detached: 0, branch: 1, remote: 2, tag: 3 };
+  const words = { detached: "The folder is at this commit, not on a branch", branch: "Local branch", remote: "Remote branch", tag: "Tag" };
+  return [...own, ...remotes.filter(ref => !joined.has(ref)).map(ref => ({ ...ref, remotes: [] }))]
+    .sort((a, b) => b.current - a.current || order[a.kind] - order[b.kind])
+    .map(ref => el("span", { class: "ref" + (ref.current ? " current" : ""), style: "--lane:" + paint(color), title: words[ref.kind] + ": " + ref.name + (ref.kind === "branch" && ref.current ? " (checked out)" : "") + ref.remotes.map(item => "\nRemote branch: " + item.name).join("") },
+      svg("svg", { class: "icon", viewBox: "0 0 16 16", "aria-hidden": "true" }, svg("path", { d: ICONS[ref.kind === "tag" ? "tag" : "branch"] })), el("b", null, ref.name), ref.remotes.map(item => el("i", null, item.remote))));
+}
+/** All rows: the changes without a commit, then the commits. */
+function allRows() {
+  const open = state.uncommitted;
+  if (!open?.file_count) return state.commits;
+  const known = state.commits.some(commit => commit.sha === open.head);
+  return [{ ...open, sha: UNCOMMITTED, parents: known ? [open.head] : [], refs: [], agents: [], author: "", subject: "Uncommitted changes (" + open.file_count + ")" }, ...state.commits];
 }
 function visibleCommits() {
   const words = byId("find").value.trim().toLowerCase();
-  if (!words) return state.commits;
-  return state.commits.filter(commit => commit.sha.startsWith(words) || [commit.subject, commit.author, agentText(commit), ...commit.refs].join(" ").toLowerCase().includes(words));
+  if (!words) return allRows();
+  return allRows().filter(commit => commit.sha.startsWith(words) || [commit.subject, commit.author, agentText(commit), ...commit.refs.map(ref => ref.name)].join(" ").toLowerCase().includes(words));
 }
+/** The color of each commit, for the names in the details. */
+let colors = new Map();
 function drawCommits() {
-  const commits = visibleCommits(), filtered = commits.length !== state.commits.length;
-  const rows = lanes(commits), focused = list.contains(document.activeElement);
-  const width = filtered ? 14 : 28 + LANE * Math.min(6, Math.max(0, ...rows.map(row => Math.max(row.lane, row.after.length - 1, row.before.length - 1))));
-  list.replaceChildren(...commits.map((commit, index) => el("button", { class: "commit", type: "button", "data-sha": commit.sha, "aria-current": commit.sha === state.sha, title: commit.subject + "\n" + commit.sha.slice(0, 7), onclick: () => choose(commit.sha) },
-    filtered ? svg("svg", { width, height: ROW }) : laneMark(rows[index], width),
-    el("span", null, el("b", null, commit.subject || "(no message)"), el("i", null, agentText(commit) + ", " + when(commit.at)),
-      el("i", null, [plural(commit.file_count, "file"), ...commit.refs].join(", "))))));
-  if (!commits.length) list.append(el("p", { class: "muted", style: "padding:0 12px" }, state.commits.length ? "No commit in this list has these words. Enter a full commit id to open it." : "No commits."));
+  const commits = visibleCommits(), filtered = Boolean(byId("find").value.trim());
+  const rows = lanes(allRows()), focused = list.contains(document.activeElement), top = list.scrollTop;
+  colors = new Map(rows.map(row => [row.sha, row.color]));
+  const most = Math.max(1, ...rows.map(row => row.width));
+  // Many branches: the lines come nearer together, so that each line stays in the table.
+  const step = filtered ? 0 : Math.min(LANE, (inLog.clientWidth * GRAPH_PART - 24) / Math.max(1, most - 1));
+  const width = Math.max(44, filtered ? 0 : Math.ceil(24 + step * (most - 1)));
+  inLog.style.setProperty("--graph", width + "px");
+  list.replaceChildren(...commits.map((commit, index) => {
+    const open = commit.sha === UNCOMMITTED, head = commit.sha === state.uncommitted?.head, row = filtered ? { sha: commit.sha, lane: 0, color: colors.get(commit.sha), before: [], targets: [] } : rows[index];
+    const marks = refMarks(commit, row.color), agent = agentText(commit), subject = commit.subject || "(no message)", id = open ? "" : commit.sha.slice(0, 8), date = open ? "" : when(commit.at);
+    return el("button", { class: "commit" + (commit.parents.length > 1 ? " merge" : "") + (head ? " head" : ""), type: "button", "data-sha": commit.sha, onclick: () => choose(commit.sha),
+      "aria-label": [subject, commit.refs.map(ref => ref.name).join(", "), plural(commit.file_count, "file"), agent, commit.author, date, id].filter(Boolean).join("; ") },
+      laneMark(row, width, step, head),
+      el("span", { class: "subject", title: subject }, marks.slice(0, NAMES), marks.length > NAMES ? el("span", { class: "muted", title: commit.refs.map(ref => ref.name).join("\n") }, "+" + (marks.length - NAMES)) : "", el("span", { class: "words" }, subject)),
+      el("span", { class: "files-of number" }, String(commit.file_count)), el("span", { class: "agent-of", title: agent }, agent === "Agent not recorded" ? "Not recorded" : agent),
+      el("span", { class: "author-of", title: commit.author }, open ? "*" : commit.author), el("span", { class: "date-of" }, open ? "*" : date), el("span", { class: "sha", title: open ? null : commit.sha }, open ? "*" : id));
+  }));
+  if (!commits.length) list.append(el("p", { class: "muted", style: "padding:8px 12px" }, state.commits.length ? "No commit in this list has these words. Enter a full commit id to open it." : "No commits."));
   if (state.more && !filtered) list.append(el("button", { id: "more", class: "button", type: "button", onclick: loadMore }, "Show older commits"));
-  const current = list.querySelector('[aria-current="true"]');
-  if (current && focused) current.focus();
+  list.scrollTop = top;
+  markCommit();
+  if (focused) list.querySelector('[aria-current="true"]')?.focus({ preventScroll: true });
+}
+function markCommit() { list.querySelectorAll(".commit").forEach(row => row.setAttribute("aria-current", row.dataset.sha === state.sha)); }
+/** Fill the menu of the branches. A menu that did not change stays, because it can be open. */
+let menu = "";
+function drawBranches() {
+  byId("remotes").checked = state.remotes;
+  const next = JSON.stringify(state.branches);
+  if (next !== menu) {
+    menu = next;
+    const group = (label, kind) => { const items = state.branches.filter(branch => branch.kind === kind); return items.length ? el("optgroup", { label }, items.map(branch => el("option", { value: branch.name }, branch.name + (branch.current ? " (checked out)" : "")))) : ""; };
+    byId("branch").replaceChildren(el("option", { value: "" }, "Show all"), ...[group("Local", "branch"), group("Remote", "remote")].filter(Boolean));
+  }
+  byId("branch").value = state.branch;
 }
 
 // ---- Layout of the diagram ----
@@ -504,23 +600,31 @@ function commitDetails() {
   const { commit, components } = state.view, marked = components.filter(item => item.status !== "unchanged");
   const order = ["created", "changed", "deleted"];
   marked.sort((a, b) => order.indexOf(a.status) - order.indexOf(b.status));
-  const parent = commit.parents[0];
+  const parent = commit.parents[0], listed = state.commits.find(other => other.sha === commit.sha);
+  const changes = [el("h3", null, marked.length ? plural(marked.length, "component") + " with a change" : "Components"),
+    marked.length ? el("ul", { class: "rows" }, marked.map(item => pick(item, lineText(item)))) : el("p", { class: "muted" }, (commit.sha === UNCOMMITTED ? "No file without a commit" : "This commit changes " + (state.view.scope ? "nothing" : "no file")) + (state.view.scope ? " in this folder." : "."))];
+  if (commit.sha === UNCOMMITTED) return [el("h2", null, "Uncommitted changes"),
+    el("p", { class: "muted" }, plural(commit.file_count, "file") + " in the folder on this computer, compared with ", el("code", null, parent.slice(0, 8)), ". Files that git ignores do not count."),
+    el("h3", null, "Agent"), commit.sessions.length ? sessionLines(commit.sessions, "these changes in the last 3 days") : el("p", null, "No session in the event log edited these files in the last 3 days."),
+    changes];
   return [el("h2", null, commit.subject || "(no message)"),
-    el("p", { class: "muted" }, el("code", null, commit.sha.slice(0, 12)), ", " + when(commit.at)),
+    el("p", { class: "muted" }, el("code", null, commit.sha), el("br"), commit.author + ", " + when(commit.at)),
+    listed?.refs.length ? el("p", { class: "refs" }, refMarks(listed, colors.get(commit.sha) ?? 0)) : "",
     el("h3", null, "Agent"), el("p", null, commit.agents.join(", ") || "Not recorded in the commit", commit.session_url ? [" (", el("a", { href: commit.session_url, target: "_blank", rel: "noreferrer" }, "session"), ")"] : ""),
-    el("p", { class: "muted" }, commit.agents.length ? "The commit message names the agent. Git author: " + commit.author + "." : "The commit message names no agent. Git author: " + commit.author + "."),
-    sessionLines(commit.sessions, "commit"),
+    el("p", { class: "muted" }, commit.agents.length ? "The commit message names the agent." : "The commit message names no agent."),
+    sessionLines(commit.sessions, "this commit in the 3 days before it"),
     // Git messages have a line break at a fixed width. Keep only empty lines and list lines.
     commit.body ? [el("h3", null, "Description"), el("p", { class: "text" }, commit.body.replace(/([^\n])\n(?!\n|\s*[-*\d]) */g, "$1 "))] : "",
-    el("h3", null, marked.length ? plural(marked.length, "component") + " with a change" : "Components"),
-    marked.length ? el("ul", { class: "rows" }, marked.map(item => pick(item, lineText(item)))) : el("p", { class: "muted" }, state.view.scope ? "This commit changes nothing in this folder." : "This commit changes no file."),
-    el("p", { class: "muted" }, !parent ? "This is a first commit. All its components are new." : ["Compared with ", el("code", null, parent.slice(0, 7)), commit.parents.length > 1 ? ", the first parent of this merge." : ", the commit before it."])];
+    changes,
+    el("p", { class: "muted" }, !parent ? "This is a first commit. All its components are new." : ["Compared with ", el("code", null, parent.slice(0, 8)), commit.parents.length > 1 ? ", the first parent of this merge." : ", the commit before it."]),
+    parent ? el("p", { class: "parents muted" }, commit.parents.length > 1 ? "Parents" : "Parent", commit.parents.map(sha => el("button", { type: "button", title: sha, onclick: () => choose(sha) }, sha.slice(0, 8)))) : ""];
 }
 function componentDetails(item) {
   const uses = state.view.links.filter(link => link.from === item.id && link.status !== "deleted").map(link => link.to);
   const usedBy = state.view.links.filter(link => link.to === item.id && link.status !== "deleted").map(link => link.from);
   const related = (title, names) => names.length ? [el("h3", null, title), el("ul", { class: "rows" }, names.map(id => pick(state.view.components.find(other => other.id === id))))] : "";
-  const words = { created: "Created in this commit", changed: "Changed in this commit", deleted: "Deleted in this commit", unchanged: "Not changed in this commit" };
+  const place = state.sha === UNCOMMITTED ? ", without a commit" : " in this commit";
+  const words = { created: "Created" + place, changed: "Changed" + place, deleted: "Deleted" + place, unchanged: "Not changed" };
   return [el("h2", null, item.id === "." ? "Main folder files" : item.id),
     el("div", { class: "status" }, badge(item.status), words[item.status]),
     item.moved_from ? el("p", null, "Moved from ", el("code", null, item.moved_from), ".") : "",
@@ -531,7 +635,7 @@ function componentDetails(item) {
       change.moved_from && !item.moved_from ? el("p", { class: "names" }, "Moved from " + change.moved_from) : "",
       change.new_names.length ? el("p", { class: "names" }, "New: " + change.new_names.join(", ")) : "",
       change.gone_names.length && change.status !== "deleted" ? el("p", { class: "names" }, "Removed: " + change.gone_names.join(", ")) : ""))),
-      el("p", { class: "muted" }, "Agent of the commit: " + (state.view.commit.agents.join(", ") || "not recorded") + "."), sessionLines(item.sessions, "component")] : "",
+      state.sha === UNCOMMITTED ? "" : el("p", { class: "muted" }, "Agent of the commit: " + (state.view.commit.agents.join(", ") || "not recorded") + "."), sessionLines(item.sessions, state.sha === UNCOMMITTED ? "this component in the last 3 days" : "this component in the 3 days before the commit")] : "",
     related("Imports", uses), related("Imported by", usedBy)];
 }
 function drawDetails() {
@@ -563,7 +667,11 @@ function open(scope) {
   state.trail = !scope ? [] : index < 0 ? [...state.trail, scope] : state.trail.slice(0, index + 1);
   state.scope = scope; state.selected = null; state.zoom = null; show();
 }
-function choose(sha) { state.sha = sha; show(); }
+function choose(sha) {
+  // Read the files without a commit each time.
+  if (sha === UNCOMMITTED) views.delete(viewKey(sha, state.scope));
+  state.sha = sha; show();
+}
 const viewKey = (sha, scope) => [state.repo, sha, scope].join("\n");
 async function load(sha, scope) {
   const key = viewKey(sha, scope);
@@ -579,7 +687,7 @@ let running = null;
 /** Show the selected commit. A later request wins over an earlier one. */
 async function show() {
   const own = ++request;
-  drawCommits();
+  markCommit();
   if (!state.sha) return;
   if (!views.has(viewKey(state.sha, state.scope))) while (running) await running;
   if (own !== request) return;
@@ -593,49 +701,79 @@ async function showView(own) {
     if (own !== request) return;
     state.view = view; state.sha = view.commit.sha;
     if (!view.components.some(item => item.id === state.selected)) state.selected = null;
-    history.replaceState(null, "", location.pathname + "?" + new URLSearchParams({ repo: state.repo, commit: state.sha === state.commits[0]?.sha ? "" : state.sha, scope: state.scope }));
-    showError(null); drawCommits(); drawBar(); drawDiagram(); drawDetails();
+    history.replaceState(null, "", location.pathname + "?" + new URLSearchParams({ repo: state.repo, commit: state.sha === state.commits[0]?.sha ? "" : state.sha, scope: state.scope, branch: state.branch, remotes: state.remotes ? "" : "0" }));
+    showError(null); markCommit(); drawBar(); drawDiagram(); drawDetails();
     list.querySelector('[aria-current="true"]')?.scrollIntoView({ block: "nearest" });
   } catch (error) { if (own === request) showError(error); }
 }
-const page = skip => get("/v0/ui/commits?" + new URLSearchParams({ repo: state.repo, skip }));
+const page = skip => get("/v0/ui/commits?" + new URLSearchParams({ repo: state.repo, skip, branch: state.branch, remotes: state.remotes ? "1" : "0" }));
+/** Put the first page of the list into the state. The daemon gives an empty branch if the branch is gone. */
+function take(reply) { state.commits = reply.commits; state.more = reply.more; state.branches = reply.branches; state.branch = reply.branch; state.uncommitted = reply.uncommitted || null; }
+/** The list that the reader asked for last. A reply for an earlier list does not count. */
+let asked = 0;
 async function loadMore() {
-  try { const next = await page(state.commits.length), known = new Set(state.commits.map(commit => commit.sha)); state.commits.push(...next.commits.filter(commit => !known.has(commit.sha))); state.more = next.more; drawCommits(); } catch (error) { showError(error); }
+  const own = asked;
+  try {
+    const next = await page(state.commits.length);
+    if (own !== asked) return;
+    const known = new Set(state.commits.map(commit => commit.sha));
+    state.commits.push(...next.commits.filter(commit => !known.has(commit.sha))); state.more = next.more; drawCommits();
+  } catch (error) { showError(error); }
 }
 async function openRepo(id, keep) {
-  request++; state.repo = id; state.commits = []; state.view = null; state.selected = null; state.zoom = null; drawn = null;
-  if (!keep) { state.sha = ""; state.scope = ""; }
+  request++; state.repo = id; state.commits = []; state.uncommitted = null; state.view = null; state.selected = null; state.zoom = null; drawn = null;
+  if (!keep) { state.sha = ""; state.scope = ""; state.branch = ""; }
   state.trail = state.scope ? [state.scope] : [];
   canvas.replaceChildren(); details.replaceChildren(); byId("crumbs").replaceChildren(); byId("summary").textContent = "Loading.";
+  // The address can name the commit. Then its view loads at the same time as the list.
+  const early = /^[0-9a-f]{40,64}$/.test(state.sha) ? load(state.sha, state.scope).catch(() => null) : null;
+  await openList(early);
+}
+/** Load the list for the repository, the branch and the remote branches that the reader selected. */
+async function openList(early) {
+  const own = ++asked;
   try {
-    // The address can name the commit. Then its view loads at the same time as the list.
-    const early = /^[0-9a-f]{40,64}$/.test(state.sha) ? load(state.sha, state.scope).catch(() => null) : null;
     const first = await page(0);
-    if (state.repo !== id) return;
     await early;
-    state.commits = first.commits; state.more = first.more;
-    const wanted = state.commits.find(commit => state.sha && commit.sha.startsWith(state.sha));
-    state.sha = wanted ? wanted.sha : state.sha || state.commits[0]?.sha || "";
+    if (own !== asked) return;
+    take(first);
+    const wanted = allRows().find(commit => state.sha && commit.sha.startsWith(state.sha));
+    // The commit of the address can be older than the list. A new filter starts at its newest commit.
+    state.sha = wanted ? wanted.sha : early ? state.sha : state.commits[0]?.sha || "";
     if (!state.sha) byId("summary").textContent = "This repository has no commits.";
+    list.scrollTop = 0; drawBranches(); drawCommits();
     await show();
-  } catch (error) { showError(error); byId("summary").textContent = ""; }
+  } catch (error) { if (own === asked) { showError(error); byId("summary").textContent = ""; } }
 }
 /** Look for new commits. The page keeps the selection, or follows the newest commit if it was selected. */
 async function refresh() {
   if (document.hidden || !state.repo || byId("find").value) return;
   try {
-    const repo = state.repo, next = await page(0), newest = state.commits[0]?.sha;
-    if (repo !== state.repo || !next.commits.length) return;
-    const refs = items => items.map(commit => commit.sha + commit.refs).join();
-    if (refs(next.commits) === refs(state.commits.slice(0, next.commits.length))) return;
-    const follow = state.sha === newest;
-    state.commits = next.commits; state.more = next.more;
-    if (follow) state.sha = next.commits[0].sha;
-    await show();
+    const own = asked, next = await page(0), newest = state.commits[0]?.sha;
+    if (own !== asked || !next.commits.length) return;
+    const mark = (items, reply) => JSON.stringify([items.map(commit => [commit.sha, commit.refs]), reply.branches, reply.uncommitted || null]);
+    const same = mark(next.commits, next) === mark(state.commits.slice(0, next.commits.length), state);
+    if (!same) {
+      const follow = state.sha === newest;
+      take(next);
+      if (follow || (state.sha === UNCOMMITTED && !state.uncommitted?.file_count)) state.sha = next.commits[0].sha;
+      drawBranches(); drawCommits();
+      if (state.sha !== UNCOMMITTED) return await show();
+    }
+    if (state.sha === UNCOMMITTED) await reread();
   } catch (error) { showError(error); }
+}
+/** The files without a commit change at any time. Draw them again only if they are different. */
+async function reread() {
+  const content = view => view && JSON.stringify([view.components, view.links]), old = content(state.view), own = request;
+  [...views.keys()].filter(key => key.split("\n")[1] === UNCOMMITTED).forEach(key => views.delete(key));
+  const next = await load(UNCOMMITTED, state.scope);
+  if (own === request && content(next) !== old) await show();
 }
 
 byId("repo").addEventListener("change", event => openRepo(event.target.value, false));
+byId("branch").addEventListener("change", event => { state.branch = event.target.value; openList(); });
+byId("remotes").addEventListener("change", event => { state.remotes = event.target.checked; openList(); });
 byId("find").addEventListener("input", drawCommits);
 byId("find").addEventListener("keydown", event => {
   if (event.key !== "Enter") return;
@@ -665,7 +803,30 @@ addEventListener("pointermove", event => {
 canvas.addEventListener("click", event => { if (dragged) event.stopPropagation(); dragged = false; }, { capture: true });
 canvas.addEventListener("click", event => { if (event.target === canvas && state.view) select(null); });
 addEventListener("keydown", event => { if (event.key === "Escape" && state.selected) select(null); });
-addEventListener("resize", () => { if (state.view) { state.zoom = null; drawDiagram(); } });
+const redraw = () => { if (state.view) { state.zoom = null; drawDiagram(); } };
+addEventListener("resize", () => { if (state.commits.length) drawCommits(); redraw(); });
+
+// The line between the table and the diagram. The browser keeps its place.
+const PLACE = "matricis-commit-table";
+function divide(percent) {
+  const height = Math.round(Math.max(15, Math.min(85, percent)));
+  inLog.style.setProperty("--log", height + "%"); split.setAttribute("aria-valuenow", height);
+  try { localStorage.setItem(PLACE, height); } catch { /* The table then has its usual height at the next start. */ }
+}
+split.addEventListener("pointerdown", event => { split.setPointerCapture(event.pointerId); event.preventDefault(); });
+split.addEventListener("pointermove", event => {
+  if (!split.hasPointerCapture(event.pointerId)) return;
+  const area = split.parentElement.getBoundingClientRect();
+  divide((event.clientY - area.top) / area.height * 100);
+});
+split.addEventListener("lostpointercapture", redraw);
+split.addEventListener("keydown", event => {
+  const step = { ArrowDown: 5, ArrowUp: -5 }[event.key]; if (!step) return;
+  event.preventDefault(); divide(Number(split.getAttribute("aria-valuenow")) + step); redraw();
+});
+let place = null;
+try { place = localStorage.getItem(PLACE); } catch { /* No storage: use the usual height. */ }
+divide(Number(place) || 46);
 
 (async () => {
   try {
