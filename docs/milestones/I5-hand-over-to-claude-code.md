@@ -1,6 +1,6 @@
 # I5: A normal session writes the code
 
-Date: 25 December 2026. Decisions: D-043, D-044, D-045, D-047, D-048, D-049, D-050, D-051. Code: `proto/intake/handoff.py`,
+Date: 25 December 2026. Decisions: D-043, D-044, D-045, D-047, D-048, D-049, D-050, D-051, D-058. Code: `proto/intake/handoff.py`,
 `proto/intake/verify.py`, `proto/intake/sessions.py`.
 
 ## Reason
@@ -14,10 +14,10 @@ session of Claude Code does the code.
 1. A message becomes a task, and the owner answers the questions. This does not read the code any more. The task gets the
    exact words of each answer at once, without a model (D-047).
 2. "Open in Claude Code" translates the notes and answers of the owner. The intake translated the task already (D-056).
-   It then opens Claude Code in a new window, in the folder of
-   the repository. The first message of the session is the full task: the translation, the first words, the answers, the
+   It then starts Claude Code in the background, in the folder of
+   the repository. No window opens (D-058). The first message of the session is the full task: the translation, the first words, the answers, the
    open questions, repeated requests, and the paths of the pictures.
-3. The owner works in the window, or in the Claude app on the phone. Remote Control is on, and the session has the id and
+3. The owner works in the app, in Telegram or in the Claude app. Remote Control is on, and the session has the id and
    the title of the task as its name.
 4. The task shows what the session does, and its last words (D-044). The owner decides in the app, in Telegram or in the
    session (D-051).
@@ -67,15 +67,35 @@ the proof. Matricis shows these words, and it adds only facts that it can see it
 
 "Open again" opens the same session. If Claude Code does not have it any more, a new session starts.
 
-"Done" and "Reject" also close the window (D-053). The hook that waits for the owner sees that the task is closed. It then
-sends Ctrl+C to the console of its own Claude Code. A session that works ends its turn first. The window stays when:
+"Done" and "Reject" also stop the session (D-053). The hook that waits for the owner sees that the task is closed. It then
+calls `claude stop` for its own session. A session that works ends its turn first. The session stays when:
 
-- the owner writes in the window after "Done"
+- the owner writes in the session after "Done"
 - a version of Matricis before D-051 opened it, because it does not have the hook
 - the owner opened the session in a different program, such as the Claude desktop app
-- the daemon does not run. The hook then ends after 5 minutes, and the window stays until the owner closes it.
+- the daemon does not run. The hook then ends after 5 minutes, and the session stays until the owner stops it.
+
+A session in a window comes from a version before D-058. The hook of such a session still closes its window with Ctrl+C.
 
 "Open again" is also on a closed task. The task is then open again, and the same session continues.
+
+## A session in the background
+
+Claude Code has a service that keeps such sessions (D-058). It starts with the first session, and it stays when the app stops.
+`claude agents` lists the sessions, and `claude attach ID` shows one in a terminal. The task shows this command.
+
+| Situation | What Matricis does |
+|---|---|
+| The session runs, and the owner selects "Open again" | It stops the session, waits for the end, and starts it again. Claude Code makes a copy of a session that still runs, and a copy is not the session of the task |
+| The stop interrupted a turn or a question | The session gets the message "Continue the task." |
+| Claude Code made a copy | It stops and removes the copy, and tries again. After 5 copies, it tells the owner to close the other window |
+| The session is from the background | It gives no options, because Claude Code kept them. With options, Claude Code makes a copy |
+| The session is from a window of an older version | It gives the options, and the same session continues in the background |
+| The owner did not trust the repository | It shows the words of Claude Code: run `claude` one time in the folder and accept |
+
+By default, Claude Code moves a session in the background to a git worktree of its own before the first change of a file, and
+such a session can also push its branch without a question. The settings of the session switch the worktree off
+(`worktree.bgIsolation`), and the rules for the push stay (`ASK_FIRST`).
 
 ## The separate check
 
@@ -165,10 +185,11 @@ writes code, and this test had no plan. The owner must examine the result of a s
 | PreToolUse of a question, Notification of a permission | Asks | Waits for you |
 | StopFailure with `rate_limit` | At the usage limit, with the time of the reset in the words of Claude Code | Waits for you |
 | StopFailure with a different error | Stopped with an error | Waits for you |
-| SessionEnd | The window is closed | Waits for you |
+| SessionEnd | The session stopped | Waits for you |
 
-A window that Windows closes by force sends no event, and a lost hook sends none. After 10 minutes without an event, a
-task that works goes to "Waits for you" with the text "No sign from Claude Code for 12 minutes. Look at its window." The
+A session that ends by force, for example with the computer, sends no event, and a lost hook sends none. After 10 minutes without an event, a
+task that works goes to "Waits for you" with the text "No sign from Claude Code for 12 minutes. If it does not
+continue, select Open again." The
 same is true for a session that never sent an event. Claude Code stops most commands after 10 minutes or less, so a longer
 time is not usual. The next event makes the task normal again.
 
@@ -197,7 +218,7 @@ result of the separate check first. While this check runs, Matricis does not let
 of the command can miss the rule. Then only the text rules and auto mode of Claude Code protect the push.
 
 An answer shows as sent at once. When it does not arrive, the form comes back with the same words: after 8 seconds in the app,
-and after 20 seconds in Telegram. A message for a window that closed stays. The page and Telegram show it, and the session
+and after 20 seconds in Telegram. A message for a session that stopped stays. The page and Telegram show it, and the session
 gets it after "Open again".
 
 How a message comes into an idle session: a hook that waits in the background ends with code 2, and this starts a new turn.
@@ -221,7 +242,8 @@ now say that each message is a new decision.
 
 Limits:
 
-- When Claude Code cannot reach the safety check of auto mode, it asks in its window only. No hook runs for this dialog.
+- When Claude Code cannot reach the safety check of auto mode, it asks in the session only. No hook runs for this dialog. Use the
+  Claude app or `claude attach` for it.
 - A question that Claude writes as normal text is in the report. The owner answers it with the next message.
 - A session that was opened before this version gets the hooks after "Open again".
 - The plan, the commands and the report go through the servers of Telegram when the owner connected it.
@@ -259,7 +281,8 @@ questions stay. The session gets the path of the old plan. If an old build made 
 
 ## Limits
 
-- The window opens on Windows only, on the computer that runs the bot.
+- The session runs on the computer that runs the bot. A new start of the computer stops it. Then select "Open again".
+- Claude Code calls sessions in the background a research preview.
 - The session works in the folder of the owner, and not in a copy. Two tasks of one repository at the same time share the
   files, the branch and the results of the tests. The second session gets the number of the first task, and can ask for a
   worktree. The first session does not get a message. Matricis stops a write only when the other session changed the same
@@ -273,7 +296,7 @@ questions stay. The session gets the path of the old plan. If an old build made 
   only when the session shows a new plan or writes again.
 - The stages were tried on Linux with Claude Code 2.1.358 and a stand-in for the model. Not tried: a real model with these
   rules, and the cost of the two subagents.
-- Remote Control needs a sign-in with a Claude plan. Without it, the window works, but the phone does not show the session.
+- Remote Control needs a sign-in with a Claude plan. Without it, the session works, but the phone does not show the session.
 - Tried on the laptop with release v0.1.49 (25 December 2026): the window opens in the correct repository and the phone
   shows the session. The rule to read the files was tried on Linux with Claude Code 2.1.358 and a stand-in for the model.
   It is not tried on Windows.
