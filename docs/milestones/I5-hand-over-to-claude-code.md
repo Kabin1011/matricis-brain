@@ -141,8 +141,12 @@ The author must not judge its own work (D-050). The steps:
    the second check, or after 60 minutes without a new file, the owner gets the result.
 
 Without a commit, the check is different: it gets the conclusion of the author and its proof, and tries to prove that the
-conclusion is wrong. It uses no browser. In the trial, this cost 0.12 to 0.23 USD. A new record with the same commit, notes and
-conclusion starts no check, so a push does not cost a second one.
+conclusion is wrong. It uses no browser. In the trial, this cost 0.12 to 0.23 USD. A new record with the same notes and
+conclusion starts no check.
+
+A new record about the same commit starts no new check while a check runs or after it passed. So a push, or an answer to a
+question of the owner, does not cost a second check. After faults, the author can write the same commit again with a note, and
+this gets a check.
 
 Limits of the session: auto mode of Claude Code (a classifier examines each command), no `git push` and no `git commit`, no
 connector of the owner, 45 minutes, and 5 USD at API prices. The browser is Edge without a window, with an empty profile. It
@@ -154,10 +158,13 @@ fixed version from npm. The first use needs the internet. Without Node.js there 
 | No quota | The state is "error" with the time. The same session continues after the reset, so it does not run all checks again |
 | No auto mode, an error of the program, or the time limit | The state is "error" with the reason. A new file starts a new check |
 | The bot stops during a check | The check starts again with the bot |
-| The author changes its work during a check | The check stops, and a new one starts |
+| The author makes a new commit during a check | The check stops, and a new one starts |
 | The files or the commit change during a check | The result says so. A different end of line in a built file does not count |
 
 One check runs at a time, because two copies of a product can need the same port.
+
+A push waits for the check in the app and in Telegram, but not in the session of Claude Code. So the owner can always answer
+there (`claude attach ID`, or Code in the Claude app). When "Allow" or "Approve" is gray, the page says why, and what to do.
 
 While the check runs, the first text of the task says that the owner does nothing now, when the check started, the latest
 time when it stops, and what comes next. Before 27 Dec 2026 the page showed only the open actions and a disabled button, so
