@@ -1,8 +1,8 @@
 //! Components of a repository at one commit, and what the commit changed.
 //!
 //! A component is a folder or a file. The first level has the units of the router. A folder can be
-//! opened, and its files are then the components. All data comes from git objects: the working
-//! tree is never read and never changed.
+//! opened, and its files are then the components. The data of a commit comes from git objects.
+//! Only the view of the changes without a commit reads the working tree. Nothing is ever changed.
 
 use crate::facts::{self, Facts, FileSet};
 use crate::router::{find_units, unit_for_file, MAX_FILE_BYTES};
@@ -23,6 +23,8 @@ const MAX_BOXES: usize = 60;
 const MAX_CACHED: usize = 60_000;
 /// The number of views that stay in memory.
 const MAX_VIEWS: usize = 100;
+/// The id of the changes without a commit. It is not a commit id, so git never gets it.
+pub const UNCOMMITTED: &str = "uncommitted";
 /// Name of the box for the files that have no place in the diagram.
 const REST: &str = "*";
 
@@ -31,7 +33,7 @@ pub struct Commit {
     pub sha: String,
     pub parents: Vec<String>,
     /// Branches and tags that point to this commit.
-    pub refs: Vec<String>,
+    pub refs: Vec<Ref>,
     pub author: String,
     /// Author time in Unix seconds.
     pub at: i64,
@@ -43,6 +45,74 @@ pub struct Commit {
     /// Address of the agent session, if the commit has one.
     pub session_url: Option<String>,
     #[serde(skip)]
+    pub files: Vec<FileChange>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "lowercase")]
+pub enum RefKind {
+    Branch,
+    Remote,
+    Tag,
+    /// HEAD without a branch.
+    Detached,
+}
+
+/// A name that points to a commit.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct Ref {
+    /// The short name, for example `main` or `origin/main`.
+    pub name: String,
+    pub kind: RefKind,
+    /// True for the branch that the folder has checked out.
+    pub current: bool,
+}
+
+impl Ref {
+    /// Read a full name, for example `refs/heads/main`.
+    fn parse(full: &str, current: bool) -> Option<Self> {
+        let (kind, name) = [
+            (RefKind::Branch, "refs/heads/"),
+            (RefKind::Remote, "refs/remotes/"),
+            (RefKind::Tag, "refs/tags/"),
+        ]
+        .into_iter()
+        .find_map(|(kind, prefix)| Some((kind, full.strip_prefix(prefix)?)))?;
+        Some(Self {
+            name: name.to_owned(),
+            kind,
+            current,
+        })
+    }
+
+    /// The full name. Git can then not read the name as an option or as a different ref.
+    fn full(&self) -> String {
+        let prefix = match self.kind {
+            RefKind::Branch => "refs/heads/",
+            RefKind::Remote => "refs/remotes/",
+            RefKind::Tag => "refs/tags/",
+            RefKind::Detached => "",
+        };
+        format!("{prefix}{}", self.name)
+    }
+}
+
+/// The commits that a list shows.
+#[derive(Debug, Clone, Copy)]
+pub enum Shown<'a> {
+    /// All local and remote branches, and the tags.
+    All,
+    /// The local branches and the tags.
+    Local,
+    /// One branch that [`branches`] returned.
+    Branch(&'a Ref),
+}
+
+/// The files of the working tree that differ from the current commit.
+#[derive(Debug)]
+pub struct Uncommitted {
+    /// The current commit.
+    pub head: String,
     pub files: Vec<FileChange>,
 }
 
@@ -67,6 +137,20 @@ pub struct FileChange {
     /// Functions, types and classes that are new or gone in this file.
     pub new_names: Vec<String>,
     pub gone_names: Vec<String>,
+}
+
+impl FileChange {
+    fn new(path: &str, status: Status, moved_from: Option<&str>) -> Self {
+        Self {
+            path: path.to_owned(),
+            status,
+            moved_from: moved_from.map(str::to_owned),
+            added: None,
+            removed: None,
+            new_names: Vec::new(),
+            gone_names: Vec::new(),
+        }
+    }
 }
 
 #[derive(Debug, Serialize)]
@@ -100,6 +184,7 @@ pub struct View {
     pub links: Vec<Link>,
 }
 
+#[derive(Clone)]
 struct Blob {
     id: String,
     size: u64,
@@ -173,7 +258,7 @@ fn log(repo: &Path, args: &[&str]) -> Result<Vec<Commit>, String> {
         "--no-abbrev",
         "--find-renames",
         "--diff-merges=first-parent",
-        "--decorate=short",
+        "--decorate=full",
         "--no-color",
         LOG_FORMAT,
     ];
@@ -193,12 +278,7 @@ fn parse_commit(record: &str) -> Option<Commit> {
     Some(Commit {
         sha: sha.to_owned(),
         parents: parents.split_whitespace().map(str::to_owned).collect(),
-        refs: refs
-            .split(", ")
-            .map(|name| name.strip_prefix("HEAD -> ").unwrap_or(name))
-            .filter(|name| !name.is_empty() && *name != "HEAD" && !name.ends_with("/HEAD"))
-            .map(str::to_owned)
-            .collect(),
+        refs: refs.split(", ").filter_map(parse_decoration).collect(),
         author: author.to_owned(),
         at,
         subject: message.subject,
@@ -207,6 +287,22 @@ fn parse_commit(record: &str) -> Option<Commit> {
         session_url: message.session_url,
         files: parse_raw(fields.next().unwrap_or_default()),
     })
+}
+
+/// Read one name that git writes at a commit.
+fn parse_decoration(text: &str) -> Option<Ref> {
+    if text == "HEAD" {
+        return Some(Ref {
+            name: text.to_owned(),
+            kind: RefKind::Detached,
+            current: true,
+        });
+    }
+    let (name, current) = match text.strip_prefix("HEAD -> ") {
+        Some(name) => (name, true),
+        None => (text, false),
+    };
+    Ref::parse(name.strip_prefix("tag: ").unwrap_or(name), current)
 }
 
 /// Read `:mode mode id id STATUS`, path and, for a moved file, the new path.
@@ -228,39 +324,128 @@ fn parse_raw(text: &str) -> Vec<FileChange> {
         } else {
             first
         };
-        files.push(FileChange {
-            path: path.to_owned(),
-            status: match kind.as_bytes().first() {
-                Some(b'A' | b'C') => Status::Created,
-                Some(b'D') => Status::Deleted,
-                _ => Status::Changed,
-            },
-            moved_from: moved.then(|| first.to_owned()),
-            added: None,
-            removed: None,
-            new_names: Vec::new(),
-            gone_names: Vec::new(),
-        });
+        let status = match kind.as_bytes().first() {
+            Some(b'A' | b'C') => Status::Created,
+            Some(b'D') => Status::Deleted,
+            _ => Status::Changed,
+        };
+        files.push(FileChange::new(path, status, moved.then_some(first)));
     }
     files
 }
 
-/// Return the newest commits of all local and remote branches, newest first.
-pub fn commits(repo: &Path, skip: usize, limit: usize) -> Result<Vec<Commit>, String> {
+/// Return the newest commits, newest first.
+pub fn commits(
+    repo: &Path,
+    shown: Shown,
+    skip: usize,
+    limit: usize,
+) -> Result<Vec<Commit>, String> {
     let skip = format!("--skip={skip}");
     let limit = format!("--max-count={limit}");
-    log(
+    let branch;
+    let mut args = vec!["--date-order", &skip, &limit];
+    match shown {
+        Shown::All => args.extend(["HEAD", "--branches", "--tags", "--remotes"]),
+        Shown::Local => args.extend(["HEAD", "--branches", "--tags"]),
+        Shown::Branch(name) => {
+            branch = name.full();
+            args.push(&branch);
+        }
+    }
+    args.push("--");
+    log(repo, &args)
+}
+
+/// Return the local and remote branches, in the order of their names.
+pub fn branches(repo: &Path) -> Result<Vec<Ref>, String> {
+    let text = git(
         repo,
         &[
-            "--date-order",
-            &skip,
-            &limit,
-            "HEAD",
-            "--branches",
-            "--remotes",
-            "--",
+            "for-each-ref",
+            "--format=%(HEAD)%(refname) %(symref)",
+            "refs/heads",
+            "refs/remotes",
         ],
-    )
+    )?;
+    Ok(text
+        .lines()
+        .filter_map(|line| {
+            let (name, target) = line.get(1..)?.split_once(' ')?;
+            // `origin/HEAD` is a second name of a branch that the list has.
+            if !target.is_empty() {
+                return None;
+            }
+            Ref::parse(name, line.starts_with('*'))
+        })
+        .collect())
+}
+
+/// Return the files of the working tree without a commit, or `None` if there is no commit yet.
+pub fn uncommitted(repo: &Path) -> Result<Option<Uncommitted>, String> {
+    let text = git(
+        repo,
+        &[
+            "status",
+            "--porcelain=v2",
+            "--branch",
+            "-z",
+            "--untracked-files=all",
+            "--find-renames",
+        ],
+    )?;
+    Ok(parse_status(&text))
+}
+
+/// Read the reply of `git status --porcelain=v2 --branch -z`.
+fn parse_status(text: &str) -> Option<Uncommitted> {
+    let mut head = None;
+    let mut files = Vec::new();
+    let mut lines = text.split('\0');
+    while let Some(line) = lines.next() {
+        if let Some(id) = line.strip_prefix("# branch.oid ") {
+            head = Some(id).filter(|id| is_commit_id(id));
+            continue;
+        }
+        let (kind, rest) = line.split_once(' ').unwrap_or((line, ""));
+        match kind {
+            // XY, submodule, modes of HEAD, index and folder, two ids, path.
+            "1" | "2" => {
+                let count = if kind == "1" { 8 } else { 9 };
+                let fields: Vec<&str> = rest.splitn(count, ' ').collect();
+                let old = if kind == "2" { lines.next() } else { None };
+                let [_, _, in_head, _, in_folder, .., path] = fields[..] else {
+                    continue;
+                };
+                // Field 8 of a moved file is `R` or `C` with a number.
+                let moved = old.filter(|_| fields.get(7).is_some_and(|f| f.starts_with('R')));
+                let none = |mode: &str| mode.bytes().all(|b| b == b'0');
+                let status = match (none(in_head) && moved.is_none(), none(in_folder)) {
+                    (true, true) => continue,
+                    (true, false) => Status::Created,
+                    (false, true) => Status::Deleted,
+                    (false, false) if old.is_some() && moved.is_none() => Status::Created,
+                    (false, false) => Status::Changed,
+                };
+                files.push(FileChange::new(path, status, moved));
+            }
+            // A merge conflict: XY, submodule, four modes, three ids, path.
+            "u" => {
+                if let Some(path) = rest.splitn(10, ' ').nth(9) {
+                    files.push(FileChange::new(path, Status::Changed, None));
+                }
+            }
+            // A folder with its own repository ends with a slash. It is not a file.
+            "?" if !rest.ends_with('/') => {
+                files.push(FileChange::new(rest, Status::Created, None));
+            }
+            _ => {}
+        }
+    }
+    Some(Uncommitted {
+        head: head?.to_owned(),
+        files,
+    })
 }
 
 /// Return one commit, or `None` if the repository does not have it.
@@ -309,6 +494,10 @@ fn line_counts(repo: &Path, sha: &str) -> Result<HashMap<String, (u64, u64)>, St
             "--",
         ],
     )?;
+    Ok(parse_counts(&text))
+}
+
+fn parse_counts(text: &str) -> HashMap<String, (u64, u64)> {
     let mut counts = HashMap::new();
     let mut fields = text.split('\0').map(|field| field.trim_start_matches('\n'));
     while let Some(field) = fields.next() {
@@ -329,7 +518,16 @@ fn line_counts(repo: &Path, sha: &str) -> Result<HashMap<String, (u64, u64)>, St
             counts.insert(path.to_owned(), (added, removed));
         }
     }
-    Ok(counts)
+    counts
+}
+
+/// Read a file of the working tree. `None` for a link, a large file or a file that is gone.
+fn read_file(path: &Path) -> Option<Vec<u8>> {
+    let data = std::fs::symlink_metadata(path).ok()?;
+    if !data.is_file() || data.len() > MAX_FILE_BYTES {
+        return None;
+    }
+    std::fs::read(path).ok()
 }
 
 /// Read the contents of blobs, in the given order.
@@ -538,8 +736,83 @@ impl History {
             Some(parent) => tree(repo, parent)?,
             None => Tree::new(),
         };
-        self.load(repo, [&before, &after])?;
-        self.describe_changes(repo, &mut commit, &before, &after)?;
+        self.make_room();
+        let counts = line_counts(repo, &commit.sha)?;
+        self.compose(repo, commit, scope, &before, &after, &counts)
+            .map(Some)
+    }
+
+    /// Return the components of the working tree, compared with the current commit. `None` if the
+    /// repository has no commit. The view is not kept, because the next read can be different.
+    pub fn uncommitted(
+        &mut self,
+        repo: &Path,
+        scope: &str,
+        now: i64,
+    ) -> Result<Option<View>, String> {
+        let Some(Uncommitted { head, files }) = uncommitted(repo)? else {
+            return Ok(None);
+        };
+        let text = git(
+            repo,
+            &["diff", "--numstat", "-z", "--find-renames", &head, "--"],
+        )?;
+        self.make_room();
+        let mut counts = parse_counts(&text);
+        let before = tree(repo, &head)?;
+        let mut after = before.clone();
+        for file in &files {
+            if file.status == Status::Deleted {
+                after.remove(&file.path);
+                continue;
+            }
+            if let Some(old) = &file.moved_from {
+                after.remove(old);
+            }
+            let content = read_file(&repo.join(&file.path));
+            let id = format!("{UNCOMMITTED}:{}", file.path);
+            let size = content.as_ref().map_or(u64::MAX, |c| c.len() as u64);
+            self.facts.remove(&id);
+            if let Some(content) = content {
+                let text = String::from_utf8_lossy(&content);
+                // Git has no line counts of a file that it does not know.
+                if file.status == Status::Created && !content.contains(&0) {
+                    let lines = text.lines().count() as u64;
+                    counts.entry(file.path.clone()).or_insert((lines, 0));
+                }
+                self.facts
+                    .insert(id.clone(), facts::read(&file.path, &text));
+            }
+            after.insert(file.path.clone(), Blob { id, size });
+        }
+        let commit = Commit {
+            sha: UNCOMMITTED.to_owned(),
+            parents: vec![head],
+            refs: Vec::new(),
+            author: String::new(),
+            at: now,
+            subject: "Uncommitted changes".to_owned(),
+            body: String::new(),
+            agents: Vec::new(),
+            session_url: None,
+            files,
+        };
+        self.compose(repo, commit, scope, &before, &after, &counts)
+            .map(Some)
+    }
+
+    /// Put the files of two states into components.
+    fn compose(
+        &mut self,
+        repo: &Path,
+        mut commit: Commit,
+        scope: &str,
+        before: &Tree,
+        after: &Tree,
+        counts: &HashMap<String, (u64, u64)>,
+    ) -> Result<View, String> {
+        self.load(repo, [before, after])?;
+        self.describe_changes(&mut commit, before, after, counts);
 
         // Both states use one map, so a component has the same border before and after the commit.
         let all: Vec<&str> = before
@@ -567,25 +840,29 @@ impl History {
         let rest = format!("{scope}/{REST}");
         limit_boxes(&mut map, &commit.files, &rest);
 
-        let mut components = self.components(&map, &commit.files, &before, &after);
+        let mut components = self.components(&map, &commit.files, before, after);
         let renamed = join_moved(&mut components, &commit.files, &map);
         let links = links(
-            self.links(&before, &map, &renamed),
-            self.links(&after, &map, &renamed),
+            self.links(before, &map, &renamed),
+            self.links(after, &map, &renamed),
         );
-        Ok(Some(View {
+        Ok(View {
             commit,
             scope: scope.to_owned(),
             components,
             links,
-        }))
+        })
+    }
+
+    /// Empty the cache of the facts if it is too large.
+    fn make_room(&mut self) {
+        if self.facts.len() > MAX_CACHED {
+            self.facts.clear();
+        }
     }
 
     /// Read the facts of all files that are not in the cache.
     fn load(&mut self, repo: &Path, trees: [&Tree; 2]) -> Result<(), String> {
-        if self.facts.len() > MAX_CACHED {
-            self.facts.clear();
-        }
         let mut wanted: BTreeMap<&str, &str> = BTreeMap::new();
         for (path, blob) in trees.into_iter().flatten() {
             if facts::is_readable(path)
@@ -614,12 +891,11 @@ impl History {
     /// Add the line counts and the new and gone names to the changed files.
     fn describe_changes(
         &self,
-        repo: &Path,
         commit: &mut Commit,
         before: &Tree,
         after: &Tree,
-    ) -> Result<(), String> {
-        let counts = line_counts(repo, &commit.sha)?;
+        counts: &HashMap<String, (u64, u64)>,
+    ) {
         let none = BTreeSet::new();
         for file in &mut commit.files {
             if let Some((added, removed)) = counts.get(&file.path) {
@@ -632,7 +908,6 @@ impl History {
             file.new_names = new.difference(old).cloned().collect();
             file.gone_names = old.difference(new).cloned().collect();
         }
-        Ok(())
     }
 
     fn components(

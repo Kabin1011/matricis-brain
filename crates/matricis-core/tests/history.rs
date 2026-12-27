@@ -1,6 +1,8 @@
 //! Tests of the component history with a real git repository.
 
-use matricis_core::history::{commits, History, Status, View};
+use matricis_core::history::{
+    branches, commits, uncommitted, History, RefKind, Shown, Status, View, UNCOMMITTED,
+};
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::sync::Arc;
@@ -207,10 +209,12 @@ fn a_merge_is_compared_with_its_first_parent() {
     repo.write(&[("app/a.py", "A = 1\n")]);
     repo.commit("Main");
     repo.git(&["merge", "-q", "--no-edit", "side"]);
-    let list = commits(&repo.0, 0, 10).unwrap();
+    let list = commits(&repo.0, Shown::All, 0, 10).unwrap();
     assert_eq!(list.len(), 4);
     assert_eq!(list[0].parents.len(), 2);
-    assert_eq!(list[0].refs, ["main"]);
+    assert_eq!(list[0].refs.len(), 1);
+    assert_eq!(list[0].refs[0].name, "main");
+    assert!(list[0].refs[0].current);
     assert_eq!(list[0].files.len(), 1);
     let view = repo.view(&list[0].sha, "");
     assert_eq!(
@@ -266,4 +270,132 @@ fn a_second_read_of_a_view_does_not_start_git() {
     assert!(read(&mut history, &sha).is_some());
     // Git must find the commit of a short id each time.
     assert!(read(&mut history, &sha[..12]).is_none());
+}
+
+/// Return the names at the newest commit of a list: name, kind, checked out.
+fn names(repo: &Repo, shown: Shown) -> Vec<(String, RefKind, bool)> {
+    let list = commits(&repo.0, shown, 0, 1).unwrap();
+    let refs = list[0].refs.iter();
+    let mut names: Vec<_> = refs.map(|r| (r.name.clone(), r.kind, r.current)).collect();
+    names.sort_by(|a, b| a.0.cmp(&b.0));
+    names
+}
+
+#[test]
+fn names_of_commits_are_local_remote_or_tag_and_a_filter_selects_commits() {
+    let (repo, first) = start("refs");
+    repo.git(&["switch", "-qc", "feat/side"]);
+    let side = repo.commit("Side");
+    repo.git(&["tag", "-a", "v1", "-m", "One"]);
+    repo.git(&["update-ref", "refs/remotes/origin/feat/side", &side]);
+    repo.git(&["switch", "-q", "main"]);
+    // A commit that only a remote branch has.
+    let far = repo.git(&["commit-tree", "HEAD^{tree}", "-p", &first, "-m", "Far"]);
+    repo.git(&["update-ref", "refs/remotes/origin/main", &far]);
+    repo.git(&[
+        "symbolic-ref",
+        "refs/remotes/origin/HEAD",
+        "refs/remotes/origin/main",
+    ]);
+
+    let list = branches(&repo.0).unwrap();
+    let found: Vec<_> = list
+        .iter()
+        .map(|b| (b.name.as_str(), b.kind, b.current))
+        .collect();
+    assert_eq!(
+        found,
+        [
+            ("feat/side", RefKind::Branch, false),
+            ("main", RefKind::Branch, true),
+            ("origin/feat/side", RefKind::Remote, false),
+            ("origin/main", RefKind::Remote, false),
+        ]
+    );
+    let shas = |shown| -> Vec<String> {
+        let list = commits(&repo.0, shown, 0, 10).unwrap();
+        list.into_iter().map(|commit| commit.sha).collect()
+    };
+    assert!(shas(Shown::All).contains(&far));
+    assert!(!shas(Shown::Local).contains(&far));
+    assert_eq!(shas(Shown::Branch(&list[1]))[0], first);
+    assert_eq!(shas(Shown::Branch(&list[3]))[0], far);
+    assert_eq!(
+        names(&repo, Shown::Branch(&list[0])),
+        [
+            ("feat/side".to_owned(), RefKind::Branch, false),
+            ("origin/feat/side".to_owned(), RefKind::Remote, false),
+            ("v1".to_owned(), RefKind::Tag, false),
+        ]
+    );
+    repo.git(&["switch", "-q", "--detach", "main"]);
+    let main = names(&repo, Shown::Branch(&list[1]));
+    assert_eq!(main[0], ("HEAD".to_owned(), RefKind::Detached, true));
+    assert_eq!(main[1], ("main".to_owned(), RefKind::Branch, false));
+}
+
+#[test]
+fn changes_without_a_commit_have_a_view_and_git_stays_the_same() {
+    let (repo, _) = start("uncommitted");
+    repo.write(&[
+        ("app/two words.py", "def one(): pass\n"),
+        ("app/gone.py", "G = 1\n"),
+        ("app/first.py", "FIRST = 1\nSECOND = 2\nTHIRD = 3\n"),
+        (".gitignore", "out/\n"),
+    ]);
+    let head = repo.commit("Files");
+    assert!(uncommitted(&repo.0).unwrap().unwrap().files.is_empty());
+
+    repo.write(&[
+        ("app/two words.py", "def one(): pass\ndef two(): pass\n"),
+        ("app/đơn.py", "def three(): pass\n"),
+        ("app/staged.py", "S = 1\n"),
+        ("out/ignored.py", "I = 1\n"),
+    ]);
+    std::fs::remove_file(repo.0.join("app/gone.py")).unwrap();
+    repo.git(&["mv", "app/first.py", "app/last.py"]);
+    repo.git(&["add", "app/staged.py"]);
+    let before = repo.git(&["status", "--porcelain"]);
+
+    let found = uncommitted(&repo.0).unwrap().unwrap();
+    assert_eq!(found.head, head);
+    let mut files: Vec<_> = found
+        .files
+        .iter()
+        .map(|f| (f.path.as_str(), f.status, f.moved_from.as_deref()))
+        .collect();
+    files.sort_unstable_by_key(|file| file.0);
+    assert_eq!(
+        files,
+        [
+            ("app/gone.py", Status::Deleted, None),
+            ("app/last.py", Status::Changed, Some("app/first.py")),
+            ("app/staged.py", Status::Created, None),
+            ("app/two words.py", Status::Changed, None),
+            ("app/đơn.py", Status::Created, None),
+        ]
+    );
+    let view = History::default().uncommitted(&repo.0, "app", 7).unwrap();
+    let view = view.unwrap();
+    assert_eq!(view.commit.sha, UNCOMMITTED);
+    assert_eq!(view.commit.parents, [head]);
+    let change = |id: &str| {
+        let item = view.components.iter().find(|c| c.id == id).unwrap();
+        let change = &item.changes[0];
+        (change.added, change.removed, change.new_names.clone())
+    };
+    assert_eq!(
+        change("app/two words.py"),
+        (Some(1), Some(0), vec!["two".to_owned()])
+    );
+    assert_eq!(change("app/đơn.py").0, Some(1));
+    assert_eq!(change("app/gone.py").1, Some(1));
+    assert_eq!(repo.git(&["status", "--porcelain"]), before);
+}
+
+#[test]
+fn a_repository_without_a_commit_has_no_uncommitted_view() {
+    let repo = Repo::new("empty");
+    repo.write(&[("a.py", "A = 1\n")]);
+    assert!(uncommitted(&repo.0).unwrap().is_none());
 }

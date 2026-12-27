@@ -109,6 +109,58 @@ async fn a_commit_shows_its_components_and_the_sessions_that_edited_its_files() 
 }
 
 #[tokio::test]
+async fn the_list_has_branches_a_filter_and_the_changes_without_a_commit() {
+    let app = App::new();
+    let repo = TempDir::new("changes-branches");
+    make_repo(&repo.path);
+    git(&repo.path, &["branch", "side"]);
+    git(
+        &repo.path,
+        &["update-ref", "refs/remotes/origin/far", "HEAD"],
+    );
+    std::fs::write(repo.path.join("src/a.rs"), "pub fn other() {}\n").unwrap();
+    git(&repo.path, &["commit", "-qam", "Change a"]);
+    std::fs::write(repo.path.join("src/a.rs"), "pub fn third() {}\n").unwrap();
+    app.edit("codex", "codex-session-1", "Edit", &repo, "src/a.rs")
+        .await;
+    let repos = app.get("/v0/ui/repos").await;
+    let id = repos["repos"][0]["id"].as_str().unwrap();
+    let list = |more: &str| format!("/v0/ui/commits?repo={id}{more}");
+    let names = |list: &Value| -> Vec<String> {
+        let branches = list["branches"].as_array().unwrap().iter();
+        branches
+            .map(|b| b["name"].as_str().unwrap().to_owned())
+            .collect()
+    };
+
+    let all = app.get(&list("")).await;
+    assert!(names(&all).contains(&"origin/far".to_owned()));
+    assert_eq!(all["commits"].as_array().unwrap().len(), 2);
+    let sessions = json!([{"tool": "codex", "id": "codex-se", "files": 1}]);
+    assert_eq!(all["uncommitted"]["file_count"], 1);
+    assert_eq!(all["uncommitted"]["head"], all["commits"][0]["sha"]);
+    assert_eq!(all["uncommitted"]["sessions"], sessions);
+    assert_eq!(app.get(&list("&skip=1")).await["uncommitted"], Value::Null);
+
+    let side = app.get(&list("&remotes=0&branch=side")).await;
+    assert!(!names(&side).contains(&"origin/far".to_owned()));
+    assert_eq!(side["branch"], "side");
+    assert_eq!(side["commits"].as_array().unwrap().len(), 1);
+    // A name that is not a branch never goes to git.
+    let gone = app.get(&list("&branch=--output=x")).await;
+    assert_eq!(gone["branch"], "");
+    assert_eq!(gone["commits"].as_array().unwrap().len(), 2);
+
+    let path = format!("/v0/ui/commits/uncommitted?repo={id}&scope=src");
+    let view = app.get(&path).await;
+    assert_eq!(view["commit"]["file_count"], 1);
+    assert_eq!(view["commit"]["sessions"], sessions);
+    let items = view["components"].as_array().unwrap();
+    let item = items.iter().find(|item| item["id"] == "src/a.rs").unwrap();
+    assert_eq!(item["changes"][0]["new_names"], json!(["third"]));
+}
+
+#[tokio::test]
 async fn unknown_repositories_and_commits_give_404_and_the_data_needs_the_token() {
     let app = App::new();
     let repo = TempDir::new("changes-404");

@@ -114,6 +114,12 @@ struct ChangesQuery {
     repo: String,
     #[serde(default)]
     skip: usize,
+    /// The only branch to show. Empty for all branches.
+    #[serde(default)]
+    branch: String,
+    /// `0` hides the remote branches.
+    #[serde(default)]
+    remotes: String,
     /// The open folder. Empty for the first level.
     #[serde(default)]
     scope: String,
@@ -132,7 +138,12 @@ async fn ui_commits(State(state): State<AppState>, Query(query): Query<ChangesQu
         let Some(folder) = changes::root(conn, &query.repo) else {
             return Ok(None);
         };
-        changes::commits(conn, &query.repo, &folder, query.skip).map(Some)
+        let filter = changes::Filter {
+            skip: query.skip,
+            branch: &query.branch,
+            remotes: query.remotes != "0",
+        };
+        changes::commits(conn, &query.repo, &folder, &filter).map(Some)
     })
     .await
 }

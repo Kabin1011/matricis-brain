@@ -4,11 +4,13 @@
 //! sessions that edited the same files before the commit. This is evidence, not proof: the event
 //! log has no commit id. If both say nothing, the reply has no agent, and the page shows that.
 
-use matricis_core::history::{self, Commit, FileChange, History};
+use chrono::Utc;
+use matricis_core::history::{self, Commit, FileChange, History, RefKind, Shown};
 use rusqlite::Connection;
 use serde_json::{json, Value};
 use std::collections::{BTreeMap, HashMap};
 use std::path::Path;
+use std::sync::Arc;
 
 /// Number of commits in one reply.
 pub const PAGE: usize = 150;
@@ -118,22 +120,55 @@ fn commit_value(commit: &Commit, edits: &Edits) -> Value {
     value
 }
 
-/// Return one page of commits.
+/// The part of the commit list that the reader wants.
+pub struct Filter<'a> {
+    pub skip: usize,
+    /// The name of one branch. Empty for all branches.
+    pub branch: &'a str,
+    /// Show the remote branches too.
+    pub remotes: bool,
+}
+
+/// Return one page of commits, the branches, and the number of files without a commit.
 pub fn commits(
     conn: &Connection,
     repo_id: &str,
     folder: &str,
-    skip: usize,
+    filter: &Filter,
 ) -> Result<Value, String> {
-    let mut commits = history::commits(Path::new(folder), skip, PAGE + 1)?;
+    let folder = Path::new(folder);
+    let mut branches = history::branches(folder)?;
+    if !filter.remotes {
+        branches.retain(|branch| branch.kind != RefKind::Remote);
+    }
+    // A branch can disappear while the page is open. The list then has all branches.
+    let branch = branches.iter().find(|branch| branch.name == filter.branch);
+    let shown = match (branch, filter.remotes) {
+        (Some(branch), _) => Shown::Branch(branch),
+        (None, true) => Shown::All,
+        (None, false) => Shown::Local,
+    };
+    let mut commits = history::commits(folder, shown, filter.skip, PAGE + 1)?;
     let more = commits.len() > PAGE;
     commits.truncate(PAGE);
     let edits = edits(conn, repo_id).map_err(|e| e.to_string())?;
     let commits: Vec<Value> = commits.iter().map(|c| commit_value(c, &edits)).collect();
-    Ok(json!({"commits": commits, "more": more}))
+    let mut value = json!({
+        "commits": commits, "more": more, "branches": branches,
+        "branch": branch.map_or("", |branch| &branch.name),
+    });
+    // The list is still useful if git cannot read the working tree.
+    if let (0, Ok(Some(found))) = (filter.skip, history::uncommitted(folder)) {
+        value["uncommitted"] = json!({
+            "head": found.head, "file_count": found.files.len(),
+            "sessions": sessions(&edits, &found.files, Utc::now().timestamp()),
+        });
+    }
+    Ok(value)
 }
 
-/// Return the components at one commit, or `None` if the commit does not exist.
+/// Return the components at one commit, or of the changes without a commit. `None` if the commit
+/// does not exist.
 pub fn view(
     conn: &Connection,
     history: &mut History,
@@ -142,7 +177,14 @@ pub fn view(
     sha: &str,
     scope: &str,
 ) -> Result<Option<Value>, String> {
-    let Some(view) = history.view(Path::new(folder), sha, scope)? else {
+    let folder = Path::new(folder);
+    let view = if sha == history::UNCOMMITTED {
+        let view = history.uncommitted(folder, scope, Utc::now().timestamp())?;
+        view.map(Arc::new)
+    } else {
+        history.view(folder, sha, scope)?
+    };
+    let Some(view) = view else {
         return Ok(None);
     };
     let edits = edits(conn, repo_id).map_err(|e| e.to_string())?;

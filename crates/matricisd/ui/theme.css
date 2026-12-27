@@ -24,6 +24,12 @@
   --created: #4bae7f;
   --changed: #e37d2e;
   --deleted: #c93b4f;
+  /* Lines of the branches. Each line and the next one stay different for color blindness. */
+  --lane-1: #338ced;
+  --lane-2: #00a888;
+  --lane-3: #9887ef;
+  --lane-4: #e24d8b;
+  --lane-5: #d28e05;
 }
 @media (prefers-color-scheme: light) {
   :root {
@@ -46,6 +52,11 @@
     --created: #008f7a;
     --changed: #d97400;
     --deleted: #a8123a;
+    --lane-1: #257de0;
+    --lane-2: #00b894;
+    --lane-3: #6a4ce2;
+    --lane-4: #ee7fac;
+    --lane-5: #f2a600;
   }
 }
 @media (prefers-reduced-transparency: reduce) { :root { --glass: var(--panel); } }
