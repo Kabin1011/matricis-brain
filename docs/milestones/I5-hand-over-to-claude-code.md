@@ -163,6 +163,9 @@ fixed version from npm. The first use needs the internet. Without Node.js there 
 
 One check runs at a time, because two copies of a product can need the same port.
 
+A push waits for the check in the app and in Telegram, but not in the session of Claude Code. So the owner can always answer
+there (`claude attach ID`, or Code in the Claude app). When "Allow" or "Approve" is gray, the page says why, and what to do.
+
 While the check runs, the first text of the task says that the owner does nothing now, when the check started, the latest
 time when it stops, and what comes next. Before 27 Dec 2026 the page showed only the open actions and a disabled button, so
 the first real task looked stuck after 4 minutes of a check that worked correctly.

@@ -684,12 +684,13 @@ function closedMark(task) {
   mark.append(title);
   return mark;
 }
+const seeSession = id => "open Code in the Claude app" + (id ? ", or type \"claude attach " + id.slice(0, 8) + "\" in a terminal" : "");
 // What the session does now, and its last words. The owner answers it here.
 function session(task) {
   const now = task.session, item = sessionItem(task), message = now && now.message;
   const words = message && message.text.replace(/^The owner says: /, "");
   const id = task.draft && task.draft.session;
-  const place = "The session runs in the background. To see it, open Code in the Claude app" + (id ? ", or type \"claude attach " + id.slice(0, 8) + "\" in a terminal. " : ". ");
+  const place = "The session runs in the background. To see it, " + seeSession(id) + ". ";
   const next = { works: "", waits: "Answer there, or select Done when the task is done.", asks: "Answer there.", plan: "Read the plan below, then approve it or say what to change there.", failed: "Look there for the error.", closed: "Select Open again to continue, or Done.",
     limit: "Claude Code continues by itself after the reset. If it does not, select Open again and write \"continue\"." };
   const plan = now && now.plan && !(now.ask && now.ask.kind === "plan");
@@ -888,6 +889,13 @@ function askFields(task, ask) {
   }
   return { rows, buttons, sendable, own };
 }
+// The reason for a gray button. Without it, the page looks as if it has a fault.
+function whyGray(task, ask, words, session) {
+  const check = isPush(ask) && checkRuns(task) ? task.verify : null, yes = { plan: "Approve", permission: "Allow" }[ask.kind];
+  if (check) return "Allow is gray, because the independent check runs" + (check.until ? " until " + clock(check.until) + " at the latest" : "") + ". To allow the push before its result, " +
+    seeSession(session) + ", and answer there.";
+  return yes && words ? yes + " is gray, because there is text in the box. The text goes only with \"" + (ask.kind === "plan" ? "Change the plan" : "Do not allow") + "\". To " + yes.toLowerCase() + ", remove the text." : "";
+}
 let shownTasks = new Map();   // The newest data of each task with a session.
 const shownFor = task => shownTasks.get(task.id) || task;
 function sessionItem(task) {
@@ -897,10 +905,10 @@ function sessionItem(task) {
   const form = asks.get(ask.id), order = orders.get("ask:" + ask.id);
   if (order && order.waits) return sentWords("Sent to Claude Code", [["You", order.words || { allow: ask.kind === "plan" ? "Approved" : "Allowed", deny: "Not allowed" }[order.action]]]);
   form.sendable.forEach(([button, ready, shows]) => { button.disabled = !botRuns || !ready(); button.hidden = !shows(); });
-  const more = ask.more ? plural(ask.more, "more item") + " after this one. " : "", auto = ask.kind === "plan" ? "The approval also turns on auto mode. A push still asks you." : "";
+  const why = whyGray(shownFor(task), ask, form.own.value.trim(), task.draft && task.draft.session), more = ask.more ? plural(ask.more, "more item") + " after this one. " : "", auto = ask.kind === "plan" ? "The approval also turns on auto mode. A push still asks you." : "";
   return el("section", { class: "ask", "aria-label": ITEMS[ask.kind] }, el("h4", null, ITEMS[ask.kind]), form.box,
     ask.kind === "report" && task.session.stage !== "plan" || isPush(ask) ? checkOf(task) : null,
-    el("div", { class: "row" }, el("p", { class: order ? "warn" : "muted", role: "status" }, order ? order.text : more + auto), form.buttons));
+    el("div", { class: "row" }, el("p", { class: order || why ? "warn" : "muted", role: "status" }, order ? order.text : why || more + auto), form.buttons));
 }
 // Questions to Claude. An answer changes nothing. The buttons below it open a task, or start work.
 const talkBox = el("textarea", { id: "talk-text", rows: "3", maxlength: "4000", placeholder: "For example: What stops T-0002? Which task is the most important one? Where does the app keep the settings?" });

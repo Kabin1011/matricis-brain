@@ -594,7 +594,7 @@ SESSION_CLOSED = "Mục này đã được xử lý, hoặc chưa làm được 
 SESSION_LATE = "Lần gửi trước chưa tới Claude Code. Bạn gửi lại nhé."
 SESSION_HOW = {"question": "Muốn trả lời bằng lời của bạn: reply vào tin này.", "plan": "Muốn sửa kế hoạch: reply vào tin này, nói cần đổi gì. Approve cũng bật auto mode cho phiên.",
                "permission": "Muốn từ chối và nói lý do: reply vào tin này.", "report": "Muốn nói tiếp với phiên: reply vào tin này."}
-CHECK_STATE = {"runs": "Phiên kiểm tra độc lập đang chạy. Chưa push được cho tới khi nó xong.", "passed": "Kiểm tra độc lập: ĐẠT.",
+CHECK_STATE = {"runs": "Phiên kiểm tra độc lập đang chạy. Chưa push được cho tới khi nó xong. Muốn duyệt push ngay: trả lời trong phiên, ở mục Code của app Claude.", "passed": "Kiểm tra độc lập: ĐẠT.",
                "failed": "Kiểm tra độc lập: CÓ LỖI.", "error": "Kiểm tra độc lập: không chạy được."}
 NOT_CHECKED = "Chưa có kiểm tra độc lập."
 NO_COMMIT = "Phiên không báo có commit nào, nên chưa có gì để push."
