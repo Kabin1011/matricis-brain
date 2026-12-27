@@ -86,16 +86,21 @@ Claude Code has a service that keeps such sessions (D-058). It starts with the f
 
 | Situation | What Matricis does |
 |---|---|
-| The session runs, and the owner selects "Open again" | It stops the session, waits for the end, and starts it again. Claude Code makes a copy of a session that still runs, and a copy is not the session of the task |
-| The stop interrupted a turn or a question | The session gets the message "Continue the task." |
-| Claude Code made a copy | It stops and removes the copy, and tries again. After 5 copies, it tells the owner to close the other window |
-| The session is from the background | It gives no options, because Claude Code kept them. With options, Claude Code makes a copy |
-| The session is from a window of an older version | It gives the options, and the same session continues in the background |
+| The owner selects "Open again" | It starts the same session again with `claude respawn`, also when the session runs. The command `claude --resume` makes a copy of a session that did not end fully, and a copy is not the session of the task |
+| The new start interrupted a turn or a question | The session waits. The owner writes "continue" |
+| Claude Code stopped a session that waits | The report stays in the app and in Telegram. The next message of the owner starts the session again |
+| The session is from a window of an older version | The same session continues in the background. If the window is still open, Matricis removes the copy and tells the owner to close the window |
 | The owner did not trust the repository | It shows the words of Claude Code: run `claude` one time in the folder and accept |
 
 By default, Claude Code moves a session in the background to a git worktree of its own before the first change of a file, and
 such a session can also push its branch without a question. The settings of the session switch the worktree off
 (`worktree.bgIsolation`), and the rules for the push stay (`ASK_FIRST`).
+
+Claude Code stops a session that waits for the next message when nobody looks at it for one hour. With little memory, it does
+this earlier: on the laptop, after 3 minutes, with about 1 GB of free memory. The hook of the session does not prevent it. A
+session that asks a question, shows a plan or asks for a permission does not stop. So Matricis keeps the last report without the
+hook. A message for the session waits in the daemon. If the session does not take it in 5 seconds and has no process, the
+bot starts the session again (`handoff.wake`).
 
 ## The separate check
 
@@ -218,7 +223,7 @@ result of the separate check first. While this check runs, Matricis does not let
 of the command can miss the rule. Then only the text rules and auto mode of Claude Code protect the push.
 
 An answer shows as sent at once. When it does not arrive, the form comes back with the same words: after 8 seconds in the app,
-and after 20 seconds in Telegram. A message for a session that stopped stays. The page and Telegram show it, and the session
+and after 20 seconds in Telegram. A message for a session that stopped starts it again. If this fails, the page and Telegram show it, and the session
 gets it after "Open again".
 
 How a message comes into an idle session: a hook that waits in the background ends with code 2, and this starts a new turn.

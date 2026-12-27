@@ -895,6 +895,17 @@ class Bot:
         checker.stop()  # The next start of the bot begins this check again.
         store.close()
 
+    def _wake(self) -> None:
+        """Start a session again when a message waits for it and Claude Code stopped it. It can stop a session that waits."""
+        store = Store(self.store.folder)
+        waker = sessions.Waker(lambda number: self._repo(store.draft(number)).repo, clock=self._clock)
+        while not self._ended.wait(sessions.LOOK_SECONDS):
+            try:
+                waker.look(store)
+            except Exception as error:  # After some time, the owner sees that the session did not take the message.
+                self._say(f"A session did not start again. {type(error).__name__}: {error}")
+        store.close()
+
     def forever(self, events: queue.Queue | None = None, until=lambda: False) -> None:
         """Do the work of Telegram and of the app until `until` is true. The app puts ("order", line) in `events`."""
         events = events or queue.Queue()
@@ -903,6 +914,7 @@ class Bot:
         self._ended.clear()
         checker = threading.Thread(target=self._check, daemon=True)
         checker.start()
+        threading.Thread(target=self._wake, daemon=True).start()
         if self.api is not None:
             with contextlib.suppress(TelegramError):
                 self.api.call("setMyCommands", commands=[{"command": name, "description": text} for name, text in cards.COMMANDS])

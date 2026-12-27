@@ -323,12 +323,8 @@ pub fn waiting(folder: &Path, look: &Look) -> Result<Value, String> {
         let Some(now) = session.flatten().and_then(look) else {
             continue;
         };
-        // The owner must also know that a session did not take a message.
-        let lost = now
-            .message
-            .as_ref()
-            .is_some_and(|message| message["lost"] == true);
-        if now.ask.is_some() || lost {
+        // The bot looks if a session takes its message.
+        if now.ask.is_some() || now.message.is_some() {
             found.push(json!({"number": draft.number, "id": task_id(&conn, draft.number)?, "title": draft.body["title"],
                 "repo": draft.body["repo"], "verify": draft.body["verify"], "session": now.view()}));
         }

@@ -100,6 +100,30 @@ class SessionsTest(unittest.TestCase):
         self.show(waits(ask("1", "report", "Ready."), verify={**verify, "code": False, "commits": 0, "items": points[:2]}))
         self.assertIn("nhưng 1 trên 2 điểm CHƯA XÁC NHẬN.", self.last()[0])
 
+    def test_a_message_starts_a_session_that_stopped(self):
+        with self.store.db as db:
+            db.execute("INSERT INTO batch VALUES(1,0,'','[]','[]','[]')")
+            db.execute("INSERT INTO draft(id,batch,state,body,quotes,changed) VALUES(2,1,'working',?,'[]',0)", (json.dumps({"session": "s1"}),))
+        waker, item = sessions.Waker(lambda number: f"repo {number}", lambda: self.now), waits(None)
+        with mock.patch.object(sessions, "waiting", lambda: [item]), mock.patch.object(sessions.handoff, "wake") as wake:
+            def look(seconds, times):
+                self.now += seconds
+                waker.look(self.store)
+                self.assertEqual(wake.call_count, times)
+            look(0, 0)
+            item["session"]["message"] = {"text": "Push it", "lost": False}
+            look(0, 0)
+            look(sessions.WAKE_SECONDS - 1, 0)  # A session that waits takes it in this time.
+            look(1, 1)
+            wake.assert_called_with("repo 2", "s1")
+            for times in (2, 3, 3):
+                look(sessions.WAKE_SECONDS, times)
+            item["session"]["message"] = {"text": "Push it now", "lost": False}
+            look(0, 3)
+            look(sessions.WAKE_SECONDS, 4)
+            item["session"]["message"]["lost"] = True  # The owner knows it now, and can select "Open again".
+            look(sessions.WAKE_SECONDS, 4)
+
     def test_the_app_gives_the_key_and_the_decisions(self):
         def give(**order):
             return sessions.from_app(self.store, json.dumps({"id": "k", **order}))

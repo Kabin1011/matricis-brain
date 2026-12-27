@@ -15,6 +15,9 @@
 //! When the owner closes the task, a session that waits gets no answer any more. Its hook then closes the window (D-053). Only
 //! the sessions that Matricis opened have this hook, and it runs only while the session waits. So no other window closes, and
 //! no session closes in the middle of its work.
+//!
+//! Claude Code can stop a session that waits for the next message, for example when the computer has little memory. The report
+//! then stays here, and the owner can answer it. The bot starts the session again for the message (`handoff.wake`, D-058).
 
 use crate::api::lock;
 use hmac::{Hmac, KeyInit, Mac};
@@ -24,7 +27,7 @@ use std::collections::{HashMap, VecDeque};
 use std::sync::Mutex;
 use std::time::{Duration, Instant};
 
-/// The hook asks two times each second. After this time without a sign, it does not run.
+/// The hook asks two times each second. After this time without a sign, it does not run. An item other than a report is then over.
 const HOOK_GONE: Duration = Duration::from_secs(6);
 /// The bot writes the session of a new task some seconds after the start of Claude Code.
 const NOT_KNOWN: Duration = Duration::from_secs(60);
@@ -171,6 +174,18 @@ struct Ask {
     text: String,
     since: Instant,
     seen: Instant,
+    /// The session ended after this report.
+    ended: bool,
+}
+
+impl Ask {
+    fn has_hook(&self, now: Instant) -> bool {
+        !self.ended && now.duration_since(self.seen) < HOOK_GONE
+    }
+
+    fn is_open(&self, now: Instant) -> bool {
+        self.kind == Kind::Report || self.has_hook(now)
+    }
 }
 
 /// Words of the owner for a session that was idle.
@@ -178,8 +193,6 @@ struct Message {
     text: String,
     wakes: u32,
     at: Instant,
-    /// The window closed before the session took it.
-    late: bool,
 }
 
 #[derive(Default)]
@@ -189,8 +202,6 @@ struct State {
     /// The ids of items that ended in the session. Their hooks can still run.
     over: VecDeque<String>,
     messages: HashMap<String, Message>,
-    /// The last report of each session that closed. An order for it can still be on its way.
-    closed: HashMap<String, String>,
 }
 
 impl State {
@@ -203,17 +214,12 @@ impl State {
     }
 
     /// Keep words of the owner. A message that the session did not take yet stays, with the new words below it.
-    fn say(&mut self, session: &str, text: String, wakes: u32, late: bool, at: Instant) {
+    fn say(&mut self, session: &str, text: String, wakes: u32, at: Instant) {
         let text = match self.messages.remove(session) {
             Some(before) => before.text + "\n\n" + &text,
             None => text,
         };
-        let message = Message {
-            text,
-            wakes,
-            at,
-            late,
-        };
+        let message = Message { text, wakes, at };
         self.messages.insert(session.to_owned(), message);
     }
 }
@@ -285,9 +291,7 @@ impl Asks {
             state.messages.remove(call.session);
             return Next::Close;
         }
-        state
-            .asks
-            .retain(|ask| now.duration_since(ask.seen) < HOOK_GONE);
+        state.asks.retain(|ask| ask.is_open(now));
         let message = state.messages.get_mut(call.session);
         match (call.kind, message) {
             (Kind::Question, Some(message)) if wants_message(&input["questions"]) => {
@@ -302,7 +306,7 @@ impl Asks {
             (Kind::Report, Some(message))
                 if message.wakes < MOST_WAKES || payload["hook_event_name"] == "SessionStart" =>
             {
-                (message.wakes, message.at, message.late) = (message.wakes + 1, now, false);
+                (message.wakes, message.at) = (message.wakes + 1, now);
                 return Next::Wake;
             }
             _ => {}
@@ -312,7 +316,6 @@ impl Asks {
             if call.kind == Kind::Report {
                 state.end(|ask| ask.kind == Kind::Report && ask.session == call.session);
             }
-            state.closed.remove(call.session);
             state.asks.push(Ask {
                 kind: call.kind,
                 id: call.id.to_owned(),
@@ -323,6 +326,7 @@ impl Asks {
                 text: text_of(call.kind, payload),
                 since: now,
                 seen: now,
+                ended: false,
             });
             state.asks.len() - 1
         });
@@ -347,7 +351,7 @@ impl Asks {
             (Kind::Plan | Kind::Permission, Some(Order::Yes)) => Next::Allow,
             (Kind::Plan | Kind::Permission, Some(Order::No(words))) => Next::Deny(words),
             (Kind::Report, Some(Order::Say(text))) => {
-                state.say(call.session, text, 1, false, now);
+                state.say(call.session, text, 1, now);
                 Next::Wake
             }
             _ => return Next::Wait,
@@ -370,7 +374,7 @@ impl Asks {
         let ends = |ask: &Ask| {
             let report = ask.kind == Kind::Report;
             match event {
-                "SessionEnd" => true,
+                "SessionEnd" => !report,
                 "UserPromptSubmit" => ask.agent.is_null(),
                 "PreToolUse" => report && main,
                 "PostToolUse" | "PostToolUseFailure" if report => main,
@@ -385,9 +389,13 @@ impl Asks {
         };
         let mut state = lock(&self.0);
         if event == "SessionEnd" {
-            let ours = |ask: &&Ask| ask.kind == Kind::Report && ask.session == session;
-            if let Some(id) = state.asks.iter().find(ours).map(|ask| ask.id.clone()) {
-                state.closed.insert(session.to_owned(), id);
+            // The report stays, but its hook must end if it still runs.
+            let State { asks, over, .. } = &mut *state;
+            for ask in asks.iter_mut().filter(|ask| ask.session == session) {
+                if ask.kind == Kind::Report && !ask.ended {
+                    ask.ended = true;
+                    over.push_back(ask.id.clone());
+                }
             }
         }
         state.end(|ask| ask.session == session && ends(ask));
@@ -399,7 +407,7 @@ impl Asks {
         let mut open = state
             .asks
             .iter()
-            .filter(|ask| ask.session == session && now.duration_since(ask.seen) < HOOK_GONE);
+            .filter(|ask| ask.session == session && ask.is_open(now));
         let ask = open.next()?;
         let kind = match ask.kind {
             Kind::Question => "question",
@@ -414,16 +422,20 @@ impl Asks {
         Some((ask.kind, view))
     }
 
-    /// Return the last report of a session that closed.
-    pub fn closed(&self, session: &str) -> Option<String> {
-        lock(&self.0).closed.get(session).cloned()
+    /// Return the id of the last report of a session, if no hook waits for an order about it.
+    pub fn alone(&self, session: &str, now: Instant) -> Option<String> {
+        let state = lock(&self.0);
+        let mut reports = state.asks.iter().filter(|ask| ask.kind == Kind::Report);
+        let ask = reports.find(|ask| ask.session == session && !ask.has_hook(now))?;
+        Some(ask.id.clone())
     }
 
-    /// Keep an order that came after the end of the session. The owner sees it, and the session gets it at its next start.
+    /// Keep an order for a session that does not run. The session gets it at its next start.
     pub fn late(&self, session: &str, order: Order, now: Instant) {
-        let mut state = lock(&self.0);
-        if let (Some(_), Order::Say(text)) = (state.closed.remove(session), order) {
-            state.say(session, text, 0, true, now);
+        if let Order::Say(text) = order {
+            let mut state = lock(&self.0);
+            state.end(|ask| ask.kind == Kind::Report && ask.session == session);
+            state.say(session, text, 0, now);
         }
     }
 
@@ -431,9 +443,7 @@ impl Asks {
     pub fn message(&self, session: &str, now: Instant) -> Option<Value> {
         let state = lock(&self.0);
         let message = state.messages.get(session)?;
-        Some(
-            json!({"text": message.text, "lost": message.late || now.duration_since(message.at) > NOT_TAKEN}),
-        )
+        Some(json!({"text": message.text, "lost": now.duration_since(message.at) > NOT_TAKEN}))
     }
 }
 
@@ -585,14 +595,22 @@ mod tests {
     }
 
     #[test]
-    fn a_message_for_a_closed_window_waits_for_the_next_start() {
+    fn a_report_stays_after_the_end_of_its_session_and_takes_a_message() {
         let (asks, now) = (Asks::default(), Instant::now());
         asks.next(&stop("r1"), Task::Open(None), now);
+        assert!(asks.alone("s", now).is_none(), "its hook takes the order");
+        // The hook can also end without an event, for example with its session.
+        assert_eq!(asks.alone("s", now + HOOK_GONE).as_deref(), Some("r1"));
         asks.event(&json!({"session_id": "s", "hook_event_name": "SessionEnd"}));
-        assert_eq!(asks.closed("s").as_deref(), Some("r1"));
+        assert_eq!(asks.alone("s", now).as_deref(), Some("r1"));
+        assert_eq!(asks.of("s", now + 9 * HOOK_GONE).unwrap().1["id"], "r1");
+        let old = asks.next(&stop("r1"), Task::Open(None), now);
+        assert_eq!(old, Next::End, "the hook of a session that ended");
         asks.late("s", Order::Say("Push it".into()), now);
-        assert_eq!(asks.message("s", now).unwrap()["lost"], true);
-        assert!(asks.closed("s").is_none());
+        assert_eq!(asks.message("s", now).unwrap()["lost"], false);
+        let later = now + NOT_TAKEN + SECOND;
+        assert_eq!(asks.message("s", later).unwrap()["lost"], true);
+        assert!(asks.of("s", now).is_none() && asks.alone("s", now).is_none());
         let mut again = stop("r2");
         again["hook_event_name"] = json!("SessionStart");
         assert_eq!(asks.next(&again, Task::Open(None), now), Next::Wake);

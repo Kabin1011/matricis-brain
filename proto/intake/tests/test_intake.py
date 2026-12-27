@@ -699,7 +699,7 @@ FAKE_CLAUDE = """#!%s
 import json, pathlib, sys
 folder = pathlib.Path(__file__).parent
 state, args = json.loads((folder / "jobs.json").read_text()), sys.argv[1:]
-jobs, copy = state["jobs"], False
+jobs, code = state["jobs"], 0
 with open(folder / "calls.txt", "a") as calls:
     calls.write(json.dumps(args) + "\\n")
 if args[0] == "agents":
@@ -711,7 +711,14 @@ if args[0] == "agents":
     print("A line of a different program.")
     print(json.dumps(jobs))
 elif args[0] == "stop":
-    next(job for job in jobs if job["sessionId"] == args[1])["stops"] = 2
+    job = next((job for job in jobs if job["sessionId"] == args[1]), None)
+    if job is None or state.get("late"):  # Claude Code does not know a new session at once.
+        state["late"] = state.get("late", 0) - 1
+        code = "No session matching"
+    else:
+        job.setdefault("stops", 2)
+elif args[0] == "respawn":
+    next(job for job in jobs if job["id"] == args[1])["pid"] = 8
 elif args[0] == "rm":
     jobs[:] = [job for job in jobs if job["id"] != args[1]]
 elif state.get("refuse"):
@@ -719,16 +726,12 @@ elif state.get("refuse"):
     sys.exit(1)
 else:
     session = args[args.index("--resume") + 1] if "--resume" in args else ""
-    old = next((job for job in jobs if job["sessionId"] == session), None)
-    if session and not state.get("copies") and not (old and (old["pid"] or "--settings" in args)):
-        new = session
-    else:
-        state["copies"] = max(0, state.get("copies", 0) - 1)
-        new = f"{len(jobs):08x}-0000"
+    new = session if session and not state.get("window") else f"{len(jobs):08x}-0000"
     jobs[:] = [job for job in jobs if job["sessionId"] != new]
     jobs.append({"id": new[:8], "sessionId": new, "kind": "background", "pid": 7, "status": "idle"})
     print(f"backgrounded \\u00b7 {new[:8]} \\u00b7 name\\n  claude agents")
 (folder / "jobs.json").write_text(json.dumps(state))
+sys.exit(code)
 """ % sys.executable
 
 
@@ -766,30 +769,33 @@ class BackgroundTests(unittest.TestCase):
     def test_a_new_session_and_the_same_session_again(self):
         session, calls = self.start()
         self.assertEqual((session, calls), ("00000000-0000", [["--bg", "--settings", "s.json"]]))
+        with self.assertRaises(handoff.Lost):
+            self.start(session)
         (self.saved / f"{session}.jsonl").write_text("")
-        # The session runs and waits. It must stop fully before it starts again, or Claude Code makes a copy.
-        self.assertEqual(self.start(session), (session, [["stop", session], ["--bg", "--resume", session]]))
-        state = self.jobs()
-        state[0]["status"] = "busy"
-        self.set(jobs=state)
-        self.assertEqual(self.start(session)[1][-1], ["--bg", "--resume", session, handoff.CONTINUE])
-        state[0].update(pid=None)
-        self.set(jobs=state)
-        self.assertEqual(self.start(session), (session, [["--bg", "--resume", session]]))
-        self.assertEqual(len(self.jobs()), 1, "no copy")
+        # `--resume` makes a copy of a session that runs.
+        self.assertEqual(self.start(session), (session, [["respawn", "00000000"]]))
+        self.assertEqual([job["pid"] for job in self.jobs()], [8])
 
     def test_a_session_from_a_window_of_an_older_version(self):
-        with self.assertRaises(handoff.Lost):
-            self.start("01d00000-1")
-        (self.saved / "01d00000-1.jsonl").write_text("")
+        old = "01d00000-1"
+        (self.saved / f"{old}.jsonl").write_text("")
         with mock.patch.object(handoff.time, "sleep"):
-            self.set(jobs=[], copies=handoff.TRIES)
+            self.set(jobs=[], window=True, late=3)
             with self.assertRaisesRegex(claude_cli.ClaudeError, "Close that window"):
-                self.start("01d00000-1")
+                self.start(old)
             self.assertEqual(self.jobs(), [], "no copy stays")
-            self.set(jobs=[], copies=1)  # The session did not end fully before the first try.
-            self.assertEqual(self.start("01d00000-1")[0], "01d00000-1")
-        self.assertEqual([job["sessionId"] for job in self.jobs()], ["01d00000-1"])
+        self.set(jobs=[])
+        self.assertEqual(self.start(old), (old, [["--bg", "--settings", "s.json", "--resume", old]]))
+
+    def test_a_session_that_stopped_starts_again(self):
+        with mock.patch.object(claude_cli, "find_claude", return_value=str(self.claude)):
+            job = {"id": "00000001", "sessionId": "00000001-1", "kind": "background", "pid": 7}
+            self.set(jobs=[job])
+            self.assertFalse(handoff.wake(self.folder, "00000001-1"), "it runs")
+            self.assertFalse(handoff.wake(self.folder, "00000002-1"), "it is not from the background")
+            self.set(jobs=[{**job, "pid": None}])
+            self.assertTrue(handoff.wake(self.folder, "00000001-1"))
+            self.assertEqual(self.jobs()[0]["pid"], 8)
 
     def test_an_error_has_the_words_of_claude_code(self):
         self.set(jobs=[], refuse="Workspace not trusted. Run `claude` one time.")

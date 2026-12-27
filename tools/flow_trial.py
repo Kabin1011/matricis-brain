@@ -135,6 +135,7 @@ def no_code(store):
 
 def stops(what):
     """Select "Done". Look if the session stops by itself."""
+    time.sleep(2)  # Matricis compares whole seconds. A message in the second of "Done" counts as newer than "Done".
     start = time.time()
     send({"id": "x", "do": "done", "number": 1, "task": "T-0001"})
     while running() and time.time() - start < 40:
@@ -150,6 +151,19 @@ def open_session(store):
     print(f"OK   session {session} is open: {time.time() - start:.1f} s", flush=True)
 
 
+def sleeps(store, report):
+    """Claude Code can stop a session that waits. The report must stay, and a message must start the session again."""
+    [session] = opened
+    subprocess.run([claude, "stop", session], capture_output=True, **hidden)
+    time.sleep(8)
+    expect(not running() and (page().get("ask") or {}).get("id") == report["id"], "the session stopped, and its report stays")
+    order("say", report, "Say the word teal and end the turn.")
+    while (report := item("report", "message to a session that stopped, then report"))["text"] == "":
+        pass  # The first report of a new start is empty.
+    print("OK  " if "teal" in report["text"].lower() else "LOOK", " the report has the word")
+    return report
+
+
 def done_and_again(store):
     session = store.draft(1)["draft"]["session"]
     stops("Done, the session is idle")
@@ -162,7 +176,6 @@ def done_and_again(store):
     expect(opened == {session}, "Open again for a session that runs: the same session, no copy")
     order("say", item("report", "open again"), "Call AskUserQuestion with one question: Which fruit? Options: Lime, Fig. Then end the turn.")
     item("question", "message after open again")
-    time.sleep(2)  # Matricis compares whole seconds. A message in the second of "Done" counts as newer than "Done".
     stops("Done, a question waits")
 
 
@@ -221,7 +234,7 @@ try:
         order("deny", ask, "This is not the command of the trial.")
         raise SystemExit("FAIL the command is different: " + ask["text"])
     order("allow", ask)
-    item("report", "push ran, then report")
+    sleeps(store, item("report", "push ran, then report"))
     done_and_again(store)
 finally:
     for session in opened:
