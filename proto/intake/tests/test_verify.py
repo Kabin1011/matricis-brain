@@ -203,6 +203,8 @@ class CheckTests(CheckBase):
         self.checker.look()
         self.checker.look()
         self.assertEqual((self.checker._job[0], self.state(second)["summary"]), (first, "The check waits."))
+        self.assertEqual(self.state(first)["until"] - self.state(first)["at"], verify.LIMIT_SECONDS)
+        self.assertNotIn("until", self.state(second))
         self.store.decide(first, "done")
         self.checker.look()
         self.assertEqual(self.checker._job[0], second, "a closed task does not hold the next one")

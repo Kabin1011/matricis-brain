@@ -10,7 +10,7 @@ but not the opinion of the author. It runs the checks of the repository, compare
 parts in a browser. If the task has no commit, the second session tries to prove that the conclusion of the author is wrong.
 
 A first check that finds faults goes back to the author by itself. All other results wait for the owner, who decides about
-the push. The field `verify` of the task has the state: "runs", "passed", "failed" or "error". `commits` is the number of
+the push. The field `verify` of the task has the state: "runs", "passed", "failed" or "error". `until` is the time when a check that runs must stop. `commits` is the number of
 commits of the task that no remote has. Without one, the owner gets no button for a push. `now` and `waits` are the record.
 """
 from __future__ import annotations
@@ -365,7 +365,8 @@ class Checker:
         except (RepoError, OSError) as error:
             self._finish(row, dict(verify, state="error", items=[], summary=f"Not checked. {error}"))
             return
-        self._save(row, {**{key: verify[key] for key in ("work", "returns")}, "state": "runs", "at": self._clock(), **_record(work),
+        now = self._clock()
+        self._save(row, {**{key: verify[key] for key in ("work", "returns")}, "state": "runs", "at": now, "until": now + LIMIT_SECONDS, **_record(work),
                          "session": session, "items": [], "summary": "A separate session checks the work."})
         self._job, self._stopped = (row["number"], verify["work"]), False
         threading.Thread(target=self._thread, args=(self._job, row, work, prompt(row, work, task) if not again else CONTINUE, session, again), daemon=True).start()
