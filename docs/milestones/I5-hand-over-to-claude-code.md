@@ -106,6 +106,24 @@ took up to 20 seconds on the laptop, and `claude agents` does not show the sessi
 "Open again" stops the old process without an event, so the old report stays on the page for some seconds. If the owner
 answers this report, the daemon gives the answer to the new start.
 
+Trials on the laptop of the owner, 27 Dec 2026 (Windows, CLI 2.1.358, real Sonnet, an invented task without a code change,
+`tools/flow_trial.py`):
+
+| Round | Commit | Result |
+|---|---|---|
+| 1 | `73b7c1c` | No window. "Open again" failed for a session that ran, and a message did not reach a session that Claude Code stopped |
+| 2 | `9e783a8` | 2 of 3 runs passed. One message after "Open again" was lost, and the bot started a stopped session 2 or 3 times |
+| 3 | `0aae26e` | 2 of 2 runs finished without a failure. One start for each message |
+
+- In round 3, a message to a stopped session gave a report after 39 and 63 seconds. A new session was ready after 9 to 11
+  seconds. The laptop had about 670 MB of free memory at the end of the second run.
+- The second run of round 3 has two remarks (`LOOK`). The session said the word, but not in its last text, and the trial
+  reads only the last text.
+- A test of the daemon proves the repair of the lost message. The real sessions of round 3 did not prove it, because Claude
+  Code sent the end event of the old session in both runs.
+- The three rounds cost about 2.64 USD at API prices.
+- Not tried: a real task through the installed app, the real Telegram, and the Claude app on a telephone.
+
 ## The separate check
 
 The author must not judge its own work (D-050). The steps:
