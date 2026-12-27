@@ -42,7 +42,7 @@ pub enum Output {
     Decision(String),
     /// Text for stderr, with the exit code 2. This wakes the session.
     Wake(&'static str),
-    /// No text. The task is closed, so the window of the session must close.
+    /// No text. The task is closed, so the session must end.
     Close,
 }
 
@@ -447,6 +447,33 @@ fn decided(payload: &Value, reply: &Value) -> Option<Output> {
     let output =
         json!({"hookSpecificOutput": {"hookEventName": "PermissionRequest", "decision": decision}});
     Some(Output::Decision(output.to_string()))
+}
+
+/// Stop a session that runs in the background. The conversation stays, so "Open again" can continue it. Do not wait for the
+/// end, because Claude Code stops its hooks first.
+pub fn stop_session(claude: &str, session: Option<&str>) {
+    let Some(session) = session.filter(|id| !id.is_empty() && !id.starts_with('-')) else {
+        return;
+    };
+    let mut command = std::process::Command::new(claude);
+    command
+        .args(["stop", session])
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null());
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+        const CREATE_NEW_PROCESS_GROUP: u32 = 0x200;
+        command.creation_flags(CREATE_NO_WINDOW | CREATE_NEW_PROCESS_GROUP);
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::process::CommandExt;
+        command.process_group(0);
+    }
+    let _ = command.spawn();
 }
 
 /// Read stdin with a size cap.

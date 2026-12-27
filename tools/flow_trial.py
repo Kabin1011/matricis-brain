@@ -7,7 +7,8 @@ to a remote that does not exist, so it sends nothing.
 With `--no-code`, REPO is a new folder in a repository that Claude Code trusts, because it asks about a new repository. The
 trial makes a small product in this folder, without a commit. The cause of the problem is not in the code. The trial looks at
 the record of the session (D-052), does the open action, and selects "Check again". This uses the separate check with the real model too.
-At its end, the trial selects "Done", looks if the window closes, opens the task again, and selects "Done" while a question waits."""
+At its end, the trial selects "Done", looks if the session stops, opens the task again, and selects "Done" while a question waits.
+The session runs in the background (D-058). A second program can show it: `claude attach ID`, with the id that the trial writes."""
 import json, os, secrets, shutil, subprocess, sys, time, urllib.request
 from pathlib import Path
 
@@ -31,13 +32,26 @@ for name in ("matricisd", "matricis-hook"):
 shutil.copytree(root / "src/proto/intake", binary / "intake")
 (home / "config.toml").write_text(f"port = {port}\nintake_dir = '{data.as_posix()}'\n", encoding="utf-8")
 (data / "bot.json").write_text(json.dumps({"repos": {"trial": {"repo": str(repo), "ref": "HEAD"}}}), encoding="utf-8")
-os.environ["MATRICIS_HOME"] = str(home)  # The hooks of the new window use this daemon, and not the installed one.
+os.environ["MATRICIS_HOME"] = str(home)
 sys.path.insert(0, str(binary / "intake"))
-import handoff, pipeline, sessions  # noqa: E402
+import claude_cli, handoff, pipeline, sessions  # noqa: E402
 from store import Store  # noqa: E402
 
 assert handoff.HOOK.is_file(), handoff.HOOK
 handoff._translate = lambda row, repeats, ask: (row["draft"], [])
+real_settings, claude = handoff._settings, claude_cli.find_claude()
+
+
+def trial_settings(folder, program):
+    """Claude Code does not give the variables of this program to a session in the background, so the settings have them."""
+    arguments = real_settings(folder, program)
+    path = Path(arguments[1])
+    settings = {**json.loads(path.read_text(encoding="utf-8")), "env": {"MATRICIS_HOME": str(home)}}
+    path.write_text(json.dumps(settings), encoding="utf-8")
+    return arguments
+
+
+handoff._settings = trial_settings
 hidden = {"creationflags": subprocess.CREATE_NO_WINDOW} if os.name == "nt" else {}
 log = open(run / "log.txt", "w", encoding="utf-8")
 key = secrets.token_hex(32)
@@ -46,13 +60,14 @@ daemon.stdin.write((key + "\n").encode())
 daemon.stdin.close()
 bot = subprocess.Popen([sys.executable, "-I", "-B", "-u", "-X", "utf8", binary / "intake/intake.py", "--data", data, "service"],
                        stdin=subprocess.PIPE, stdout=log, stderr=log, **hidden)
-window, real_popen = [], subprocess.Popen
+opened = set()
 
 
-def popen(*args, **more):
-    child = real_popen(*args, **more)
-    window.append(child)
-    return child
+def running():
+    """Return the state of the session of the trial, or None if it does not run."""
+    jobs = [job for job in handoff._sessions(claude, repo) if job["sessionId"] in opened and job.get("pid")]
+    assert len(jobs) < 2, jobs
+    return jobs[0].get("status") if jobs else None
 
 
 def page(part="session"):
@@ -118,35 +133,37 @@ def no_code(store):
     expect(task["verify"]["commits"] == 0, "still no commit")
 
 
-def closes(what):
-    """Select "Done". Look if the window closes by itself."""
-    child, start = window[-1], time.time()
+def stops(what):
+    """Select "Done". Look if the session stops by itself."""
+    start = time.time()
     send({"id": "x", "do": "done", "number": 1, "task": "T-0001"})
-    while child.poll() is None and time.time() - start < 40:
-        time.sleep(0.1)
-    expect(child.poll() == 0, f"{what}: the window closes after {time.time() - start:.1f} s, code {child.poll()}")
+    while running() and time.time() - start < 40:
+        time.sleep(0.2)
+    expect(not running(), f"{what}: the session stops after {time.time() - start:.1f} s")
 
 
-def open_window(store):
-    subprocess.Popen = popen
-    try:
-        assert handoff.open_task(store, pipeline.Config(repo, "HEAD", name="trial"), 1, None)
-    finally:
-        subprocess.Popen = real_popen
-    window[-1].returncode = None  # `_start` marks the program as ended, but this trial looks at it.
+def open_session(store):
+    start = time.time()
+    assert handoff.open_task(store, pipeline.Config(repo, "HEAD", name="trial"), 1, None)
+    session = store.draft(1)["draft"]["session"]
+    opened.add(session)
+    print(f"OK   session {session} is open: {time.time() - start:.1f} s", flush=True)
 
 
 def done_and_again(store):
     session = store.draft(1)["draft"]["session"]
-    closes("Done, the session is idle")
-    open_window(store)
+    stops("Done, the session is idle")
+    open_session(store)
     row = store.draft(1)
     expect((row["state"], row["draft"]["session"]) == ("working", session), "the same session is open again")
     time.sleep(10)
-    expect(window[-1].poll() is None, "the window of an open task stays")
+    expect(running(), "the session of an open task stays")
+    open_session(store)
+    expect(opened == {session}, "Open again for a session that runs: the same session, no copy")
     order("say", item("report", "open again"), "Call AskUserQuestion with one question: Which fruit? Options: Lime, Fig. Then end the turn.")
     item("question", "message after open again")
-    closes("Done, a question waits")
+    time.sleep(2)  # Matricis compares whole seconds. A message in the second of "Done" counts as newer than "Done".
+    stops("Done, a question waits")
 
 
 def item(kind, what, seconds=180):
@@ -182,7 +199,7 @@ try:
     with store.db:
         store.db.execute("INSERT INTO batch VALUES(1,?,'','[]','[]','[]')", (time.time(),))
         store.db.execute("INSERT INTO draft(id,batch,state,body,quotes,changed) VALUES(1,1,'draft',?,'[]',?)", (json.dumps(task), time.time()))
-    open_window(store)
+    open_session(store)
     if NO_CODE:
         no_code(store)
         raise SystemExit
@@ -207,7 +224,9 @@ try:
     item("report", "push ran, then report")
     done_and_again(store)
 finally:
-    for child in [*window, bot, daemon]:  # Only the programs of this trial.
+    for session in opened:
+        subprocess.run([claude, "stop", session], capture_output=True, **hidden)
+    for child in [bot, daemon]:  # Only the programs of this trial.
         if child.poll() is not None:
             continue
         if os.name == "nt":

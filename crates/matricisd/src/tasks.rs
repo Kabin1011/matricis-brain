@@ -430,7 +430,7 @@ fn place(draft: &Draft, now: Option<&Now>) -> (&'static str, String) {
             None | Some(Doing::Works) if quiet_minutes(draft, now) >= QUIET_MINUTES => (
                 "waiting",
                 format!(
-                    "No sign from Claude Code for {}. Look at its window.",
+                    "No sign from Claude Code for {}. If it does not continue, select Open again.",
                     match quiet_minutes(draft, now) {
                         minutes if minutes < 120 => format!("{minutes} minutes"),
                         minutes => format!("{} hours", minutes / 60),
@@ -455,7 +455,7 @@ fn place(draft: &Draft, now: Option<&Now>) -> (&'static str, String) {
             Some(Doing::Plan) => ("waiting", "The plan waits for your approval.".into()),
             Some(Doing::Limit) => ("waiting", "Claude Code is at the usage limit.".into()),
             Some(Doing::Failed) => ("waiting", "Claude Code stopped with an error.".into()),
-            Some(Doing::Closed) => ("waiting", "The Claude Code window is closed.".into()),
+            Some(Doing::Closed) => ("waiting", "The Claude Code session stopped.".into()),
         },
         "done" => ("closed", "Done".into()),
         "rejected" => ("closed", "Rejected".into()),

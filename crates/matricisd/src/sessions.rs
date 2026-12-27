@@ -43,7 +43,7 @@ pub enum Doing {
     Limit,
     /// The turn ended with a different error.
     Failed,
-    /// The window is closed.
+    /// The session stopped.
     Closed,
 }
 

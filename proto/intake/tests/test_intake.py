@@ -483,21 +483,24 @@ class HandoffTests(Base):
         return pipeline.run(self.store, self.config, FakeClaude(*results))[0][0]
 
     def open(self, number=1, start=None):
-        def run(command, folder):
-            self.started.append((command, folder))
+        def run(command, folder, session=""):
+            self.started.append((command, folder, session))
             if start:
-                start(command)
+                start(session)
+            return session or f"session-{len(self.started)}"
         return handoff.open_task(self.store, self.config, number, self.ask, start=run)
 
     def test_session_is_a_normal_one_and_gets_the_whole_task(self):
         self.add()
         self.assertTrue(self.open())
-        [(command, place)] = self.started
+        [(command, place, _)] = self.started
         folder = self.store.folder / "tasks" / "T-0001"
-        self.assertEqual(command[:5], ["claude", "--allowedTools", f"{handoff.read_rule(folder)},Edit({handoff._place(folder / 'work.json')})",
-                                       "--remote-control", "T-0001 The clock is late"])
+        name = "T-0001 The clock is late"
+        self.assertEqual(command[:8], ["claude", "--bg", "--allowedTools", f"{handoff.read_rule(folder)},Edit({handoff._place(folder / 'work.json')})",
+                                       "--name", name, "--remote-control", name])
         row, text = self.store.draft(1), command[-1]
-        self.assertEqual((command[5:-1], place), ([*handoff._stages("small", folder), "--permission-mode", "plan", "--session-id", row["draft"]["session"]], self.config.repo))
+        self.assertEqual((command[8:-1], place), (["--settings", str(folder / "settings.json"), *handoff._stages("small", folder), "--permission-mode", "plan"], self.config.repo))
+        self.assertEqual(row["draft"]["session"], "session-1", "the id comes from Claude Code")
         self.assertEqual((row["state"], (folder / "task.md").read_text(encoding="utf-8")), ("working", text))
         for part in ("# The clock is late", "- The new time", "> Summary: Đồng hồ bị trễ", "Words of the requester"):
             self.assertIn(part, text)
@@ -551,7 +554,7 @@ class HandoffTests(Base):
         self.set_size("large")
         self.open()
         self.open()
-        for command, _ in self.started:
+        for command, *_ in self.started:
             self.assertEqual(command[command.index("--model") + 1], "opus")
         self.assertNotIn("--permission-mode", self.started[1][0], "the owner can have approved the plan already")
         with self.store.db:
@@ -579,14 +582,15 @@ class HandoffTests(Base):
             self.open()
             self.open()
         path = self.store.folder / "tasks" / "T-0001" / "settings.json"
-        for command, _ in self.started:  # A new session, and the same session again.
-            self.assertEqual(command[5:7], ["--settings", str(path)])
+        for command, *_ in self.started:  # A new session, and the same session again.
+            self.assertEqual(command[8:10], ["--settings", str(path)])
         settings = json.loads(path.read_text(encoding="utf-8"))
         [group] = settings["hooks"]["PermissionRequest"]
-        self.assertEqual((group["matcher"], group["hooks"][0]["command"]), ("*", f'"{hook.as_posix()}" claude_code ask'))
-        for event in ("Stop", "StopFailure", "SessionStart"):  # An idle session must stay usable in its window.
+        self.assertEqual((group["matcher"], group["hooks"][0]["command"]), ("*", f'"{hook.as_posix()}" claude_code ask "claude"'))
+        for event in ("Stop", "StopFailure", "SessionStart"):  # An idle session must get the messages of the owner.
             self.assertTrue(settings["hooks"][event][0]["hooks"][0]["asyncRewake"])
         self.assertIn("Bash(git push *)", settings["permissions"]["ask"])
+        self.assertEqual(settings["worktree"], {"bgIsolation": "none"}, "the session works in the folder of the owner")
 
     def test_the_rule_to_read_the_files_has_the_form_of_claude_code(self):
         self.assertEqual(handoff.read_rule(PurePosixPath("/home/me/T-0001")), "Read(//home/me/T-0001/**)")
@@ -621,14 +625,14 @@ class HandoffTests(Base):
         self.open()
         session = self.store.draft(1)["draft"]["session"]
         self.open()
-        self.assertEqual(self.started[1][0][-2:], ["--resume", session])
+        self.assertEqual(self.started[1][2], session)
         self.assertEqual(self.ask.wrote, [], "no second translation")
 
-        def lost(command):
-            if "--resume" in command:
-                raise handoff.Closed("closed")
+        def lost(session):
+            if session:
+                raise handoff.Lost("lost")
         self.open(start=lost)
-        self.assertEqual(self.started[-1][0][-3], "--session-id")
+        self.assertEqual(self.started[-1][0][-3:-1], ["--permission-mode", "plan"])
         self.assertNotEqual(self.store.draft(1)["draft"]["session"], session)
 
     def test_a_closed_task_opens_the_same_session_again(self):
@@ -639,17 +643,17 @@ class HandoffTests(Base):
             self.store.decide(1, state)
             self.assertIn("open:1", str(cards.buttons(self.store.draft(1))))
             with self.assertRaises(claude_cli.ClaudeError):
-                self.open(start=mock.Mock(side_effect=claude_cli.ClaudeError("no window")))
+                self.open(start=mock.Mock(side_effect=claude_cli.ClaudeError("no session")))
             self.assertEqual(self.store.draft(1)["state"], state)
-            # The window of a closed task closes, so the task is open before the window.
-            self.assertTrue(self.open(start=lambda command: self.assertEqual(self.store.draft(1)["state"], "working")))
-            self.assertEqual(self.started[-1][0][-2:], ["--resume", session])
+            # The session of a closed task stops, so the task is open before the session.
+            self.assertTrue(self.open(start=lambda _: self.assertEqual(self.store.draft(1)["state"], "working")))
+            self.assertEqual(self.started[-1][2], session)
             self.assertEqual(self.store.draft(1)["state"], "working")
 
-    def test_task_does_not_change_when_the_window_does_not_open(self):
+    def test_task_does_not_change_when_the_session_does_not_start(self):
         self.add()
         with self.assertRaises(claude_cli.ClaudeError):
-            self.open(start=mock.Mock(side_effect=handoff.Closed("closed")))
+            self.open(start=mock.Mock(side_effect=claude_cli.ClaudeError("not trusted")))
         self.assertEqual(self.store.draft(1)["state"], "draft")
         self.store.decide(1, "rejected")
         self.assertFalse(self.open())
@@ -690,17 +694,109 @@ class HandoffTests(Base):
         self.assertIn("commit 01234567 on branch matricis/t-0001", text)
         self.assertEqual((self.store.folder / "tasks" / "T-0001" / "earlier-plan.md").read_text(), "old plan")
 
-    @unittest.skipUnless(os.name == "nt", "The bot opens a window on Windows only.")
-    def test_window_of_windows(self):
-        out = self.root / "out.txt"
-        code = "import os, sys, time; open(sys.argv[1], 'w', encoding='utf-8').write(f'{sys.stdin.isatty()} {os.getcwd()}{sys.argv[2]}'); time.sleep(float(sys.argv[3]))"
-        with mock.patch.object(handoff, "LOOK_SECONDS", 3):
-            handoff._start([sys.executable, "-c", code, str(out), 'ồ "a"\nb', "5"], self.config.repo)
-            text = out.read_text(encoding="utf-8")
-            self.assertTrue(text.startswith("True") and text.endswith('repoồ "a"\nb'), text)  # The owner can type in the window.
-            with self.assertRaises(handoff.Closed):
-                handoff._start([sys.executable, "-c", "raise SystemExit(3)"], self.config.repo)
-        time.sleep(3)  # Windows cannot delete the folder of a program that runs.
+
+FAKE_CLAUDE = """#!%s
+import json, pathlib, sys
+folder = pathlib.Path(__file__).parent
+state, args = json.loads((folder / "jobs.json").read_text()), sys.argv[1:]
+jobs, copy = state["jobs"], False
+with open(folder / "calls.txt", "a") as calls:
+    calls.write(json.dumps(args) + "\\n")
+if args[0] == "agents":
+    for job in jobs:  # A session needs some time to stop.
+        if job.get("stops"):
+            job["stops"] -= 1
+            if not job["stops"]:
+                job["pid"] = None
+    print("A line of a different program.")
+    print(json.dumps(jobs))
+elif args[0] == "stop":
+    next(job for job in jobs if job["sessionId"] == args[1])["stops"] = 2
+elif args[0] == "rm":
+    jobs[:] = [job for job in jobs if job["id"] != args[1]]
+elif state.get("refuse"):
+    print(state["refuse"], file=sys.stderr)
+    sys.exit(1)
+else:
+    session = args[args.index("--resume") + 1] if "--resume" in args else ""
+    old = next((job for job in jobs if job["sessionId"] == session), None)
+    if session and not state.get("copies") and not (old and (old["pid"] or "--settings" in args)):
+        new = session
+    else:
+        state["copies"] = max(0, state.get("copies", 0) - 1)
+        new = f"{len(jobs):08x}-0000"
+    jobs[:] = [job for job in jobs if job["sessionId"] != new]
+    jobs.append({"id": new[:8], "sessionId": new, "kind": "background", "pid": 7, "status": "idle"})
+    print(f"backgrounded \\u00b7 {new[:8]} \\u00b7 name\\n  claude agents")
+(folder / "jobs.json").write_text(json.dumps(state))
+""" % sys.executable
+
+
+@unittest.skipIf(os.name == "nt", "The stand-in for Claude Code is a script. tools/flow_trial.py uses the real program on Windows.")
+class BackgroundTests(unittest.TestCase):
+    """The commands for a session in the background, with a program that behaves as Claude Code 2.1.358."""
+
+    def setUp(self):
+        scratch = tempfile.TemporaryDirectory()
+        self.addCleanup(scratch.cleanup)
+        self.folder = Path(scratch.name)
+        self.claude = self.folder / "claude"
+        self.claude.write_text(FAKE_CLAUDE, encoding="utf-8")
+        self.claude.chmod(0o755)
+        self.set(jobs=[])
+        self.saved = self.folder / "projects" / "repo"
+        self.saved.mkdir(parents=True)
+        patch = mock.patch.dict(os.environ, {"CLAUDE_CONFIG_DIR": str(self.folder), "PYTHONUTF8": "1"})
+        patch.start()
+        self.addCleanup(patch.stop)
+
+    def set(self, **state):
+        (self.folder / "jobs.json").write_text(json.dumps(state))
+
+    def jobs(self):
+        return json.loads((self.folder / "jobs.json").read_text())["jobs"]
+
+    def start(self, session=""):
+        """Return the id, and the commands without the lists of sessions."""
+        calls = self.folder / "calls.txt"
+        calls.write_text("")
+        new = handoff._start([str(self.claude), "--bg", "--settings", "s.json"], self.folder, session)
+        return new, [call for call in map(json.loads, calls.read_text().splitlines()) if call[0] != "agents"]
+
+    def test_a_new_session_and_the_same_session_again(self):
+        session, calls = self.start()
+        self.assertEqual((session, calls), ("00000000-0000", [["--bg", "--settings", "s.json"]]))
+        (self.saved / f"{session}.jsonl").write_text("")
+        # The session runs and waits. It must stop fully before it starts again, or Claude Code makes a copy.
+        self.assertEqual(self.start(session), (session, [["stop", session], ["--bg", "--resume", session]]))
+        state = self.jobs()
+        state[0]["status"] = "busy"
+        self.set(jobs=state)
+        self.assertEqual(self.start(session)[1][-1], ["--bg", "--resume", session, handoff.CONTINUE])
+        state[0].update(pid=None)
+        self.set(jobs=state)
+        self.assertEqual(self.start(session), (session, [["--bg", "--resume", session]]))
+        self.assertEqual(len(self.jobs()), 1, "no copy")
+
+    def test_a_session_from_a_window_of_an_older_version(self):
+        with self.assertRaises(handoff.Lost):
+            self.start("01d00000-1")
+        (self.saved / "01d00000-1.jsonl").write_text("")
+        with mock.patch.object(handoff.time, "sleep"):
+            self.set(jobs=[], copies=handoff.TRIES)
+            with self.assertRaisesRegex(claude_cli.ClaudeError, "Close that window"):
+                self.start("01d00000-1")
+            self.assertEqual(self.jobs(), [], "no copy stays")
+            self.set(jobs=[], copies=1)  # The session did not end fully before the first try.
+            self.assertEqual(self.start("01d00000-1")[0], "01d00000-1")
+        self.assertEqual([job["sessionId"] for job in self.jobs()], ["01d00000-1"])
+
+    def test_an_error_has_the_words_of_claude_code(self):
+        self.set(jobs=[], refuse="Workspace not trusted. Run `claude` one time.")
+        with self.assertRaisesRegex(claude_cli.ClaudeError, "Workspace not trusted"):
+            self.start()
+        with self.assertRaisesRegex(claude_cli.ClaudeError, "in time"):
+            handoff._run([sys.executable, "-c", "import time; time.sleep(9)"], self.folder, 0.2)
 
 
 class RepeatTests(Base):
@@ -1386,7 +1482,7 @@ class QuotaTests(BotBase):
         self.fake.limits = {name: self.now + 3600 for name in ("codex", "sonnet", "opus", "haiku")}
         self.do()
         self.assertIn("The task is not in English yet", self.texts()[-1])
-        with mock.patch.object(handoff, "_start") as start, mock.patch.object(claude_cli, "find_claude", return_value="claude"):
+        with mock.patch.object(handoff, "_start", return_value="s1") as start, mock.patch.object(claude_cli, "find_claude", return_value="claude"):
             self.do("open:1")
             self.assertIn("tạm dừng ở bước viết tiếng Anh", self.texts()[-1])
             [held] = json.loads(self.store.get("held"))
@@ -1560,10 +1656,11 @@ class BotOpenTests(BotBase):
             patch.start()
             self.addCleanup(patch.stop)
 
-    def start(self, command, folder):
+    def start(self, command, folder, session=""):
         if self.stop:
             raise self.stop
         self.started.append(command)
+        return session or "s1"
 
     def tap(self, data, **extra):
         self.press(data, **extra)
@@ -1609,9 +1706,9 @@ class BotOpenTests(BotBase):
 
     def test_error_keeps_the_task(self):
         self.send_form()
-        self.stop = handoff.Closed("The window closed.")
+        self.stop = claude_cli.ClaudeError("Workspace not trusted.")
         self.tap("open:1")
-        self.assertIn("The window closed.", self.texts()[-1])
+        self.assertIn("Workspace not trusted.", self.texts()[-1])
         self.assertEqual(self.store.draft(1)["state"], "draft")
         self.assertEqual(self.order("done", 1), ("closed", 0), "a task without a session cannot be done")
 

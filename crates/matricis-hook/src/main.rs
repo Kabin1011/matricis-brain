@@ -1,6 +1,8 @@
 //! matricis-hook: reads hook JSON on stdin and forwards it to matricisd.
 //! `matricis-hook claude_code ask` waits until the owner answers the session in the app or in Telegram (D-048, D-051). Its
-//! exit code is 2 when it wakes an idle session. `matricis-hook close ID` closes the window of one session (D-053).
+//! exit code is 2 when it wakes an idle session. The path of Claude Code after `ask` means that the session runs in the
+//! background (D-058): when the task is closed, this program stops it. Without the path, the session has a window, and
+//! `matricis-hook close ID` closes it (D-053).
 //! It must fail open: exit 0 and write nothing when the daemon is off or has an error.
 use matricis_hook::Output;
 use std::io::Write;
@@ -24,7 +26,13 @@ fn ask(tool: Option<&str>, stdin: &[u8], dir: Option<&std::path::Path>) -> ! {
             let _ = std::io::stderr().write_all(text.as_bytes());
             std::process::exit(2);
         }
-        Some(Output::Close) => matricis_hook::window::close_own(),
+        Some(Output::Close) => match std::env::args().nth(3) {
+            Some(claude) => {
+                let payload = matricis_hook::parse_payload(stdin);
+                matricis_hook::stop_session(&claude, payload["session_id"].as_str());
+            }
+            None => matricis_hook::window::close_own(),
+        },
         None => {}
     }
     std::process::exit(0);

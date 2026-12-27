@@ -76,7 +76,7 @@ HELD = ("{name}: tạm dừng ở bước {step} vì các agent của bước n�
         "Các bước đã xong được giữ lại. Dự kiến có hạn mức lại lúc {time}, tôi sẽ báo để bạn bấm Continue.")
 QUOTA_BACK = "{name}: có thể đã có hạn mức lại. Bấm Continue để chạy tiếp từ bước đang dở."
 FAILED_STEP = "{id}: chưa xong vì lỗi: {error}\nBấm lại nút trên thẻ để thử lại."
-OPENED = ("{id}: đã mở phiên Claude Code trong {repo} trên máy tính.\n"
+OPENED = ("{id}: đã mở phiên Claude Code trong {repo}, chạy nền trên máy tính.\n"
           "Khi phiên cần bạn, tôi gửi thẻ vào đây. Muốn xem toàn bộ phiên: app Claude, mục Code, phiên \"{name}\".\n"
           "Làm xong thì bấm Done.")
 IN_SESSION = "Task này đang mở trong Claude Code. Reply vào thẻ mới nhất của phiên, hoặc nói thẳng trong phiên đó."

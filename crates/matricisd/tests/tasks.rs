@@ -797,7 +797,9 @@ async fn a_session_without_a_sign_does_not_show_as_work() {
         assert_eq!(task["column"], "waiting", "{task}");
         assert_eq!(
             task["note"],
-            format!("No sign from Claude Code for {time}. Look at its window.")
+            format!(
+                "No sign from Claude Code for {time}. If it does not continue, select Open again."
+            )
         );
     }
     // A new event makes the task normal again.

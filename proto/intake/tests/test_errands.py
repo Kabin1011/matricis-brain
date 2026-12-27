@@ -243,7 +243,7 @@ class DeskTests(ErrandBase):
         self.send(BUG_FORM)
         self.step("inbox:web")
         start = len(self.state["sent"])
-        with mock.patch.object(handoff, "_start"), mock.patch.object(claude_cli, "find_claude", return_value="claude"):
+        with mock.patch.object(handoff, "_start", return_value="s1"), mock.patch.object(claude_cli, "find_claude", return_value="claude"):
             self.step("open:1")
         steps = [(name, body) for name, body in self.state["sent"][start:] if name in ("sendMessage", "editMessageText", "deleteMessage")
                  and "đang" in body.get("text", "") or name == "deleteMessage"]
