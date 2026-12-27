@@ -443,7 +443,7 @@ function readReplies(data) {
       if (!data.tasks.some(task => task.session && task.session.ask && "ask:" + task.session.ask.id === key)) {
         const task = data.tasks.find(task => task.id === order.task), closed = order.waits && order.action !== "say" && task && task.session && task.session.state === "closed";
         orders.delete(key);
-        // A window that closed did not get the decision. After the next start, Claude Code asks again.
+        // A session that stopped did not get the decision. After the next start, Claude Code asks again.
         if (closed) unsent.set(task.id, order.words || { reply: "your answer", allow: "your approval", deny: "your refusal" }[order.action]);
         changed = true;
       }
@@ -476,7 +476,7 @@ function choices(task) {
   if (task.kind) return errandChoices(task);
   const draft = task.draft || {}, number = task.number, reject = ["reject", "Reject"], held = task.held ? task.held.id : "";
   if (task.state === "working") return { number, next: ["done", "Done"], quiet: Boolean(task.session) && !(nextStep(task) || {}).done, more: [["open", "Open again"]], reject };
-  // The window of a closed task closes. The same session can continue.
+  // The session of a closed task stops. The same session can continue.
   if (draft.session && ["done", "rejected"].includes(task.state)) return { number, more: [["open", "Open again"]] };
   if (task.state !== "draft") return null;
   const empty = many(draft.missing).length > 0;
@@ -688,13 +688,14 @@ function closedMark(task) {
 function session(task) {
   const now = task.session, item = sessionItem(task), message = now && now.message;
   const words = message && message.text.replace(/^The owner says: /, "");
-  const place = "The session is in a window on this computer. On the phone, open Code in the Claude app. ";
+  const id = task.draft && task.draft.session;
+  const place = "The session runs in the background. To see it, open Code in the Claude app" + (id ? ", or type \"claude attach " + id.slice(0, 8) + "\" in a terminal. " : ". ");
   const next = { works: "", waits: "Answer there, or select Done when the task is done.", asks: "Answer there.", plan: "Read the plan below, then approve it or say what to change there.", failed: "Look there for the error.", closed: "Select Open again to continue, or Done.",
-    limit: "While the window stays open, Claude Code continues by itself after the reset. If it does not, write \"continue\" there." };
+    limit: "Claude Code continues by itself after the reset. If it does not, select Open again and write \"continue\"." };
   const plan = now && now.plan && !(now.ask && now.ask.kind === "plan");
   return el("div", { class: "session" },
     message ? message.lost ? el("p", { class: "warn", role: "status" }, "Claude Code did not take your message: \"" + words + "\". Select Open again. Then it gets the message.") : sentWords("Sent to Claude Code", [["You", words]], "Claude Code starts with it in some seconds.") : null,
-    now && now.state === "closed" && !message && unsent.has(task.id) ? el("p", { class: "warn", role: "status" }, "The window closed before Claude Code got this: \"" + unsent.get(task.id) + "\". Select Open again. Then Claude Code asks again.") : null,
+    now && now.state === "closed" && !message && unsent.has(task.id) ? el("p", { class: "warn", role: "status" }, "The session stopped before Claude Code got this: \"" + unsent.get(task.id) + "\". Select Open again. Then Claude Code asks again.") : null,
     stepBox(nextStep(task)), item, now && !item && !message ? el("p", { class: "muted" }, "Last sign of the session: " + when(now.at) + ".") : null,
     now && now.text && !item ? [el("strong", null, "Claude Code says"), el("p", { class: "said" }, now.text)] : null,
     plan ? now.state === "plan" && !item ? [el("strong", null, "Plan"), el("p", { class: "said" }, now.plan)] : el("details", null, el("summary", null, "Plan"), el("p", { class: "said" }, now.plan)) : null,
@@ -795,8 +796,8 @@ function answerForm(task, missing) {
   return answering.box;
 }
 // What a session waits for (D-048, D-051): an answer, the approval of a plan, a permission, or the next message. The same
-// dialog is in the window of Claude Code, and the first answer counts.
-const unsent = new Map();   // Id of a task: the decision that its session did not get before its window closed.
+// dialog is in the session of Claude Code, and the first answer counts.
+const unsent = new Map();   // Id of a task: the decision that its session did not get before it stopped.
 const asks = new Map();   // Id of an item: its fields. They stay the same elements, so a redraw does not remove the text.
 const ITEMS = { question: "Claude Code asks", plan: "The plan waits for you", permission: "Claude Code asks for a permission", report: "Report of Claude Code" };
 const CHECKS = { runs: ["clock", "", "The independent check runs. A push waits for its result."], passed: ["check", "good", "The independent check passed."], failed: ["alert", "fail", "The independent check found faults."], error: ["alert", "warning", "The independent check did not end correctly."] };
@@ -851,7 +852,7 @@ function askFields(task, ask) {
     sendable.push([item, ready, shows]);
     return item;
   };
-  const words = () => own.value.trim(), text = ask.text ? el("p", { class: "said long" }, ask.text, ask.cut ? "\n\n" + ask.cut + " more characters are only in the window of Claude Code." : "") : null;
+  const words = () => own.value.trim(), text = ask.text ? el("p", { class: "said long" }, ask.text, ask.cut ? "\n\n" + ask.cut + " more characters are only in the session of Claude Code." : "") : null;
   own.addEventListener("input", () => redraw());
   let rows, buttons;
   if (ask.kind === "question") {

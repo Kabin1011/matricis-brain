@@ -276,8 +276,8 @@ async fn read_tasks(
             let key = format!("claude_code:{session}");
             let mut now = state.0.sessions.get(&key, &state.0.read_db)?;
             let at = Instant::now();
-            // The owner can send a message at the moment when the window closes. It must not disappear.
-            if let Some(id) = state.0.asks.closed(session) {
+            // Claude Code can stop a session that waits. A message for it must not disappear.
+            if let Some(id) = state.0.asks.alone(session, at) {
                 let key = lock(&state.0.order_key).clone();
                 if let Ok(Task::Open(Some(order))) =
                     tasks::task_of(&folder, &key, session, &id, |_| true)

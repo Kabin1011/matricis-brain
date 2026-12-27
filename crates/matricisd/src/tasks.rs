@@ -323,12 +323,8 @@ pub fn waiting(folder: &Path, look: &Look) -> Result<Value, String> {
         let Some(now) = session.flatten().and_then(look) else {
             continue;
         };
-        // The owner must also know that a session did not take a message.
-        let lost = now
-            .message
-            .as_ref()
-            .is_some_and(|message| message["lost"] == true);
-        if now.ask.is_some() || lost {
+        // The bot looks if a session takes its message.
+        if now.ask.is_some() || now.message.is_some() {
             found.push(json!({"number": draft.number, "id": task_id(&conn, draft.number)?, "title": draft.body["title"],
                 "repo": draft.body["repo"], "verify": draft.body["verify"], "session": now.view()}));
         }
@@ -430,7 +426,7 @@ fn place(draft: &Draft, now: Option<&Now>) -> (&'static str, String) {
             None | Some(Doing::Works) if quiet_minutes(draft, now) >= QUIET_MINUTES => (
                 "waiting",
                 format!(
-                    "No sign from Claude Code for {}. Look at its window.",
+                    "No sign from Claude Code for {}. If it does not continue, select Open again.",
                     match quiet_minutes(draft, now) {
                         minutes if minutes < 120 => format!("{minutes} minutes"),
                         minutes => format!("{} hours", minutes / 60),
@@ -455,7 +451,7 @@ fn place(draft: &Draft, now: Option<&Now>) -> (&'static str, String) {
             Some(Doing::Plan) => ("waiting", "The plan waits for your approval.".into()),
             Some(Doing::Limit) => ("waiting", "Claude Code is at the usage limit.".into()),
             Some(Doing::Failed) => ("waiting", "Claude Code stopped with an error.".into()),
-            Some(Doing::Closed) => ("waiting", "The Claude Code window is closed.".into()),
+            Some(Doing::Closed) => ("waiting", "The Claude Code session stopped.".into()),
         },
         "done" => ("closed", "Done".into()),
         "rejected" => ("closed", "Rejected".into()),

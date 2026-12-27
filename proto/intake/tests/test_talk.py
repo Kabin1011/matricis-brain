@@ -653,6 +653,7 @@ class AnswerTests(TalkBase):
                     break
                 time.sleep(0.05)
             seen.put("Đang nghiên cứu." in self.texts())
+            return "s1"
 
         self.talk.results = [reply("Đang nghiên cứu.")]
         with mock.patch.object(handoff, "_start", slow), mock.patch.object(base.claude_cli, "find_claude", return_value="claude"):

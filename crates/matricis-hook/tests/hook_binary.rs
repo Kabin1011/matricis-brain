@@ -393,6 +393,38 @@ fn the_window_of_a_closed_task_closes() {
     assert_eq!(out, Some(matricis_hook::Output::Close));
 }
 
+/// The program that stops the session is a script here. The name of the session goes to it unchanged.
+#[cfg(unix)]
+#[test]
+fn a_session_in_the_background_stops_when_its_task_is_closed() {
+    use std::os::unix::fs::PermissionsExt;
+    let (port, _rx) = fake_daemon(r#"{"action":"close"}"#.to_owned(), Duration::ZERO);
+    let home = temp_home(port);
+    let (claude, out) = (home.dir.join("claude"), home.dir.join("out"));
+    std::fs::write(
+        &claude,
+        format!("#!/bin/sh\necho \"$@\" > '{}'\n", out.display()),
+    )
+    .unwrap();
+    std::fs::set_permissions(&claude, std::fs::Permissions::from_mode(0o755)).unwrap();
+    let mut child = Command::new(env!("CARGO_BIN_EXE_matricis-hook"))
+        .args(["claude_code", "ask", claude.to_str().unwrap()])
+        .env("MATRICIS_HOME", &home.dir)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let stop = br#"{"hook_event_name":"Stop","session_id":"07cc8abb-1"}"#;
+    child.stdin.take().unwrap().write_all(stop).unwrap();
+    let output = child.wait_with_output().unwrap();
+    assert_eq!((output.status.code(), output.stdout.len()), (Some(0), 0));
+    let start = Instant::now();
+    while std::fs::read_to_string(&out).unwrap_or_default() != "stop 07cc8abb-1\n" {
+        assert!(start.elapsed() < Duration::from_secs(5));
+        std::thread::sleep(Duration::from_millis(20));
+    }
+}
+
 #[test]
 fn a_daemon_that_is_away_ends_the_wait_after_a_time() {
     let home = temp_home(1);

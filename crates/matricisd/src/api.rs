@@ -635,7 +635,15 @@ async fn ask(State(state): State<AppState>, body: Bytes) -> Response {
         let Ok(task) = tasks::task_of(&folder, &key, session, id, wrote) else {
             return AskNext::Wait;
         };
-        state.0.asks.next(&request.payload, task, Instant::now())
+        let (asks, now) = (&state.0.asks, Instant::now());
+        if let Some(old) = asks.replaced(&request.payload) {
+            match tasks::task_of(&folder, &key, session, &old, |_| true) {
+                Ok(crate::asks::Task::Open(Some(order))) => asks.late(session, order, now),
+                Ok(_) => {}
+                Err(_) => return AskNext::Wait,
+            }
+        }
+        asks.next(&request.payload, task, now)
     };
     let reply = match tokio::task::spawn_blocking(work).await {
         Ok(AskNext::Wait) => json!({"action": "wait"}),
