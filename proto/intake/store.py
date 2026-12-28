@@ -119,6 +119,9 @@ class Store:
     def newest_item(self) -> int:
         return self.db.execute("SELECT coalesce(max(id),0) FROM item").fetchone()[0]
 
+    def has_item(self, update_id: int) -> bool:
+        return self.db.execute("SELECT 1 FROM item WHERE update_id=?", (update_id,)).fetchone() is not None
+
     def waiting(self) -> list[sqlite3.Row]:
         """Return the messages of the inbox. `file` is the name of the first file of the message, or None."""
         return self.db.execute("SELECT *, (SELECT name FROM attachment WHERE message=item.id ORDER BY id LIMIT 1) AS file "

@@ -220,6 +220,40 @@ class DeskTests(ErrandBase):
         self.assertIn("Đã nhận kèm: 0 ảnh, 2 file", self.texts()[-1])
         self.assertEqual(self.ask.calls, [])
 
+    def submitted(self, data, **message):
+        """Press a button below a form that the receiver sent."""
+        message = message or {"document": {"file_id": "p", "file_name": "request.zip"}, "caption": "Yêu cầu mới từ form:\n\n" + BUG_FORM[:90]}
+        self.press(data)
+        self.state["updates"][-1]["callback_query"]["message"] = {"message_id": 50, **message}
+        self.bot.step()
+
+    def test_submitted_form_waits_for_accept(self):
+        self.state["download"] = base.package(BUG_FORM, ("ảnh.png", PNG))
+        self.submitted("formyes")
+        self.assertEqual([item["text"] for item in self.store.waiting()], [BUG_FORM])
+        [edit] = [body for name, body in self.state["sent"] if name == "editMessageCaption"]
+        self.assertTrue(edit["caption"].startswith(cards.FORM_ACCEPTED))
+        self.assertNotIn("reply_markup", edit)
+        self.assertIn(cards.PICK.format(n=1), self.texts())
+        self.step("inbox:web")
+        self.submitted("formyes")
+        self.submitted("formno")
+        self.assertEqual((len(self.store.drafts()), self.store.waiting_count(), self.texts()[-1]), (1, 0, cards.CLOSED))
+
+    def test_submitted_form_that_the_owner_rejects(self):
+        self.submitted("formno")
+        self.assertEqual((self.store.waiting_count(), self.store.drafts()), (0, []))
+        self.assertTrue(any(body.get("caption", "").startswith(cards.FORM_REJECTED) for _, body in self.state["sent"]))
+
+    def test_submitted_form_that_telegram_does_not_give(self):
+        self.submitted("formyes", date=0)
+        self.assertEqual(self.texts()[-1], cards.FORM_TOO_OLD)
+        self.state["fail"] = {"getFile": 502}
+        self.submitted("formyes")
+        self.state["fail"] = {}
+        self.bot.step()
+        self.assertEqual((self.texts()[-1], self.store.waiting_count()), (cards.FORM_AGAIN, 0))
+
     def test_reply_to_a_card_with_a_file_adds_it_to_the_task(self):
         self.send(BUG_FORM)
         self.step("inbox:web")

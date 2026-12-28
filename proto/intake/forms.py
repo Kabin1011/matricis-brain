@@ -19,6 +19,8 @@ from pathlib import Path
 BUG, CHANGE = "bug", "change"
 EMPTY = {"", "-", "...", "…"}
 PAGE_URL = "https://kabin1011.github.io/matricis-brain/"  # The workflow forms-page.yml puts the page there.
+# The address of proto/receiver. It is not a secret. When it is empty, the page has no "Submit".
+RECEIVER = "https://matricis-forms.matricis-forms-deploy.workers.dev"
 MOST_BYTES = 20_000_000  # The bot can get a file of this size from Telegram.
 IMPORTANT = ("I cannot use it", "Immediately", "Không dùng được", "Cần ngay")  # These answers of the requester give the task the better model.
 
@@ -178,4 +180,5 @@ def page() -> str:
     folder = Path(__file__).parent
     text = (folder / "form.html").read_text(encoding="utf-8")
     text = text.replace("/*FORMS*/null", json.dumps(FORMS, ensure_ascii=False))
+    text = text.replace('/*RECEIVER*/""', json.dumps(RECEIVER))
     return text.replace("/*FORMJS*/", (folder / "form.js").read_text(encoding="utf-8"))

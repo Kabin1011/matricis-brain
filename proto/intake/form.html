@@ -51,12 +51,12 @@ footer{position:sticky;bottom:0;background:var(--bg);border-top:2px solid var(--
 </style></head><body>
 <main>
 <h1>What do you need?</h1>
-<p>Select a form and fill in the fields. You can write in your language. If you do not know an answer, write "not known". This page sends no data: you send the result in your usual chat.</p>
+<p>Select a form and fill in the fields. You can write in your language. If you do not know an answer, write "not known". <span id="how"></span></p>
 <div id="kinds"><button id="kind-bug" type="button">Bug report</button><button id="kind-change" type="button">Change proposal</button></div>
 <ol id="fields"></ol>
 </main>
 <footer><div><div id="bar"><span id="state" role="status"></span>
-<button id="clear" type="button">Clear</button><button id="anyway" type="button" hidden>Continue without them</button><button id="send" type="button"></button></div>
+<button id="clear" type="button">Clear</button><button id="anyway" type="button" hidden>Continue without them</button><button id="other" type="button" hidden></button><button id="send" type="button"></button></div>
 <textarea id="out" readonly hidden aria-label="Message to copy"></textarea></div></footer>
 <script>
 {
@@ -65,16 +65,25 @@ const FORMS = /*FORMS*/null;
 /*FORMJS*/
 const KEY = "matricis-form-2", LIMIT = 3800; // Telegram splits a message after 4096 characters.
 const $ = id => document.getElementById(id);
+// The link of the owner has a private code after the "#". Only this code permits a submit. A browser does not send it to the server of the page.
+// Without a code or a receiver, the user copies the message or downloads the package.
+const RECEIVER = /*RECEIVER*/"";
+let code = location.hash.slice(1), busy = false;
+try { if (code) localStorage.setItem("matricis-code", code); else code = localStorage.getItem("matricis-code") || ""; } catch {}
+const direct = Boolean(RECEIVER && code);
+addEventListener("hashchange", () => location.reload());
+$("how").textContent = direct ? "The form is sent when you select Submit." : "This page sends no data: you send the result in your usual chat.";
 const form = requestForm(FORMS, $("fields"), text => { save(); show(text); });
 function save() { // The browser cannot keep the files.
   try { localStorage.setItem(KEY, JSON.stringify({kind: form.kind, values: form.values})); } catch {}
 }
 function status(text) { $("state").textContent = text; }
+const byHand = () => form.files.length ? "Download the package" : "Copy the message";
 function show(text = "") {
   const left = form.missing().length;
-  status(text || (left ? `${left} required ${left === 1 ? "field is" : "fields are"} empty` : "The form is complete"));
-  $("send").textContent = form.files.length ? "Download the package" : "Copy the message";
-  $("out").hidden = $("anyway").hidden = true;
+  status(text || (left ? `${left} required ${left === 1 ? "field is" : "fields are"} empty` : "The form is complete, but it is not sent yet"));
+  $("send").textContent = direct ? "Submit" : byHand();
+  $("out").hidden = $("anyway").hidden = $("other").hidden = true;
 }
 function draw(kind) {
   form.draw(kind);
@@ -90,7 +99,7 @@ async function download() {
   link.click();
   setTimeout(() => URL.revokeObjectURL(link.href), 60000);
   $("anyway").hidden = true;
-  status(`Send ${link.download} from your downloads in the chat. It has the form and the files`);
+  status(`Not sent yet. Send ${link.download} from your downloads in the chat. It has the form and the files`);
 }
 async function copy() {
   const text = $("out").value = form.text();
@@ -100,9 +109,28 @@ async function copy() {
   $("out").hidden = false;
   if (!done) { $("out").focus(); $("out").select(); }
   status(!done ? "The browser did not permit the copy. Copy the text below" : text.length > LIMIT
-    ? "Copied, but the text is longer than 3,800 characters. Put a long log in a file" : "Copied. Paste it in the chat");
+    ? "Copied, but not sent yet. The text is longer than 3,800 characters. Put a long log in a file" : "Copied, but not sent yet. Paste it in the chat");
 }
-const send = () => form.files.length ? download() : copy();
+async function submit() {
+  busy = $("send").disabled = $("anyway").disabled = true;
+  status("The page sends the form. Do not close it");
+  let result = 0;
+  try {
+    const headers = {"X-Code": code, "X-Preview": encodeURIComponent([...form.text()].slice(0, 900).join(""))};
+    result = (await fetch(RECEIVER, {method: "POST", headers, body: await form.package()})).status;
+  } catch {}
+  busy = $("send").disabled = $("anyway").disabled = false;
+  if (result === 200) {
+    form.clear(); draw(); scrollTo(0, 0);
+    return status("Sent. The owner has your request. You can close this page");
+  }
+  status(result === 403 ? "Not sent. This link is not valid now. Ask for a new link" : "Not sent. Try again, or send it in the chat");
+  $("anyway").hidden = true;
+  $("other").textContent = byHand();
+  $("other").hidden = false;
+}
+const send = () => busy ? null : direct ? submit() : form.files.length ? download() : copy();
+$("other").addEventListener("click", () => form.files.length ? download() : copy());
 $("send").addEventListener("click", () => {
   const empty = form.showMissing();
   if (!empty.length) return send();
