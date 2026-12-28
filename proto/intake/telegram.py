@@ -18,6 +18,7 @@ import time
 
 import board
 import cards
+import combine
 import discover
 import errands
 import forms
@@ -47,7 +48,7 @@ TALKER_SECONDS = 10  # Time to wait for the end of the thread that answers quest
 NEWS = "4-docked"  # The name of the last message about new functions.
 QUIET = {"disable_notification": True}  # Only a message that needs the owner makes a sound.
 SLOW = ("open", "errand", "write")
-DRAFT_ORDERS = ("open", "done", "reject", "join", "split", "correct", "move")
+DRAFT_ORDERS = ("open", "done", "reject", "join", "split", "correct", "move", "combine")
 NEXT_WORK = ("totask", "tonotion", "tellerrand")
 ERRAND_ORDERS = ("errand", "write", "refuse", "again", "totask", "tonotion")
 # These need the question of the app process, so the app gives them as a new order and not as "go".
@@ -502,7 +503,7 @@ class Bot:
             if not refused:
                 self._list_repos()
             return
-        if action in SLOW + ("inbox", "move", "choose", "go", "web", "notion", "clear", "forms", "formyes", "formno", "todraft", "qsend", "qsendall", "talkweb", "talkfix") + NEXT_WORK:
+        if action in SLOW + ("inbox", "move", "combine", "choose", "go", "web", "notion", "clear", "forms", "formyes", "formno", "todraft", "qsend", "qsendall", "talkweb", "talkfix") + NEXT_WORK:
             self._reply(query)  # Answer first. Telegram shows an error on the phone when the answer comes late.
         if action == "inbox":
             self._read(value)
@@ -511,6 +512,10 @@ class Bot:
         elif action == "move":
             number, _, name = value.partition(":")
             self._note("move", int(number), name)
+        elif action == "combine":
+            number, _, other = value.partition(":")
+            if refused := self._act("combine", int(number), other):
+                self._send(cards.REFUSED[refused])
         elif action == "choose":
             number, _, index = value.partition(":")
             row = self.store.errand(int(number))
@@ -773,6 +778,10 @@ class Bot:
             refused = self._to_notion(number)
         elif answers and action == "correct":
             refused = self._send_answers(f"d{number}", answers)
+        elif action == "combine":
+            # The page names the tasks by their ids. A name gives the newest version of the task.
+            numbers = [self.store.draft_of(int(one[2:])) for one in note.split() if one[:2] == "T-" and one[2:].isdigit()]
+            refused = self._act(action, number, " ".join(map(str, numbers)))
         elif action in ("correct", "move", "again"):
             refused = self._note(action, number, repo if action == "move" else note)
         else:
@@ -840,7 +849,30 @@ class Bot:
         self._show_joined([number])
         return ""
 
+    def _combine(self, number: int, which: str, _pictures=()) -> str:
+        """Put other tasks into this one. `which` is "all" for the tasks from the same chat, or the numbers of the tasks."""
+        row = self.store.draft(number)
+        if which == "all":
+            more = [other["number"] for other in combine.others(self.store, row) if other["batch"] == row["batch"]]
+        else:
+            more = [int(one) for one in which.split() if one.isdigit()]
+        made, refused = combine.combine(self.store, number, more)
+        if refused:
+            return refused
+        self._made = made
+        for old in (number, *more):
+            self._refresh_card(old)
+        self._send_card(made)
+        return ""
+
     def _split(self, number: int) -> str:
+        if combine.is_part(self.store.draft(number)):
+            first, refused = combine.split(self.store, number)
+            if refused:
+                return refused
+            self._send_card(first)
+            self._send_card(number)
+            return ""
         first = self.store.split(number)
         if not first:
             return "closed"

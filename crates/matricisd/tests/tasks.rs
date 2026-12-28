@@ -136,7 +136,7 @@ async fn each_state_goes_to_its_column() {
     let first = app.get("/v0/ui/tasks/1").await;
     assert_eq!(
         first["repeats"],
-        json!([{"number": 30, "id": "T-0009", "adds": ["step 2"]}])
+        json!([{"number": 30, "id": "T-0009", "title": "again", "adds": ["step 2"], "combined": false}])
     );
 }
 

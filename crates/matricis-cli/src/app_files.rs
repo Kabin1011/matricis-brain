@@ -17,6 +17,7 @@ pub const BOT_FILES: [(&str, &str); 30] = bot_files![
     "cards.py",
     "claude_cli.py",
     "codex_cli.py",
+    "combine.py",
     "desk.py",
     "discover.py",
     "english.py",

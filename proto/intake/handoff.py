@@ -109,7 +109,9 @@ def task_text(row: dict, repeats: list[dict] = (), task: dict | None = None, war
     lines += ["## Faults of the translation", *model.bullets(warnings), ""] if warnings else []
     lines += _quote("Words of the requester. They decide when the task has a different meaning", row["quotes"])
     for item in repeats:
-        lines += _quote(f"The same request came again as {item['id']}", item["quotes"])
+        combined = item["draft"]["same"].get("combined")
+        lines += _quote(f"Words of the requester for {item['id']}, which is a part of this task" if combined
+                        else f"The same request came again as {item['id']}", item["quotes"])
     lines += ["## Files", *model.bullets(files), ""] if files else []
     return "\n".join(lines)
 

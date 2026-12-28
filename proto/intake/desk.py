@@ -18,6 +18,7 @@ import time
 
 import board
 import cards
+import combine
 import forms
 import gather
 import questions
@@ -113,7 +114,7 @@ class Desk:
 
     BUTTONS = {"card": "_show", "list": "_turn", "q": "_question", "qpick": "_pick", "qtype": "_type", "qcopy": "_copy",
                "qlist": "_list_questions", "qall": "_type_all", "qreview": "review", "talkrest": "_rest",
-               "talk": "_ask_inbox", "talkagain": "_ask_again", "talkrepo": "_ask_repo", "talktask": "_to_inbox", "s": "_session"}
+               "talk": "_ask_inbox", "talkagain": "_ask_again", "talkrepo": "_ask_repo", "talktask": "_to_inbox", "s": "_session", "with": "_combine_with"}
 
     def _answer_now(self, message: dict, update_id: int) -> bool:
         """Answer a message that needs no work of the bot. Return False for the other messages."""
@@ -259,6 +260,16 @@ class Desk:
             self.post_card(number, self._quietly)
         elif kind == "n" and self.store.errand(number):
             self.post_errand(number, self._quietly)
+
+    def _combine_with(self, value: str, _card: int = 0) -> None:
+        """Ask which tasks go into this one. A task from the same chat is first."""
+        row = self.store.draft(int(value))
+        others = combine.others(self.store, row)
+        if not others:
+            self._send(cards.CLOSED)
+            return
+        same_chat = sum(other["batch"] == row["batch"] for other in others)
+        self._send(cards.COMBINE_WITH.format(id=row["id"]), reply_markup=cards.combine_buttons(row, others, same_chat))
 
     # The open questions of a task, one at a time
     def _question(self, value: str, card: int, new: bool = False) -> None:
@@ -423,7 +434,8 @@ class Desk:
 
     # Cards. `call` does the request, so the bot can keep a card that it cannot send now.
     def row(self, number: int) -> dict:
-        return dict(self.store.draft(number), repeats=self.store.repeats(number), can_move=self.many(),
+        row = self.store.draft(number)
+        return dict(row, repeats=self.store.repeats(number), can_move=self.many(), can_combine=bool(combine.others(self.store, row)),
                     attached=self.store.count_attached(number))
 
     def _post(self, call, text: str, keys: dict, keep) -> None:

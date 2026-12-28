@@ -28,6 +28,7 @@ HELP = ("Gửi hoặc chia sẻ tin của sếp vào đây: chữ, ảnh chụp,
         "• Tuần này repo có gì mới?\n"
         "• Nên dùng Stripe hay Paddle?\n\n"
         "Bấm Tasks để xem các task đang mở. Bấm một task để trả lời câu hỏi của nó, mở nó trong Claude Code, hoặc bỏ.\n"
+        "Nhiều task nhỏ thì bấm Combine with another task trên một thẻ để gộp lại, làm chung một phiên.\n"
         "Muốn sửa một thẻ: trả lời (reply) vào thẻ, nói cần sửa gì, hoặc gửi thêm ảnh, file.\n"
         "Tin bắt đầu bằng \"nhớ:\" rồi chọn Update Notion: tôi nhớ ghi chú đó cho mọi lần cập nhật Notion.\n"
         "Ẩn hoặc hiện repo: trong app trên máy tính.\n\n"
@@ -111,11 +112,17 @@ JOIN_CLOSED = "Một trong hai task đã được xử lý trước đó, nên k
 BOTH_STARTED = ("{key} và {first} có vẻ trùng nhau, nhưng cả hai đang mở trong Claude Code nên tôi không gộp.\nVì sao: {reason}\n"
                 "Nếu đúng là trùng, bấm Reject trên thẻ của một trong hai.")
 SPLIT = "Đã tách ra thành task riêng."
+COMBINE_WITH = ("Gộp task nào vào {id}? {id} sẽ có đủ việc, câu hỏi và ảnh của các task được gộp, và tất cả chỉ dùng một phiên Claude Code "
+                "và một lần kiểm tra. Gộp nhầm thì bấm Split để tách lại.")
+COMBINE_CLOSED = "Không gộp được, vì một trong các task này đã đóng, đang mở trong Claude Code, hoặc thuộc repo khác."
+COMBINE_MISSING = "Một trong các task này còn thiếu cột bắt buộc. Điền xong rồi gộp."
+REWRITTEN = "Nội dung đã được viết lại sau khi gộp, nên tôi không tách tự động được. Reply vào thẻ của task chung và nói phần cần bỏ."
 MOVE_REPO = "{id} thuộc repo nào?"
 NO_REPO = "Không có repo này trong file bot.json."
 NEW_REPOS = "Đã thêm vào danh sách chọn repo, vì bạn đã dùng Claude Code hoặc Codex ở đó:\n{list}\n\nKhông cần thì bấm ẩn ở dưới. Muốn hiện lại, mở app trên máy tính."
 BAD_SETTINGS = "File bot.json có lỗi, nên tôi vẫn dùng cài đặt cũ: {error}"
-REFUSED = {"no_repo": NO_REPO, "closed": CLOSED, "missing": MISSING, "in_session": IN_SESSION, "join_closed": JOIN_CLOSED}
+REFUSED = {"no_repo": NO_REPO, "closed": CLOSED, "missing": MISSING, "in_session": IN_SESSION, "join_closed": JOIN_CLOSED,
+           "combine_closed": COMBINE_CLOSED, "combine_missing": COMBINE_MISSING, "rewritten": REWRITTEN}
 
 
 def _cut(text: str, size: int) -> str:
@@ -148,8 +155,10 @@ def _card(row: dict, scale: float) -> str:
     ask = [("(chặn việc) " if item["blocking"] else "") + item["text"] for item in draft["questions"]]
     same = draft.get("same")
     repeats = [("Có thể trùng", [f"{same['id']}: {same['reason']}"], 1, 300)] if same and row["state"] == "draft" else []
+    below = row.get("repeats", [])
+    repeats.append(("Đã gộp vào task này", [f"{item['id']}: {item['draft']['title']}" for item in below if _combined(item)], 8, 120))
     repeats.append(("Đã được nhắc lại", [": ".join([item["id"], "; ".join(item["draft"]["same"]["adds"]) or "không có gì mới"])
-                                         for item in row.get("repeats", [])], 4, 260))
+                                         for item in below if not _combined(item)], 4, 260))
     if "form" in draft:
         # The form text shows the reason, the wanted result and the exact words already.
         ask = [item["text"] for item in draft["questions"][len(draft["missing"]):]]
@@ -170,6 +179,10 @@ def _card(row: dict, scale: float) -> str:
     for title, items, count, width in sections:
         lines += _list(title, items, count, int(width * scale))
     return "\n".join(lines)
+
+
+def _combined(item: dict) -> bool:
+    return bool(item["draft"]["same"].get("combined"))
 
 
 def _answers(note: str) -> str:
@@ -203,11 +216,24 @@ def buttons(row: dict) -> dict:
     if not row["draft"].get("missing"):
         keys.insert(0, [_button("Open in Claude Code", "open", number)])
     if "same" in row["draft"]:
-        keys.insert(0, [_button(f"Join to {row['draft']['same']['id']}", "join", number)])
+        keys.insert(0, [_button(f"Same request as {row['draft']['same']['id']}", "join", number)])
     if row.get("can_move"):
         keys[-1].append(_button("Change repository", "repo", number))
+    if row.get("can_combine"):
+        keys.append([_button("Combine with another task", "with", number)])
+    keys += [[_button(f"Split {item['id']}", "split", item["number"])] for item in row.get("repeats", [])
+             if _combined(item) and item["draft"]["same"]["number"] == number][:MOST_COMBINED]
     keys = answer_button(f"d{number}", row["draft"]["questions"]) + keys
     return {"inline_keyboard": [line for line in keys if line]}
+
+
+def combine_buttons(row: dict, others: list[dict], same_chat: int) -> dict:
+    """Return one button for each task that can go into this one. The first `same_chat` tasks are from the same chat."""
+    keys = [[_button(_cut(f"{other['id']}: {other['draft']['title']}", 60), "combine", f"{row['number']}:{other['number']}")]
+            for other in others[:MOST_COMBINED]]
+    if same_chat > 1:
+        keys.insert(0, [_button(f"All {same_chat + 1} tasks from this chat", "combine", f"{row['number']}:all")])
+    return {"inline_keyboard": keys}
 
 
 def button_names(key: str, row: dict) -> list[str]:
@@ -255,6 +281,7 @@ TODO = {"answer": "{n} câu hỏi chờ bạn", "open": "sẵn sàng để làm"
 DO = {"answer": "Answer", "open": "Start", "in_session": "Open", "session_waits": "Open",
       "approve_errand": "Approve change", "retry": "Try again", "running": "Open", "done": "Open"}
 PAGE = 8  # Tasks in one message.
+MOST_COMBINED = 8  # Buttons for the tasks to combine, or to split.
 
 
 def status(work: dict, now: float, tasks: list[dict], held: list[dict], inbox: int, page: int = 0) -> tuple[str, dict]:

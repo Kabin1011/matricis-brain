@@ -151,6 +151,8 @@ pub fn page_order(text: &str) -> Option<PageOrder> {
             "Do you want to write the changes of {task} to Notion?\n\nThe page shows each change. The bot writes these changes only."
         )),
         "reject" | "done" | "join" | "split" | "correct" => None,
+        // The note has the ids of the tasks that go into this one. The owner can split them again.
+        "combine" if !note.trim().is_empty() => None,
         "errand" | "refuse" | "again" | "totask" | "tonotion" => None,
         // The bot refuses "go" for a session and for a change in Notion. They need the questions above.
         "go" => None,
@@ -785,6 +787,10 @@ mod tests {
         }
         assert_eq!(order("again", "R-0002", "a").unwrap().question, None);
         assert_eq!(order("done", "T-0002", "a").unwrap().question, None);
+        assert_eq!(order("combine", "T-0002", "a"), None, "no task to combine");
+        let both =
+            json!({"id": "a", "do": "combine", "number": 3, "task": "T-0002", "note": "T-0003"});
+        assert_eq!(page_order(&both.to_string()).unwrap().question, None);
         for (action, task, id) in [
             ("forever", "T-0002", "a"),
             ("build", "T-0002", "a"),
