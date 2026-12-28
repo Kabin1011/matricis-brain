@@ -49,4 +49,5 @@ If a wrong person gets the link, set a new `CODE` and a new `form_url`.
   empty package, 19 MB, and a Telegram that refuses or does not answer.
 - The page ran in Chromium with the size of a phone: submit with a file, a failure with a second try, and a wrong code. The bot
   made a task from the same package.
-- Not tried: the real Cloudflare, the real Telegram and a real phone.
+- The real receiver at Cloudflare refused a wrong code, and Telegram took one test form from it.
+- Not tried: "Accept" in the real Telegram, and the page on a real phone.
