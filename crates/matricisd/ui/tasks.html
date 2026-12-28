@@ -62,6 +62,7 @@
 #detail { container-type: inline-size; overflow-wrap: anywhere; }
 .toolbar { position: sticky; top: 0; z-index: 2; display: flex; flex-wrap: wrap; align-items: center; gap: 8px 16px; min-height: 52px; padding: 10px 32px; background: color-mix(in srgb, var(--bg) 76%, transparent); box-shadow: 0 1px var(--line); }
 .toolbar .where { display: flex; align-items: baseline; gap: 8px; }
+.toolbar select { max-width: 236px; }
 .toolbar .status { flex: 1 1 200px; }
 .toolbar .row { justify-content: flex-end; margin-left: auto; }
 .row { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
@@ -288,6 +289,7 @@ const keyOf = item => item.kind ? item.id : item.number;
 const allItems = data => [...data.tasks, ...many(data.errands)];
 // The number is for one version of a task. The id stays when an answer makes a new version.
 let ids = new Map();
+let drafts = [];  // The tasks that are not in a session. The owner can combine them.
 let selected = /^([RN]-\d+|ask|questions)$/.test(wanted) ? wanted : Number(wanted) || null, showAll = false, lastList = "", lastDetail = "";
 
 // All text goes to the page as a text node. The task text comes from other people.
@@ -404,6 +406,9 @@ const RESULTS = {
   closed: "The bot did nothing, because this task changed before.", missing: "A field is empty. Write \"name of the field: text\" in the box.",
   questions_changed: "The questions changed, so the bot did not use your answers. Read the questions again.",
   in_session: "This task is open in Claude Code. Write in that session.", join_closed: "One of the two tasks is closed, so the bot did not join them.",
+  combine_closed: "One of these tasks is closed, is open in Claude Code, or is in a different repository. The bot did not combine them.",
+  combine_missing: "One of these tasks has an empty field. Fill it in, then combine the tasks.",
+  rewritten: "The text changed after you combined the tasks, so the bot cannot split them. Say below what to remove from this task.",
   remembered: "The bot uses this note for each change in Notion.",
   no_repo: "The bot has no repository with this name.",
   nothing: "The bot found no task in this text.", error: "The bot could not do this: ",
@@ -482,7 +487,7 @@ function choices(task) {
   const empty = many(draft.missing).length > 0;
   return {
     number, next: /^(correct|move):/.test(held) ? ["go", "Continue"] : empty ? null : ["open", held ? "Continue" : "Open in Claude Code"], reject,
-    repo: true, more: draft.same ? [["join", "Join to " + draft.same.id]] : [],
+    repo: true, more: draft.same ? [["join", "Same request as " + draft.same.id]] : [],
     note: ["correct", empty ? "Fill in an empty field" : "Say what to change in this task", "Send", empty ? draft.missing[0] + ": ..." : ""],
   };
 }
@@ -519,11 +524,24 @@ function actions(task) {
   }
   return {
     note, status: [task.held && !order ? el("p", { class: "warn" }, quota(task.held)) : null, orderText(order), botRuns ? null : el("p", { class: "warn" }, "The bot does not run, so it cannot take an order now.")],
-    buttons: [list.reject ? button(list.reject, "") : null, list.repo ? moveChoice(task, waits) : null, list.toTask ? repoChoiceFor(task, waits, "Make a task in code", "totask", repos) : null, many(list.more).map(item => button(item, "")), list.next ? button(list.next, list.quiet ? "" : "next") : null],
+    buttons: [list.reject ? button(list.reject, "") : null, list.repo ? moveChoice(task, waits) : null, list.repo ? combineChoice(task, waits) : null, list.toTask ? repoChoiceFor(task, waits, "Make a task in code", "totask", repos) : null, many(list.more).map(item => button(item, "")), list.next ? button(list.next, list.quiet ? "" : "next") : null],
   };
 }
 function moveChoice(task, waits) {
   return repos.length < 2 ? null : repoChoiceFor(task, waits, "Change repository", "move", repos.filter(name => name !== task.repo));
+}
+// The tasks that can go into this one, so that one session does all of them. The tasks from the same chat are first.
+function combineChoice(task, waits) {
+  const same = other => other.chat === task.chat;
+  const others = drafts.filter(other => other.id !== task.id && (other.repo || "") === (task.repo || "")).sort((a, b) => same(b) - same(a));
+  if (!others.length) return null;
+  const chat = others.filter(same).map(other => other.id), text = "Combine with another task";
+  const item = el("select", { class: "button", "aria-label": text }, el("option", { value: "" }, text),
+    chat.length > 1 ? el("option", { value: chat.join(" ") }, "All " + (chat.length + 1) + " tasks from this chat") : null,
+    others.map(other => el("option", { value: other.id }, other.id + ": " + other.title)));
+  item.disabled = waits;
+  item.addEventListener("change", () => { if (item.selectedIndex) give(task, "combine", task.number, { note: item.value }); });
+  return item;
 }
 function repoChoiceFor(task, waits, text, action, names) {
   const item = el("select", { class: "button", "aria-label": text }, el("option", { value: "" }, text), names.map(name => el("option", { value: name }, name || "This repository")));
@@ -533,10 +551,10 @@ function repoChoiceFor(task, waits, text, action, names) {
 }
 // The bot selects the model from the size and the importance of the task (D-049).
 const SIZES = { small: "Sonnet", medium: "Opus, because the task is important", large: "Opus with a review of the plan, because the task is large" };
-function repeated(task) {
-  return many(task.repeats).map(item => {
-    const text = item.id + ": " + (many(item.adds).join("; ") || "no new facts");
-    if (!app || task.column === "closed") return text;
+function repeated(task, combined) {
+  return many(task.repeats).filter(item => Boolean(item.combined) === combined).map(item => {
+    const text = item.id + ": " + (combined ? item.title : many(item.adds).join("; ") || "no new facts");
+    if (!app || task.column === "closed" || combined && task.state !== "draft") return text;
     const split = el("button", { class: "button", type: "button", onclick: () => give(task, "split", item.number, { name: item.id }) }, "Split");
     split.disabled = !botRuns;
     return el("span", { class: "again" }, el("span", null, text), split);
@@ -1014,7 +1032,7 @@ function drawDetail(task) {
     cards("Causes", many(draft.suspects).map(text => card("question", "maybe", text, "Possible. Check it before a repair."))),
     el("div", { class: "columns" }, el("div", null, request(draft), findings(draft)),
       el("div", null, lines("Reason", draft.why), marked("Done when", "box", draft.done_when), section("Your notes", many(draft.notes).map(text => el("span", { class: "text" }, text))),
-        section("The same request came again", repeated(task)))),
+        section("Combined into this task", repeated(task, true)), section("The same request came again", repeated(task, false)))),
   ]);
 }
 const SOURCES = { quoted: ["check", "good", "The quote is in the text that the tool read"], opened: ["alert", "warning", "The page was opened, but the quote was not found"], listed: ["question", "maybe", "Seen in a search result only"], unknown: ["cross", "fail", "Not confirmed. This address was in no result"] };
@@ -1124,6 +1142,9 @@ async function poll() {
     botBusy = Boolean(data.bot.work);
     ids = new Map(allItems(data).map(item => [keyOf(item), item.id]));
     if (JSON.stringify(many(data.bot.repos)) !== JSON.stringify(repos)) { repos = many(data.bot.repos); drawRepos(); lastDetail = ""; }
+    const open = data.tasks.filter(task => task.state === "draft"), names = list => JSON.stringify(list.map(task => [task.id, task.title, task.repo]));
+    if (names(open) !== names(drafts)) lastDetail = "";
+    drafts = open;
     if (readReplies(data) || ran !== botRuns || [...orders.values()].some(order => order.waits)) lastDetail = "";
     const holding = app ? data.tasks.filter(task => task.session && task.session.ask) : [], asking = holding.filter(task => task.session.ask.kind !== "report");
     for (const id of unsent.keys()) if (!data.tasks.some(task => task.id === id && task.session && task.session.state === "closed")) unsent.delete(id);

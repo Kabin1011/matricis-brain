@@ -17,6 +17,7 @@ import time
 import agents
 import board
 import cards
+import combine
 import gather
 import model
 import questions
@@ -154,6 +155,12 @@ NEXT = {"answer": "Waits for the answers of the owner.",
         "running": "The bot works on it, or it waits for the bot.", "done": "Closed."}
 
 
+def _buttons(store: Store, key: str, repos: list[str]) -> list[str]:
+    row = board.find(store, key)
+    more = {"repeats": store.repeats(row["number"]), "can_combine": bool(combine.others(store, row))} if key[0] == "d" else {}
+    return cards.button_names(key, dict(row, can_move=len(repos) > 1, **more))
+
+
 def overview(store: Store, named: list[str], repos: list[str], help_text: str) -> dict:
     """Return the state of all work. The named tasks and the first open tasks have all details."""
     now, work = time.time(), json.loads(store.get("work") or "{}")
@@ -163,7 +170,7 @@ def overview(store: Store, named: list[str], repos: list[str], help_text: str) -
         short = {"id": item["id"], "title": item["title"], "repository": item["repo"], "state": NEXT[item["next"]],
                  **({"session_now": item.get("now") or "Not known. The app does not answer."} if item["next"] in ("in_session", "session_waits") else {}),
                  "open_questions": item["questions"],
-                 "buttons": cards.button_names(item["key"], dict(board.find(store, item["key"]), can_move=len(repos) > 1)), "hours_since_change": round((now - item["changed"]) / 3600, 1)}
+                 "buttons": _buttons(store, item["key"], repos), "hours_since_change": round((now - item["changed"]) / 3600, 1)}
         return dict(short, details=_details(store, item["key"])) if details else short
     first = {item["id"] for item in sorted(opened, key=lambda item: item["id"] not in named)[:DETAILS]}
     known = {item["id"] for item in opened + closed}

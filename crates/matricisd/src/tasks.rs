@@ -32,6 +32,7 @@ pub type Look<'a> = dyn Fn(&str) -> Option<Now> + 'a;
 
 struct Draft {
     number: i64,
+    batch: i64,
     state: String,
     body: Value,
     changed: f64,
@@ -76,7 +77,7 @@ fn parse(text: String) -> Value {
 fn drafts(conn: &Connection, number: Option<i64>) -> Result<Vec<Draft>, String> {
     let mut stmt = conn
         .prepare(
-            "SELECT id, state, body, changed FROM draft \
+            "SELECT id, state, body, changed, batch FROM draft \
              WHERE state NOT IN ('replaced', 'duplicate') AND (?1 IS NULL OR id = ?1) ORDER BY id DESC LIMIT ?2",
         )
         .map_err(text_error)?;
@@ -87,6 +88,7 @@ fn drafts(conn: &Connection, number: Option<i64>) -> Result<Vec<Draft>, String> 
                 state: row.get(1)?,
                 body: parse(row.get(2)?),
                 changed: row.get(3)?,
+                batch: row.get(4)?,
             })
         })
         .map_err(text_error)?;
@@ -106,7 +108,8 @@ fn task_id(conn: &Connection, number: i64) -> Result<String, String> {
     .map_err(text_error)
 }
 
-/// Return the later requests that the bot joined to a task: the number, the id and the new facts.
+/// Return the later requests that the bot joined to a task: the number, the id and the new facts. The tasks that the owner
+/// combined into it have `combined`.
 fn repeats(conn: &Connection, draft: i64) -> Result<Vec<Value>, String> {
     let mut stmt = conn
         .prepare("SELECT id, body FROM draft WHERE state = 'duplicate' ORDER BY id")
@@ -118,7 +121,8 @@ fn repeats(conn: &Connection, draft: i64) -> Result<Vec<Value>, String> {
     for row in rows {
         let (number, body) = row.map_err(text_error)?;
         if body["same"]["number"].as_i64() == Some(draft) {
-            found.push(json!({"number": number, "id": task_id(conn, number)?, "adds": body["same"]["adds"]}));
+            let id = task_id(conn, number)?;
+            found.push(json!({"number": number, "id": id, "title": body["title"], "adds": body["same"]["adds"], "combined": body["same"]["combined"] == true}));
         }
     }
     Ok(found)
@@ -531,6 +535,8 @@ fn summary(id: &str, draft: &Draft, bot: &Value, look: &Look) -> Value {
     json!({
         "number": draft.number,
         "id": id,
+        // The tasks from the same chat have the same number.
+        "chat": draft.batch,
         "step": step,
         "title": draft.body["title"].as_str().unwrap_or("This task cannot be read"),
         "type": draft.body["type"],

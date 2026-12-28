@@ -175,10 +175,34 @@ class Store:
     # Repeated requests. "same" in the body names the first task. With the state "duplicate" the draft is
     # joined to it. With the state "draft" it is only a possible repeat.
     def repeats(self, number: int) -> list[dict]:
+        """Return the tasks that are joined to a task, and the ones that are joined to those."""
         rows = self.db.execute(
+            "WITH RECURSIVE below(id) AS (SELECT id FROM draft WHERE state='duplicate' AND json_extract(body,'$.same.number')=? "
+            "UNION SELECT draft.id FROM draft JOIN below ON json_extract(draft.body,'$.same.number')=below.id "
+            "WHERE draft.state='duplicate') "
             "SELECT draft.*, batch.commit_id FROM draft JOIN batch ON batch.id=draft.batch "
-            "WHERE draft.state='duplicate' AND json_extract(draft.body,'$.same.number')=? ORDER BY draft.id", (number,))
+            "WHERE draft.id IN (SELECT id FROM below) ORDER BY draft.id", (number,))
         return [self._draft(row) for row in rows]
+
+    # Tasks that the owner combined (combine.py). "base" in the field "same" is the first task before it had parts.
+    def combine(self, number: int, body: dict, parts: list[int], base: int) -> int | None:
+        """Replace a task with a version that has the work of other tasks too. All of this is one transaction."""
+        with self.db:
+            new = self._replace(number, body)
+            for part in parts if new else ():
+                same = json.dumps({"number": new, "base": base, "reason": "", "adds": [], "combined": True})
+                self.db.execute("UPDATE draft SET state='duplicate', body=json_set(body,'$.same',json(?)), changed=? WHERE id=? AND state='draft'",
+                                (same, time.time(), part))
+        return new
+
+    def take_out(self, part: int, number: int, body: dict) -> int | None:
+        """Open a combined task again, and replace the first task with a version without its work."""
+        with self.db:
+            # The compare of the tasks must not join these two again.
+            self.db.execute("UPDATE draft SET state='draft', body=json_set(json_remove(body,'$.same'),'$.not_same',"
+                            "json_insert(coalesce(json_extract(body,'$.not_same'),json('[]')),'$[#]',?)), changed=? WHERE id=?",
+                            (number, time.time(), part))
+            return self._replace(number, body)
 
     def not_compared(self) -> bool:
         """True if the bot did not compare an open task with the others yet."""
@@ -321,7 +345,7 @@ class Store:
 
     def count_attached(self, number: int) -> tuple[int, int]:
         """Return the number of pictures and of files of a task."""
-        marks = json.dumps(self._messages_of([self.draft(number)]))
+        marks = json.dumps(self._messages_of([self.draft(number), *self.repeats(number)]))
         return tuple(self.db.execute(
             "SELECT (SELECT count(*) FROM item WHERE picture IS NOT NULL AND id IN (SELECT value FROM json_each(?1))), "
             "(SELECT count(*) FROM attachment WHERE message IN (SELECT value FROM json_each(?1)))", (marks,)).fetchone())
@@ -329,19 +353,22 @@ class Store:
     def replace(self, number: int, body: dict, quotes: list[str] | None = None) -> int | None:
         """Close a draft and add its new version. Return None when the draft is closed already."""
         with self.db:
-            done = self.db.execute(
-                "UPDATE draft SET state='replaced', changed=? WHERE id=? AND state='draft'", (time.time(), number))
-            if done.rowcount != 1:
-                return None
-            new = self.db.execute(
-                "INSERT INTO draft(batch,state,body,quotes,replaces,changed) "
-                "SELECT batch,'draft',?,coalesce(?,quotes),id,? FROM draft WHERE id=?",
-                (_body(body), json.dumps(quotes) if quotes else None, time.time(), number)).lastrowid
-            self._move_repeats(number, new)
-            # A split must also hold for the new version.
-            self.db.execute("UPDATE draft SET body=json_insert(body,'$.not_same[#]',?) WHERE EXISTS("
-                            "SELECT 1 FROM json_each(draft.body,'$.not_same') WHERE value=?)", (new, number))
-            return new
+            return self._replace(number, body, quotes)
+
+    def _replace(self, number: int, body: dict, quotes: list[str] | None = None) -> int | None:
+        done = self.db.execute(
+            "UPDATE draft SET state='replaced', changed=? WHERE id=? AND state='draft'", (time.time(), number))
+        if done.rowcount != 1:
+            return None
+        new = self.db.execute(
+            "INSERT INTO draft(batch,state,body,quotes,replaces,changed) "
+            "SELECT batch,'draft',?,coalesce(?,quotes),id,? FROM draft WHERE id=?",
+            (_body(body), json.dumps(quotes) if quotes else None, time.time(), number)).lastrowid
+        self._move_repeats(number, new)
+        # A split must also hold for the new version.
+        self.db.execute("UPDATE draft SET body=json_insert(body,'$.not_same[#]',?) WHERE EXISTS("
+                        "SELECT 1 FROM json_each(draft.body,'$.not_same') WHERE value=?)", (new, number))
+        return new
 
     # Plans of an older version (before D-043). There are no new ones.
     def open_plans(self) -> list[dict]:

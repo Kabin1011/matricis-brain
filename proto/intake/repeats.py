@@ -149,6 +149,8 @@ def _compare_repo(store: Store, repo: str, ask, result: Found) -> None:
         row, first = rows[key], rows[item["same_as"]]
         if first["number"] in row["draft"].get("not_same", []) or row["number"] in first["draft"].get("not_same", []):
             continue  # The owner split these two before.
+        if any(part["draft"]["same"].get("combined") for part in store.repeats(row["number"])):
+            continue  # A join keeps the new facts only, and this task has the work of more tasks (combine.py).
         if row["state"] != "draft":
             result.started.append(dict(item, first=first["id"]))
             continue

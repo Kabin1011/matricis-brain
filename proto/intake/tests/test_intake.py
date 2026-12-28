@@ -29,6 +29,7 @@ sys.path.insert(0, str(INTAKE))
 import agents  # noqa: E402
 import board  # noqa: E402
 import cards  # noqa: E402
+import combine  # noqa: E402
 import claude_cli  # noqa: E402
 import codex_cli  # noqa: E402
 import discover  # noqa: E402
@@ -919,6 +920,115 @@ class RepeatTests(Base):
         self.compare()
         self.assertEqual([item["key"] for item in self.ask.compared[-1]["requests"]], ["T-0002", "T-0003"])
 
+class CombineTests(Base):
+    """The owner puts small tasks into one, so that one session does all of them."""
+
+    def setUp(self):
+        super().setUp()
+        items = [self.store.add_item("sửa lỗi UI", PNG), self.store.add_item("", PNG)]
+        def ask(text):
+            return {"text": text, "blocking": False}
+        self.store.add_batch(items, "", [], [], [], [
+            (draft("Fix the name", what="The name is cut.", done_when=["The name shows."], questions=[ask("a?")], in_english=True,
+                   english_faults=[], unclear=[]), ["[the name]"]),
+            (draft("Fix the button", what="The button is too wide.", why="It looks bad.", done_when=["The button is small.", "The name shows."],
+                   questions=[ask("b?"), ask("c?")], important=True, in_english=True, english_faults=[], unclear=["x"]), ["[the button]"]),
+            (draft("Fix the line", what="The line starts with a dot.", done_when=["No dot."], questions=[], in_english=True,
+                   english_faults=[], unclear=[]), ["[the line]"])])
+
+    def states(self):
+        return [row["state"] for row in self.store.drafts() if row["state"] != "replaced"]
+
+    def test_one_task_has_the_work_of_all(self):
+        questions.give(self.store, "d1", 0, questions.OWN, "one")
+        questions.give(self.store, "d2", 1, questions.OWN, "three")
+        number, refused = combine.combine(self.store, 1, [2, 3])
+        row = self.store.draft(number)
+        self.assertEqual((refused, row["id"], row["draft"]["title"], row["draft"]["size"]), ("", "T-0001", "Fix the name (+2)", "medium"))
+        for words in ("The name is cut.", "Fix the button\nThe button is too wide.\nReason: It looks bad.", "The line starts with a dot."):
+            self.assertIn(words, row["draft"]["what"])
+        self.assertEqual(row["draft"]["done_when"], ["The name shows.", "The button is small.", "No dot."])
+        self.assertEqual([item["text"] for item in row["draft"]["questions"]], ["a?", "b?", "c?"])
+        self.assertEqual({at: answer["text"] for at, answer in questions.given(self.store, f"d{number}").items()}, {0: "one", 2: "three"})
+        self.assertEqual([row["number"] for row in self.store.open_drafts()], [number])
+        self.assertFalse(self.store.not_compared(), "no new call of a model")
+
+    def test_one_session_gets_everything(self):
+        number, _ = combine.combine(self.store, 1, [2, 3])
+        started = []
+        ask = FakeClaude()
+        with mock.patch.object(claude_cli, "find_claude", return_value="claude"):
+            handoff.open_task(self.store, pipeline.Config(self.store.folder), number, ask,
+                              start=lambda command, folder: started.append(command) or "session")
+        self.assertEqual(len(started), 1)
+        text = started[0][-1]
+        for words in ("No dot.", "The button is small.", "Words of the requester for T-0002, which is a part of this task", "[the line]"):
+            self.assertIn(words, text)
+        self.assertNotIn("came again", text)
+        self.assertEqual(text.count("Picture of the chat"), 2)
+        self.assertEqual((ask.wrote, self.states()), ([], ["duplicate", "duplicate", "working"]))
+
+    def test_split_gives_the_task_back(self):
+        number, _ = combine.combine(self.store, 1, [2])
+        number, _ = combine.combine(self.store, number, [3])
+        self.assertEqual(self.store.draft(number)["draft"]["title"], "Fix the name (+2)")
+        number, refused = combine.split(self.store, 2)
+        row = self.store.draft(number)["draft"]
+        self.assertEqual((refused, row["title"], row["size"]), ("", "Fix the name (+1)", "small"))
+        self.assertNotIn("button", row["what"])
+        self.assertEqual(row["done_when"], ["The name shows.", "No dot."], "the first task has this result too")
+        self.assertEqual((len(row["questions"]), row["unclear"]), (1, []))
+        number, _ = combine.split(self.store, 3)
+        first = self.store.draft(number)["draft"]
+        for key, value in self.store.draft(1)["draft"].items():
+            self.assertEqual(first[key], value, key)
+        self.assertEqual(self.states(), ["draft"] * 3)
+        self.assertNotIn("same", self.store.draft(2)["draft"])
+        ask = FakeClaude()
+        ask.same = [match("T-0003", "T-0001")]
+        self.assertEqual(repeats.compare_open(self.store, ask).joined, [], "the bot does not join them again")
+
+    def test_a_part_can_have_parts(self):
+        second, _ = combine.combine(self.store, 2, [3])
+        number, _ = combine.combine(self.store, 1, [second])
+        self.assertEqual({row["id"] for row in self.store.repeats(number)}, {"T-0002", "T-0003"})
+        self.assertEqual(combine.split(self.store, 3), (0, "closed"), "its first task is not open")
+        combine.split(self.store, second)
+        self.assertEqual(self.store.draft(second)["draft"]["title"], "Fix the button (+1)")
+        self.assertEqual([row["id"] for row in self.store.repeats(second)], ["T-0003"])
+
+    def test_refused(self):
+        self.store.start_work(3, "s", "small")
+        self.store.add_batch([], "", [], [], [], [(draft(repo="Other"), []), (draft(missing=["Time"]), [])])
+        for more, reason in (([3], "combine_closed"), ([1], "combine_closed"), ([4], "combine_closed"), ([], "combine_closed"),
+                             ([2, 5], "combine_missing")):
+            self.assertEqual(combine.combine(self.store, 1, more), (0, reason))
+        self.assertEqual(combine.combine(self.store, 9, [1]), (0, "combine_closed"))
+        self.assertEqual(self.states(), ["draft", "draft", "working", "draft", "draft"])
+
+    def test_no_split_after_a_new_text_or_in_a_session(self):
+        number, _ = combine.combine(self.store, 1, [2])
+        new = self.store.replace(number, {**self.store.draft(number)["draft"], "what": "New words."})
+        self.assertEqual(combine.split(self.store, 2), (0, "rewritten"))
+        self.store.start_work(new, "s", "small")
+        self.assertEqual(combine.split(self.store, 2), (0, "in_session"))
+
+    def test_a_form_keeps_its_text(self):
+        self.store.add_batch([], "", [], [], [], [(draft("Form", what="Summary: late", form={"kind": "bug", "values": {}}, missing=[]), ["late"])])
+        number, _ = combine.combine(self.store, 4, [1])
+        self.assertNotIn("form", self.store.draft(number)["draft"])
+        self.assertIn("Summary: late", self.store.draft(number)["draft"]["what"])
+        self.assertFalse(self.store.draft(number)["draft"]["in_english"], "the bot translates it before the session")
+
+    def test_the_bot_never_joins_a_combined_task_as_a_repeat(self):
+        self.store.add_batch([], "", [], [], [], [(draft(), []), (draft(), [])])
+        number, _ = combine.combine(self.store, 4, [5])
+        ask = FakeClaude()
+        ask.same = [match("T-0004", "T-0001"), match("T-0004", "T-0002", certain=False)]
+        found = repeats.compare_open(self.store, ask)
+        self.assertEqual((found.joined, found.possible, self.store.draft(number)["state"]), ([], [], "draft"))
+
+
 def shown(text):
     """Return the length that Telegram counts: without the tags."""
     return len(html.unescape(re.sub("<[^>]*>", "", text)))
@@ -1202,6 +1312,34 @@ class BotRepeatTests(BotBase):
         self.assertEqual(self.store.draft(3)["state"], "draft")
         self.assertIn("T-0003 ·", self.texts()[-1])
         self.assertNotIn("Đã được nhắc lại", self.texts("editMessageText")[-1])
+
+    def test_the_phone_combines_and_splits(self):
+        self.read_two_drafts()
+        self.press("card:d1")
+        self.bot.step()
+        self.assertIn("with:1", self.last_keys())
+        self.press("with:1")
+        self.bot.step()
+        self.assertIn("combine:1:2", self.last_keys())
+        self.assertNotIn("combine:1:all", self.last_keys(), "two tasks need one button only")
+        for _ in range(2):  # The second press has no effect.
+            self.press("combine:1:2")
+            self.bot.step()
+        self.assertEqual([row["state"] for row in self.store.drafts()], ["replaced", "duplicate", "draft"])
+        self.assertTrue(any("Đã gộp vào task này" in text for text in self.texts()))
+        self.assertIn("Không gộp được", self.texts()[-1])
+        self.press("split:2")
+        self.bot.step()
+        self.assertEqual([row["id"] for row in self.store.open_drafts()], ["T-0002", "T-0001"])
+
+    def test_the_phone_and_the_app_combine_all(self):
+        self.read_two_drafts()
+        self.store.add_batch([], "", [], [], [], [(draft(repo=self.store.draft(1)["draft"].get("repo", "")), [])])
+        self.bot.order(json.dumps({"id": "a", "do": "combine", "number": 1, "task": "T-0001", "note": "T-0002 T-0003"}))
+        self.assertEqual(json.loads(self.store.get("replies"))[-1]["result"], "done")
+        self.assertEqual([row["id"] for row in self.store.open_drafts()], ["T-0001"])
+        self.bot.order(json.dumps({"id": "b", "do": "combine", "number": 1, "task": "T-0001", "note": "T-0002"}))
+        self.assertEqual(json.loads(self.store.get("replies"))[-1]["result"], "combine_closed")
 
     def test_bot_joins_the_old_repeats(self):
         self.read_two_drafts()
