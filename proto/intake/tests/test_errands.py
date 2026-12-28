@@ -222,7 +222,7 @@ class DeskTests(ErrandBase):
 
     def submitted(self, data, **message):
         """Press a button below a form that the receiver sent."""
-        message = message or {"document": {"file_id": "p", "file_name": "request.zip"}, "caption": "Yêu cầu mới từ form:\n\n" + BUG_FORM[:90]}
+        message = message or {"document": {"file_id": "p", "file_name": "request.zip"}, "caption": "Yêu cầu mới từ form:\n\nBug report: Đồng hồ bị trễ\n\n" + BUG_FORM[:90]}
         self.press(data)
         self.state["updates"][-1]["callback_query"]["message"] = {"message_id": 50, **message}
         self.bot.step()

@@ -7,7 +7,7 @@ Date: 28 December 2026. Decision: D-060. Code: `proto/receiver`, `proto/intake/f
 
 1. The requester opens the private link, fills in the form, adds files and selects "Submit".
 2. The page sends one package (`.zip`) to the receiver. The receiver sends it to the owner in Telegram.
-3. The owner sees the start of the form, the package, and the buttons "Accept" and "Reject".
+3. The owner sees the type and the summary, then the start of the form, the package, and the buttons "Accept" and "Reject".
 4. "Accept" puts the form in the inbox. The bot asks for the repository, and the usual intake starts. "Reject" makes no task.
 
 | Case | Result |

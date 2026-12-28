@@ -116,7 +116,10 @@ async function submit() {
   status("The page sends the form. Do not close it");
   let result = 0;
   try {
-    const headers = {"X-Code": code, "X-Preview": encodeURIComponent([...form.text()].slice(0, 900).join(""))};
+    // The owner sees the start of this text in the notification, so the summary comes first.
+    const summary = [...(form.values[form.kind].summary || "no summary").trim()].slice(0, 200).join("");
+    const preview = [...`${FORMS[form.kind].name}: ${summary}\n\n${form.text()}`].slice(0, 900).join("");
+    const headers = {"X-Code": code, "X-Preview": encodeURIComponent(preview)};
     result = (await fetch(RECEIVER, {method: "POST", headers, body: await form.package()})).status;
   } catch {}
   busy = $("send").disabled = $("anyway").disabled = false;
