@@ -502,7 +502,7 @@ class Bot:
             if not refused:
                 self._list_repos()
             return
-        if action in SLOW + ("inbox", "move", "choose", "go", "web", "notion", "clear", "forms", "todraft", "qsend", "qsendall", "talkweb", "talkfix") + NEXT_WORK:
+        if action in SLOW + ("inbox", "move", "choose", "go", "web", "notion", "clear", "forms", "formyes", "formno", "todraft", "qsend", "qsendall", "talkweb", "talkfix") + NEXT_WORK:
             self._reply(query)  # Answer first. Telegram shows an error on the phone when the answer comes late.
         if action == "inbox":
             self._read(value)
@@ -521,9 +521,12 @@ class Bot:
         elif action == "clear":
             self._clear()
         elif action == "forms":
-            self._send(cards.FORM_LINK.format(url=self._form_url) if self._form_url else cards.FORM_TEXT)
+            text = cards.FORM_SUBMIT if "#" in self._form_url else cards.FORM_LINK if self._form_url else cards.FORM_TEXT
+            self._send(text.format(url=self._form_url))
             for kind in forms.FIELDS:
                 self._send(forms.blank(kind))
+        elif action in ("formyes", "formno"):
+            self._submitted(query.get("message", {}), action == "formyes")
         elif action == "todraft":
             self._answer_of_inbox(int(value))
         elif action == "qsend":
@@ -567,6 +570,28 @@ class Bot:
                     raise
         if text:
             self._send(text)
+
+    def _submitted(self, message: dict, accept: bool) -> None:
+        """Take a form that the receiver sent (proto/receiver) in the inbox, or refuse it. No model reads it before."""
+        number = -message.get("message_id", 0)  # The key of the form in the inbox. The number of an update is never negative.
+        if self.store.has_item(number):
+            self._send(cards.CLOSED)  # This is a second press.
+            return
+        if accept and not message.get("document"):
+            self._send(cards.FORM_TOO_OLD)
+            return
+        if accept:
+            try:
+                self._keep_message(message, number)
+            except TelegramError as error:
+                self._send(cards.NOT_LOADED if error.permanent else cards.FORM_AGAIN)
+                return
+        text = message.get("caption", "")
+        with contextlib.suppress(TelegramError):  # Without a keyboard in this request, the buttons go away.
+            self.api.call("editMessageCaption", chat_id=self.owner, message_id=message.get("message_id", 0),
+                          caption=f"{cards.FORM_ACCEPTED if accept else cards.FORM_REJECTED}\n\n{text}"[:cards.CAPTION])
+        if accept and self.desk.many():
+            self.desk.offer()
 
     # Messages that are not a new task
     def _clear(self) -> str:

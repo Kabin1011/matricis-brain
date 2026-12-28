@@ -65,6 +65,8 @@ def load(api, message: dict) -> tuple[str, bytes | None, list[tuple[str, bytes]]
         return text, None, []
     name, data = " ".join(document.get("file_name", "").split()) or "file", api.download(document["file_id"])
     if name.lower().endswith(".zip") and (package := forms.unpack(data)):
+        if forms.parse(text)[0]:
+            text = ""  # The receiver puts the start of the same form below the package.
         return f"{text}\n{package[0]}".strip(), None, package[1]
     words = data.decode("utf-8", errors="replace") if name.lower().endswith(TEXT_FILES) and len(data) <= LONGEST_FILE else ""
     return f"{text}\n{file_mark(name)}\n{words}".strip(), None, [(name, data)]

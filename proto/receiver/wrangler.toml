@@ -1,0 +1,9 @@
+# The receiver of the forms, a Cloudflare Worker in the free plan. See docs/milestones/I7-submit-the-form.md.
+# BOT_TOKEN, OWNER and CODE are secrets. Set them with `wrangler secret put`. Do not write them in a file.
+name = "matricis-forms"
+main = "worker.js"
+compatibility_date = "2026-08-01"
+workers_dev = true
+
+[vars]
+PAGE = "https://kabin1011.github.io"

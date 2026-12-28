@@ -15,6 +15,7 @@ import board
 import notion
 import questions as open_questions
 
+CAPTION = 1024  # Telegram limit for the text below a file.
 LIMIT = 4096  # Telegram limit for one message, after the HTML is parsed.
 STATE = {"working": "ĐANG MỞ TRONG CLAUDE CODE", "done": "ĐÃ XONG", "approved": "ĐÃ LƯU", "rejected": "ĐÃ BỎ", "replaced": "ĐÃ THAY BẰNG BẢN MỚI", "duplicate": "ĐÃ GỘP"}
 TYPE = {"bug": "Lỗi", "change": "Thay đổi", "investigate": "Cần điều tra", "question": "Câu hỏi"}
@@ -92,6 +93,13 @@ TELL_BOSS = "Tin để gửi sếp (chạm để copy):"
 FORM_LINK = ("Gửi link này cho sếp, chọn loại rồi điền:\n{url}\n\nCó ảnh hay file thì trang gói tất cả thành một file .zip. "
              "Sếp gửi file đó cho bạn, bạn chuyển nguyên file vào đây.\n\n"
              "Nếu sếp không muốn mở link, gửi một trong hai mẫu dưới. Ảnh và file thì gửi ngay sau mẫu.")
+FORM_SUBMIT = ("Gửi link này cho sếp, và chỉ cho sếp, vì ai có link cũng gửi được yêu cầu cho bạn:\n{url}\n\n"
+               "Sếp điền xong bấm Submit. Yêu cầu đến đây kèm nút Accept, và tôi chỉ tạo task khi bạn bấm nút đó.\n\n"
+               "Nếu sếp không muốn mở link, gửi một trong hai mẫu dưới. Ảnh và file thì gửi ngay sau mẫu.")
+FORM_ACCEPTED = "Đã nhận yêu cầu này."
+FORM_REJECTED = "Đã từ chối. Không có task nào được tạo."
+FORM_AGAIN = "Tôi chưa tải được file này vì mất kết nối. Bạn bấm Accept lại sau ít phút."
+FORM_TOO_OLD = "Telegram không đưa lại cho tôi file này nữa. Bạn chuyển tiếp chính tin có file đó vào đây, tôi sẽ đọc."
 FORM_TEXT = "Gửi một trong hai mẫu dưới cho sếp. Cột có (*) là bắt buộc. Ảnh và file thì gửi ngay sau mẫu."
 MISSING = "Còn thiếu cột, nên chưa duyệt được. Trả lời thẻ này theo dạng \"Tên cột: nội dung\"."
 NO_QUESTIONS = "Không có câu hỏi nào."
