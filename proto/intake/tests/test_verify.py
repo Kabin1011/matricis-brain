@@ -79,6 +79,59 @@ class CheckBase(test_intake.Base):
 
 
 class CheckTests(CheckBase):
+    def test_check_without_a_record_needs_no_live_author(self):
+        number = self.add()
+        row = self.store.draft(number)
+        self.results = [result("not met"), result("cannot tell"), result()]
+        notices = []
+        self.checker._notify = notices.append
+        self.assertTrue(verify.request_check(self.store, row, self.now))
+        self.assertFalse(verify.request_check(self.store, row, self.now), "an old card")
+        self.assertFalse(verify.request_check(self.store, self.store.draft(number), self.now))
+        first = self.check(number)
+        self.assertEqual((first["state"], self.told, notices), ("failed", [], [number]))
+        self.assertNotIn("commits", first)
+        self.assertIn("current files", self.calls[0]["text"])
+        self.assertIn("1. The clock is new", self.calls[0]["text"])
+        self.assertNotIn("git diff", self.calls[0]["text"])
+        self.assertTrue(verify.request_check(self.store, self.store.draft(number), self.now))
+        self.assertIn("not confirmed", self.check(number)["summary"])
+        self.write(number)
+        self.assertFalse(verify.request_check(self.store, self.store.draft(number), self.now))
+        self.assertEqual(self.check(number)["commits"], 1, "the work record takes priority")
+        self.assertEqual(self.store.draft(number)["state"], "working")
+
+    def test_return_to_work_waits_for_a_new_record(self):
+        number, self.results = self.add(), [result(), result()]
+        self.write(number)
+        old = self.check(number)
+        self.assertTrue(self.store.return_to_work(number, old, "Change the date."))
+        self.assertEqual(self.check(number), {})
+        self.write(number)
+        self.assertEqual(self.check(number)["state"], "passed")
+        self.assertEqual(len(self.calls), 2)
+        self.assertIn("Change the date.", self.calls[1]["text"])
+
+    def test_an_old_record_stays_inactive_after_two_change_requests(self):
+        number, self.results = self.add(), [result(), result()]
+        self.write(number)
+        self.assertTrue(self.store.return_to_work(number, self.check(number), "Change the date."))
+        self.assertTrue(verify.request_check(self.store, self.store.draft(number), self.now))
+        manual = self.check(number)
+        self.assertTrue(manual["manual"])
+        self.assertTrue(self.store.return_to_work(number, manual, "Change the time."))
+        self.assertEqual(self.check(number), {})
+        self.assertEqual(len(self.calls), 2)
+
+    def test_retry_uses_the_record_after_a_check_error(self):
+        number = self.add()
+        self.write(number)
+        self.results = [claude_cli.ClaudeError("Stopped"), result()]
+        self.assertEqual(self.check(number)["state"], "error")
+        self.assertTrue(verify.request_check(self.store, self.store.draft(number), self.now))
+        self.assertEqual(self.check(number)["commits"], 1)
+        self.assertFalse(verify.request_check(self.store, self.store.draft(number), self.now))
+
     def test_a_good_work_passes_and_the_check_gets_no_words_of_the_author(self):
         number, self.results = self.add(), [result("met", "cannot tell")]
         self.assertEqual(self.check(number), {}, "the author did not finish")
@@ -327,6 +380,9 @@ class SessionTests(CheckBase):
     def test_the_command_cannot_push_and_reaches_no_connector(self):
         with mock.patch.object(claude_cli, "find_claude", return_value="claude"):
             line = verify.command("s", Path("servers.json"), "Read(//x/**)")
+            manual = verify.command("s", None, "Read(//x/**)", manual=True)
+        self.assertEqual(manual[manual.index("--tools") + 1], "Read,Glob,Grep")
+        self.assertNotIn("--mcp-config", manual)
         self.assertIn("Bash(git push *)", line[line.index("--disallowedTools") + 1])
         self.assertIn("--strict-mcp-config", line)
         self.assertEqual(line[line.index("--permission-mode") + 1], "auto")

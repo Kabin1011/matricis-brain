@@ -117,6 +117,7 @@ pub fn page_order(text: &str) -> Option<PageOrder> {
     let order: Value = serde_json::from_str(text).ok()?;
     let id = order["id"].as_str()?;
     let action = order["do"].as_str()?;
+    let provider = order["provider"].as_str().unwrap_or("");
     let number = order["number"].as_i64().unwrap_or(0);
     let task = order["task"].as_str().unwrap_or("");
     let note = order["note"].as_str().unwrap_or("");
@@ -144,15 +145,32 @@ pub fn page_order(text: &str) -> Option<PageOrder> {
         Some(_) => return None,
     };
     let question = match action {
+        action if action.starts_with("agent_") => {
+            if !matches!(provider, "codex" | "claude") || number <= 0 {
+                return None;
+            }
+            match action {
+                "agent_approve" | "agent_change" if good_ask(ask) && (action == "agent_approve" || !note.trim().is_empty()) =>
+                    Some(format!("Allow {provider} to edit files for {task}?\n\nThe agent can change files in the repository during Work. Codex can also run local commands.")),
+                "agent_plan" => Some(format!("Start a read-only plan for {task} with {provider}?\n\nThe agent receives task details and recent conversation context. This replaces any idle background session for this task.")),
+                "agent_chat" if !note.trim().is_empty() => None,
+                "agent_stop" if good_ask(ask) => None,
+                "agent_review" | "agent_reopen" => None,
+                _ => return None,
+            }
+        }
         "open" => Some(format!(
-            "Do you want to open {task} in Claude Code?\n\nThis starts a session in a new window. It works in your folder of the repository. It shows you a plan first, and changes no file before you approve it."
+            "Start or resume {task} in Claude Code?\n\nThe session runs in the background in your repository. A new session asks you to approve the plan before it changes files. You can answer in Matricis or Telegram."
         )),
         "write" => Some(format!(
             "Do you want to write the changes of {task} to Notion?\n\nThe page shows each change. The bot writes these changes only."
         )),
-        "reject" | "done" | "join" | "split" | "correct" => None,
         // The note has the ids of the tasks that go into this one. The owner can split them again.
         "combine" if !note.trim().is_empty() => None,
+        "revise" if !note.trim().is_empty() && good_ask(ask) => Some(format!(
+            "Return {task} to Work?\n\nClaude Code can change files in the approved session. If it needs a new session, it will ask you to approve a new plan."
+        )),
+        "reject" | "done" | "check" | "join" | "split" | "correct" => None,
         "errand" | "refuse" | "again" | "totask" | "tonotion" => None,
         // The bot refuses "go" for a session and for a change in Notion. They need the questions above.
         "go" => None,
@@ -190,7 +208,10 @@ pub fn page_order(text: &str) -> Option<PageOrder> {
     {
         return None;
     }
-    let line = json!({"id": id, "do": action, "number": number, "task": task, "note": note, "repo": repo, "kind": kind, "ask": ask, "answers": order["answers"], "asked": order["asked"], "package": package.is_some()});
+    let mut line = json!({"id": id, "do": action, "number": number, "task": task, "note": note, "repo": repo, "kind": kind, "ask": ask, "answers": order["answers"], "asked": order["asked"], "package": package.is_some()});
+    if action.starts_with("agent_") {
+        line["provider"] = json!(provider);
+    }
     Some(PageOrder {
         id: id.to_owned(),
         line: line.to_string(),
@@ -423,7 +444,7 @@ fn read_state(target: &daemon::Target, paused: bool) -> State {
             state.waiting = tasks["tasks"].as_array().map_or(0, |tasks| {
                 tasks.iter().filter(|t| t["column"] == "waiting").count()
             });
-            state.busy = tasks["bot"]["work"].is_object();
+            state.busy = matricis_cli::setup::busy(&tasks);
             state.problem = problem(&tasks, &page, paused);
         }
         (Err(error), _) | (_, Err(error)) => state.problem = Some(error),
@@ -777,6 +798,40 @@ mod tests {
     }
 
     #[test]
+    fn the_agent_requires_a_known_provider_and_an_approval() {
+        let order = |action: &str, provider: &str, ask: &str| {
+            page_order(&json!({
+            "id":"a","do":action,"provider":provider,"ask":ask,"number":1,"task":"T-0001","note":"Hello"
+        }).to_string())
+        };
+        assert!(order("agent_approve", "claude", "").is_none());
+        assert!(order("agent_chat", "unknown", "").is_none());
+        assert!(order("agent_approve", "codex", "4")
+            .unwrap()
+            .question
+            .is_some());
+        assert!(order("agent_chat", "claude", "")
+            .unwrap()
+            .line
+            .contains("claude"));
+    }
+
+    #[test]
+    fn a_change_request_needs_a_check_and_a_note() {
+        let order = |ask: &str, note: &str| {
+            page_order(
+                &json!({"id":"k","do":"revise","number":3,"task":"T-0003","ask":ask,"note":note})
+                    .to_string(),
+            )
+        };
+        assert!(order("", "Fix the date").is_none());
+        assert!(order("check-1", " ").is_none());
+        let request = order("check-1", "Fix the date").unwrap();
+        assert!(request.question.unwrap().contains("T-0003"));
+        assert!(request.line.contains("check-1"));
+    }
+
+    #[test]
     fn a_session_and_a_change_in_notion_need_a_second_answer() {
         let order = |action: &str, task: &str, id: &str| {
             page_order(&json!({"id": id, "do": action, "number": 3, "task": task}).to_string())
@@ -791,6 +846,8 @@ mod tests {
         let both =
             json!({"id": "a", "do": "combine", "number": 3, "task": "T-0002", "note": "T-0003"});
         assert_eq!(page_order(&both.to_string()).unwrap().question, None);
+        assert_eq!(order("check", "T-0002", "a").unwrap().question, None);
+        assert!(order("check", "R-0002", "a").is_none());
         for (action, task, id) in [
             ("forever", "T-0002", "a"),
             ("build", "T-0002", "a"),

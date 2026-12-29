@@ -307,7 +307,7 @@ def _stages(size: str, folder: Path) -> list[str]:
     return ["--model", MODELS[size], *(["--agents", json.dumps(AGENTS)] if large else []), "--append-system-prompt", rules]
 
 
-def open_task(store: Store, config, number: int, ask, say=lambda text: None, start=None) -> bool:
+def open_task(store: Store, config, number: int, ask, say=lambda text: None, start=None, *, changes="") -> bool:
     """Open the session of a task, or open it again. Return False when the task cannot open or has an empty field."""
     row, start = store.draft(number), start or _start
     if row is None or not board.can_open(row) or row["draft"].get("missing"):
@@ -343,6 +343,8 @@ def open_task(store: Store, config, number: int, ask, say=lambda text: None, sta
     others = [other["id"] for other in store.open_drafts() if other["state"] == "working" and other["draft"].get("repo") == row["draft"].get("repo")]
     rules = RULES.format(id=row["id"]) + (SHARED.format(ids=", ".join(others)) if others else "")
     text = f"{rules}\n\n{task_text(row, repeats, task, warnings, files)}"
+    if changes:
+        text += "\n\nThe owner requests these changes after the last check:\n" + changes
     path = folder / "task.md"
     path.write_text(text, encoding="utf-8")
     if len(text) > LONGEST_TEXT:

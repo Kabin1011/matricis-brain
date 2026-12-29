@@ -8,7 +8,7 @@
 //! - The bot can be older than this program. A missing file or a missing `errand` table is not an error.
 
 use crate::asks::{Order, Task};
-use crate::sessions::{Doing, Now};
+use crate::sessions::{Doing, Now, Stage};
 use rusqlite::{Connection, OpenFlags, OptionalExtension};
 use serde_json::{json, Value};
 use std::path::Path;
@@ -330,7 +330,8 @@ pub fn waiting(folder: &Path, look: &Look) -> Result<Value, String> {
         // The bot looks if a session takes its message.
         if now.ask.is_some() || now.message.is_some() {
             found.push(json!({"number": draft.number, "id": task_id(&conn, draft.number)?, "title": draft.body["title"],
-                "repo": draft.body["repo"], "verify": draft.body["verify"], "session": now.view()}));
+                "repo": draft.body["repo"], "verify": draft.body["verify"], "session": now.view(),
+                "can_check": can_check(&draft, Some(&now))}));
         }
     }
     Ok(json!(found))
@@ -376,6 +377,7 @@ fn bot(folder: &Path, conn: Option<&Connection>) -> Result<Value, String> {
         "telegram": read("telegram")? != "off",
         "replies": parse(read("replies")?),
         "repos": parse(read("repos")?),
+        "providers": parse(read("providers")?),
         "repo_info": parse(read("repo_info")?),
         // Number of messages for which the bot does not know the repository.
         "inbox": read("inbox")?.parse().unwrap_or(0),
@@ -389,6 +391,7 @@ fn step_text(step: &str) -> &'static str {
     match step {
         "english" => "The bot writes the task in English, then opens Claude Code.",
         "open" => "The bot opens Claude Code.",
+        "changes" => "The bot sends your change request to Claude Code.",
         "research_web" => "The bot searches and reads the web.",
         "notion" => "The bot reads Notion and prepares the changes.",
         "write" => "The bot writes the approved changes to Notion.",
@@ -471,6 +474,11 @@ fn next_step(verify: &Value) -> Option<String> {
     match verify["state"].as_str()? {
         "failed" => return Some("The independent check found faults.".into()),
         "runs" => return None,
+        "error" if !verify["again"].is_null() => return Some("The check waits for quota.".into()),
+        "error" if !pushes => return Some("The check stopped. Read the error.".into()),
+        "passed" if verify["manual"] == true => {
+            return Some("Review the check of the current files.".into());
+        }
         "passed" if pushes => {
             // The check found no fault, but it can leave points without a proof.
             let points = items(&verify["items"]);
@@ -487,6 +495,9 @@ fn next_step(verify: &Value) -> Option<String> {
         _ => {}
     }
     if verify["commits"] == 0 && verify["waits"].as_array().is_some_and(Vec::is_empty) {
+        if items(&verify["items"]).iter().any(|p| p["result"] != "met") {
+            return Some("Review the points that the check could not confirm.".into());
+        }
         return Some("Nothing is open. Look at the result, then select Done.".into());
     }
     let action = items(&verify["waits"]).first()?;
@@ -521,6 +532,25 @@ fn quiet_minutes(draft: &Draft, now: Option<&Now>) -> i64 {
     (chrono::Utc::now().timestamp() - last) / 60
 }
 
+// A check can use the current files if the author left no record. Never skip a plan or a question.
+fn can_check(draft: &Draft, now: Option<&Now>) -> bool {
+    let check = &draft.body["verify"];
+    let idle = match now {
+        Some(now) => {
+            matches!(now.doing, Doing::Waits | Doing::Closed)
+                && now.stage == Some(Stage::Code)
+                && now.message.is_none()
+                && now.ask.as_ref().is_none_or(|ask| ask["kind"] == "report")
+        }
+        None => check["manual"] == true,
+    };
+    draft.state == "working"
+        && idle
+        && (check.is_null()
+            || (check["state"] == "error" && check["again"].is_null())
+            || (check["manual"] == true && check["state"] != "runs" && check["again"].is_null()))
+}
+
 fn summary(id: &str, draft: &Draft, bot: &Value, look: &Look) -> Value {
     let now = (draft.state == "working")
         .then_some(&draft.body["session"])
@@ -528,8 +558,76 @@ fn summary(id: &str, draft: &Draft, bot: &Value, look: &Look) -> Value {
         .and_then(look);
     let work = &bot["work"];
     let step = work["step"].as_str().filter(|_| work["id"] == json!(id));
+    let live = &draft.body["live"];
+    let can_check = step.is_none()
+        && if live.is_object() {
+            draft.state == "working" && live["stage"] == "code" && live["busy"] != true
+        } else {
+            can_check(draft, now.as_ref())
+        };
     let (column, note) = match step {
         Some(step) => ("working", step_text(step).to_owned()),
+        None if draft.state == "draft"
+            && live.is_null()
+            && !items(&bot["providers"]).is_empty()
+            && items(&draft.body["missing"]).is_empty()
+            && items(&draft.body["questions"]).is_empty() =>
+        {
+            ("waiting", "Discuss the request or start a plan.".into())
+        }
+        None if live.is_object() && matches!(draft.state.as_str(), "draft" | "working") => {
+            let provider = if live["provider"] == "codex" {
+                "Codex"
+            } else {
+                "Claude"
+            };
+            if live["busy"] == true {
+                (
+                    "working",
+                    if live["busy_kind"] == "review" {
+                        "An independent check is in progress.".into()
+                    } else {
+                        format!("{provider} is working.")
+                    },
+                )
+            } else if let Some(error) = live["error"].as_str().filter(|s| !s.is_empty()) {
+                ("waiting", error.to_owned())
+            } else if live["stage"] == "plan" {
+                ("waiting", "Review the plan or send a message.".into())
+            } else if live["stage"] == "intake" {
+                ("waiting", "Discuss the request or start a plan.".into())
+            } else {
+                (
+                    "waiting",
+                    next_step(&draft.body["verify"]).unwrap_or_else(|| {
+                        format!("{provider} replied. Continue the work or start a check.")
+                    }),
+                )
+            }
+        }
+        None if can_check
+            && draft.body["verify"].is_null()
+            && draft.body["previous_check"].is_object() =>
+        {
+            (
+                "waiting",
+                "Changes requested. Review the new work before you check again.".into(),
+            )
+        }
+        None if can_check && draft.body["verify"].is_null() => (
+            "waiting",
+            "No work record. You can start an independent check.".into(),
+        ),
+        None if now.is_none()
+            && draft.state == "working"
+            && draft.body["verify"]["manual"] == true
+            && !checks(draft, None) =>
+        {
+            (
+                "waiting",
+                next_step(&draft.body["verify"]).unwrap_or_default(),
+            )
+        }
         None => place(draft, now.as_ref()),
     };
     json!({
@@ -548,6 +646,8 @@ fn summary(id: &str, draft: &Draft, bot: &Value, look: &Look) -> Value {
         "size": draft.body["size"],
         "session": now.map(|now| now.view()),
         "verify": draft.body["verify"],
+        "can_check": can_check,
+        "live": live,
         "changed": draft.changed,
     })
 }
@@ -595,4 +695,39 @@ pub fn detail(folder: &Path, number: i64, look: &Look) -> Result<Option<Value>, 
     }
     view["repeats"] = json!(repeats(&conn, number)?);
     Ok(Some(view))
+}
+
+/// Return the most recent agent turns. Never return intake messages or provider thread IDs.
+pub fn conversation(folder: &Path, number: i64, since: f64) -> Result<Vec<Value>, String> {
+    let Some(conn) = open(folder)? else {
+        return Ok(vec![]);
+    };
+    if !has_table(&conn, "conversation")? {
+        return Ok(vec![]);
+    }
+    let Some(draft) = drafts(&conn, Some(number))?.pop() else {
+        return Ok(vec![]);
+    };
+    let id = task_id(&conn, number)?;
+    let repo = draft.body["repo"].as_str().unwrap_or("");
+    let mut stmt = conn
+        .prepare(
+            "SELECT id,provider,kind,message,answer,state,activity,changed FROM conversation
+        WHERE task=?1 AND repo=?2 AND changed>?3 ORDER BY id DESC LIMIT 60",
+        )
+        .map_err(text_error)?;
+    let mut turns = stmt
+        .query_map((&id, repo, since), |row| {
+            Ok(
+                json!({"id": row.get::<_,i64>(0)?, "provider": row.get::<_,String>(1)?,
+            "kind": row.get::<_,String>(2)?, "message": row.get::<_,String>(3)?,
+            "answer": row.get::<_,String>(4)?, "state": row.get::<_,String>(5)?,
+            "activity": row.get::<_,String>(6)?, "changed": row.get::<_,f64>(7)?}),
+            )
+        })
+        .map_err(text_error)?
+        .collect::<Result<Vec<_>, _>>()
+        .map_err(text_error)?;
+    turns.reverse();
+    Ok(turns)
 }

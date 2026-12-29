@@ -195,6 +195,18 @@ class SessionsTest(unittest.TestCase):
         self.assertIn("Allow", self.last()[1])
         self.assertNotIn(cards.CHECK_STATE["runs"], self.last()[0])
 
+    def test_a_manual_check_never_offers_a_push(self):
+        report = ask("1", "report", "No record.")
+        self.show(waits(report, can_check=True))
+        self.assertEqual(self.last()[1]["Start check"], "check:2")
+        self.assertNotIn("Ask for update", self.last()[1])
+        self.show(waits(report, verify={"state": "runs", "manual": True}))
+        self.assertNotIn("Done", self.last()[1])
+        self.show(waits(report, can_check=True, verify={"state": "passed", "manual": True}))
+        self.assertNotIn("Push", self.last()[1])
+        self.assertIn("Request changes", self.last()[1])
+        self.assertIn("Done", self.last()[1])
+
     def test_owner_reads_the_report_and_says_the_next_thing(self):
         report = ask("1", "report", "All done.")
         self.show(waits(report, verify={"state": "runs"}), waits(ask("2", "report", ""), 3))
@@ -202,21 +214,21 @@ class SessionsTest(unittest.TestCase):
         self.show(waits(report))
         self.assertIn(cards.NO_COMMIT, self.last()[0])
         self.assertIn("ĐỌC BÁO CÁO RỒI QUYẾT ĐỊNH", self.last()[0])
-        self.assertIn("Check again", self.last()[1], "a session without a record can look again")
+        self.assertIn("Ask for update", self.last()[1], "a session without a record can look again")
         self.assertIn("done:2", self.last()[1].values())
         for verify in (None, {"state": "passed", "commits": 0}):
             self.show(waits(report, verify=verify))
             self.assertNotIn("Push", self.last()[1])
             self.assertEqual(self.phone.button(self.store, "1:push"), "closed", "there is nothing to push")
         self.assertIn("XEM KẾT QUẢ RỒI BẤM DONE", self.last()[0])
-        self.assertNotIn("Check again", self.last()[1])
+        self.assertNotIn("Ask for update", self.last()[1])
         self.show(waits(report, stage="plan"))
-        self.assertNotIn("Check again", self.last()[1])
+        self.assertNotIn("Ask for update", self.last()[1])
         self.assertNotIn("blockquote", self.last()[0], "the plan has no approval, so no step is known")
         action = {"who": "Owner", "what": "Run the migration <b>", "seen": "The table has rows"}
         self.show(waits(report, verify={"state": "passed", "code": True, "commits": 1, "waits": [action]}))
         self.assertIn("1. Owner: Run the migration &lt;b&gt;", self.last()[0], "a task can need a push and an action")
-        self.assertNotIn("Check again", self.last()[1])
+        self.assertNotIn("Ask for update", self.last()[1])
         self.assertEqual(self.phone.button(self.store, "1:again"), "closed")
         self.press("Push")
         self.assertEqual(self.orders(), [("1", {"do": "say", "text": "The owner says: " + sessions.PUSH})])
@@ -240,7 +252,7 @@ class SessionsTest(unittest.TestCase):
         self.assertIn("VIỆC CẦN LÀM BÂY GIỜ", step)
         self.assertIn("1. Add credits\n<i>Xong khi: The log has no 429</i>", step)
         self.assertNotIn("Add credits", rest, "the card says it one time")
-        self.press("Check again")
+        self.press("Ask for update")
         self.assertEqual(self.orders(), [("1", {"do": "say", "text": "The owner says: " + sessions.AGAIN})])
 
     def test_the_page_says_the_same_words_as_the_bot(self):

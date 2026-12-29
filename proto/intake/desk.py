@@ -105,6 +105,8 @@ class Desk:
                     self._quietly("answerCallbackQuery", callback_query_id=query["id"], text=cards.later(work))
                     query["answered"] = True
                 kept.append(update)
+            elif (revision := self._revision_reply(message)):
+                kept.append({**update, "revision": revision})
             elif not self._answer_now(message, update["update_id"]):
                 kept.append(update)
                 asks = asks or (content(message) != "" and not self._answers_a_card(message))
@@ -112,7 +114,7 @@ class Desk:
         if asks and self.many():
             self.offer()
 
-    BUTTONS = {"card": "_show", "list": "_turn", "q": "_question", "qpick": "_pick", "qtype": "_type", "qcopy": "_copy",
+    BUTTONS = {"card": "_show", "list": "_turn", "revise": "_revise", "q": "_question", "qpick": "_pick", "qtype": "_type", "qcopy": "_copy",
                "qlist": "_list_questions", "qall": "_type_all", "qreview": "review", "talkrest": "_rest",
                "talk": "_ask_inbox", "talkagain": "_ask_again", "talkrepo": "_ask_repo", "talktask": "_to_inbox", "s": "_session", "with": "_combine_with"}
 
@@ -151,6 +153,8 @@ class Desk:
                 return True
         elif card and (row := self.store.talk_by_card(card)):
             self._ask(text, message, update_id, sure=True, after=row["number"])
+        elif card and (row := self.store.by_card(card)) and row["state"] == "working" and row["draft"].get("live"):
+            return False
         elif card and self_made and talk.is_question(text) and (key := self._key_of_card(card)):
             row = board.find(self.store, key)
             self._ask(text, message, update_id, sure=True, about=row["id"], key=key, change=board.is_open(row))
@@ -213,7 +217,7 @@ class Desk:
 
     def _count(self) -> int:
         """Return the number of messages in the inbox, with the ones that the bot did not take yet."""
-        new = [update["message"] for update in self.store.news() if "message" in update and self.mine(update)]
+        new = [update["message"] for update in self.store.news() if "message" in update and "revision" not in update and self.mine(update)]
         return self.store.waiting_count() + sum(
             content(message) != "" and not self._answers_a_card(message) for message in new)
 
@@ -307,6 +311,26 @@ class Desk:
         self._expect({"for": "answer", "key": key, "index": int(index)})
         self._send(cards.TYPE_ANSWER)
 
+    def _revise(self, value: str, _card: int) -> None:
+        number, _, token = value.partition(":")
+        row = self.store.draft(int(number)) if number.isdigit() else None
+        if not row or row["state"] != "working" or not token or cards.check_key(row["draft"].get("verify") or {}) != token:
+            self._send(cards.REFUSED["stale_check"])
+            return
+        sent = self._send(f"{row['id']} · Reply with the changes you want. The task will return to Work.",
+                          reply_markup={"force_reply": True, "selective": True})
+        if sent:
+            prompts = json.loads(self.store.get("revision_prompts") or "{}")
+            prompts[str(sent["message_id"])] = value
+            self.store.set("revision_prompts", json.dumps(dict(list(prompts.items())[-30:])))
+
+    def _revision_reply(self, message: dict) -> str:
+        """Only an explicit reply can send a change request to this task."""
+        card = message.get("reply_to_message", {}).get("message_id")
+        if not card or "forward_origin" in message or not message.get("text", "").strip():
+            return ""
+        return json.loads(self.store.get("revision_prompts") or "{}").get(str(card), "")
+
     def _session(self, value: str, _card: int) -> None:
         """Use a button on the card of a session."""
         result = self._phone.button(self.store, value) if self._phone else "closed"
@@ -377,7 +401,7 @@ class Desk:
     def _ask_inbox(self, value: str, _card: int) -> None:
         """Take the new messages as one question, or as the answers to the open questions. The bot can have some of them in the store only as updates."""
         items = self.store.waiting()
-        news = [update for update in self.store.news() if "message" in update and self.mine(update)
+        news = [update for update in self.store.news() if "message" in update and "revision" not in update and self.mine(update)
                 and content(update["message"]) == "text" and not self._answers_a_card(update["message"])]
         words = [item["text"] for item in items] + [update["message"].get("text", "") for update in news]
         pictures = [item["id"] for item in items if item["picture"]]
@@ -435,7 +459,13 @@ class Desk:
     # Cards. `call` does the request, so the bot can keep a card that it cannot send now.
     def row(self, number: int) -> dict:
         row = self.store.draft(number)
-        return dict(row, repeats=self.store.repeats(number), can_move=self.many(), can_combine=bool(combine.others(self.store, row)),
+        current = sessions.task_state(number) if row["state"] == "working" else {}
+        chat = row["draft"].get("live") or {}
+        result = self.store.db.execute("SELECT answer FROM conversation WHERE id=? AND draft=? AND state='done'",
+                                       (chat.get("turn"), number)).fetchone()
+        return dict(row, providers=json.loads(self.store.get("providers") or "[]"), reply=result[0] if result else "",
+                    can_check=current.get("can_check"), repeats=self.store.repeats(number), can_move=self.many(),
+                    can_combine=bool(combine.others(self.store, row)),
                     attached=self.store.count_attached(number))
 
     def _post(self, call, text: str, keys: dict, keep) -> None:

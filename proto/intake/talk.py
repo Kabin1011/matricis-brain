@@ -147,7 +147,7 @@ def _details(store: Store, key: str) -> dict:
 
 
 NEXT = {"answer": "Waits for the answers of the owner.",
-        "open": "Waits for the owner. \"Open in Claude Code\" opens a session that does the work.",
+        "open": "Waits for the owner. \"Start plan\" starts Claude Code in the background.",
         "in_session": "In a session of Claude Code. The owner presses \"Done\" at the end.",
         "session_waits": "In a session of Claude Code that waits for the owner.",
         "approve_errand": "The change waits for the owner.",

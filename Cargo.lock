@@ -937,6 +937,7 @@ version = "0.1.0"
 dependencies = [
  "axum",
  "chrono",
+ "futures-util",
  "getrandom",
  "hmac",
  "http-body-util",

@@ -5,6 +5,7 @@ use crate::asks::Task;
 use crate::{activity, changes, hooks, tasks};
 use axum::extract::{Path as UrlPath, Query, State};
 use axum::http::{header, HeaderMap, HeaderValue, StatusCode};
+use axum::response::sse::{Event, KeepAlive, Sse};
 use axum::response::{IntoResponse, Redirect, Response};
 use axum::routing::get;
 use axum::{Json, Router};
@@ -29,6 +30,7 @@ pub(crate) fn routes() -> Router<AppState> {
         .route("/v0/ui/state", get(ui_state))
         .route("/v0/ui/tasks", get(ui_tasks))
         .route("/v0/ui/tasks/{number}", get(ui_task))
+        .route("/v0/ui/tasks/{number}/stream", get(ui_stream))
         .route("/v0/ui/asks", get(ui_asks))
         .route("/v0/ui/repos", get(ui_repos))
         .route("/v0/ui/commits", get(ui_commits))
@@ -85,6 +87,7 @@ fn ui_page(html: &str, path: &str, headers: &HeaderMap, token: &str) -> String {
         )
         .replacen(UI_THEME_SLOT, UI_THEME, 1)
         .replacen(UI_AUTH_SLOT, UI_AUTH, 1);
+    let page = page.replacen("/*CONVERSATION*/", include_str!("../ui/conversation.js"), 1);
     if user_page_load(headers) {
         page.replacen(
             UI_TOKEN_SLOT,
@@ -266,6 +269,45 @@ async fn ui_asks(State(state): State<AppState>) -> Response {
         Ok(Some(json!({"asks": tasks::waiting(folder, look)?})))
     })
     .await
+}
+
+/// The page opens one bearer-authenticated stream for the selected task.
+async fn ui_stream(State(state): State<AppState>, UrlPath(number): UrlPath<i64>) -> Response {
+    let folder = lock(&state.0.intake_dir).clone();
+    let stream = futures_util::stream::unfold(
+        (folder, 0.0, false),
+        move |(folder, mut since, mut active)| async move {
+            loop {
+                if since > 0.0 {
+                    tokio::time::sleep(Duration::from_millis(if active { 100 } else { 350 })).await;
+                }
+                let path = folder.clone();
+                let turns =
+                    tokio::task::spawn_blocking(move || tasks::conversation(&path, number, since))
+                        .await
+                        .ok()?
+                        .ok()?;
+                if turns.is_empty() && since > 0.0 {
+                    continue;
+                }
+                active = turns
+                    .iter()
+                    .any(|item| matches!(item["state"].as_str(), Some("running" | "queued")));
+                since = turns
+                    .iter()
+                    .filter_map(|item| item["changed"].as_f64())
+                    .fold(since.max(0.001), f64::max);
+                let event = Event::default().data(json!(turns).to_string());
+                return Some((
+                    Ok::<_, std::convert::Infallible>(event),
+                    (folder, since, active),
+                ));
+            }
+        },
+    );
+    Sse::new(stream)
+        .keep_alive(KeepAlive::default())
+        .into_response()
 }
 
 async fn ui_task(State(state): State<AppState>, UrlPath(number): UrlPath<i64>) -> Response {

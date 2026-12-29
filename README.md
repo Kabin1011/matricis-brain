@@ -27,20 +27,25 @@ gives no such warning.
   `repos` holds one entry for each repository. The bot asks which repository a new message is for.
   - `agents`, beside `repos`, changes the agents of a step, for example `{"intake": ["haiku"]}`. The steps are in
     `proto/intake/agents.py`. An agent is `opus`, `sonnet`, `haiku` or `codex`.
-- Matricis does not write code (D-043). "Open in Claude Code" opens a normal session in the repository of the task, with
-  the full task as its first message. The session shows you a plan first, and changes no file before you approve it. The
-  size beside the button selects Sonnet, Opus, or Opus with two reviews (D-045). Use the session in its window, or in the Claude
-  app on the phone. Then select "Done" in Matricis. See `docs/milestones/I5-hand-over-to-claude-code.md`.
+- Open a task from Telegram or New request. Select Claude or Codex in the task.
+  The selector shows the installed command line programs. Sign in to each program before you use it.
+  Ask questions in the task. Select "Start plan". Send feedback before you approve the plan.
+  Only an approved agent can edit project files. Claude can read and edit files. Codex can also run local commands.
+  Select "Start check" for an independent read-only turn. Use "Request changes" to return to Work.
+  Select "Done" when you accept the result. Reopen the task to continue.
+- Changing the agent during work requires a new plan. The new agent gets the task and recent conversation.
+  An older background session keeps its controls. When it is idle, start a new plan to change to the task agent.
+  For the background workflow, see `docs/milestones/I5-hand-over-to-claude-code.md`.
 - The bot also offers each repository that a session of Claude Code or Codex uses. "Repositories" in the window
   shows the list. Hide a repository there.
 - Forms for the requester: <https://kabin1011.github.io/matricis-brain/>, or "New request" in the window. A form takes files.
   See `docs/milestones/I6-forms-with-files.md`. With the receiver, the page has "Submit", and you select "Accept" in Telegram.
   See `docs/milestones/I7-submit-the-form.md`.
-- The session gets the task in ASD-STE100 English. A task in a different language is translated one time, and the first
+- The older background session gets the task in ASD-STE100 English. A task in a different language is translated one time, and the first
   words stay with it. The texts on the phone stay in Vietnamese (D-036).
 - Ask Claude to collect all open questions, or use the button in the list of tasks. Send one reply for them, check it, and send it to the tasks.
 - The bot has two commands, `/tasks` and `/help`. Type all other requests as usual text (D-038).
-- `/tasks`, or the button "Tasks", lists the open tasks. Select one to open it in Claude Code, to answer its questions or to reject it.
+- `/tasks`, or the button "Tasks", lists the open tasks. Select one to start a plan, answer questions or reject the task.
 - Type a question about the tasks or about a repository. The bot answers, also while it works. "Ask Claude" in the
   window does the same. See `docs/milestones/I3-questions-and-answers.md`.
 - For each other message, the bot asks what it is for. "Web research" does research on the web. "Update Notion" prepares

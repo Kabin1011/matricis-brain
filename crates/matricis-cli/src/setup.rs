@@ -87,11 +87,35 @@ fn refuse_store_app() -> Result<(), String> {
     Ok(())
 }
 
+pub fn busy(tasks: &serde_json::Value) -> bool {
+    tasks["bot"]["work"].is_object()
+        || tasks["tasks"].as_array().is_some_and(|items| {
+            items.iter().any(|task| {
+                // A closed task can keep the last state of an interrupted check.
+                if task["column"] == "closed" {
+                    return false;
+                }
+                task["live"]["busy"] == true
+                    || task["column"] == "working"
+                    || task["verify"]["state"] == "runs"
+                    || task["session"]["message"].is_object()
+            })
+        })
+        || tasks["errands"].as_array().is_some_and(|items| {
+            items
+                .iter()
+                .any(|item| matches!(item["state"].as_str(), Some("running" | "writing")))
+        })
+        || tasks["talks"]
+            .as_array()
+            .is_some_and(|items| items.iter().any(|item| item["state"] == "waiting"))
+}
+
 fn works_on_a_task(target: &Target) -> bool {
     target.healthy()
         && target
             .call("GET", "/v0/ui/tasks", None, daemon::SHORT_TIMEOUT)
-            .is_ok_and(|tasks| tasks["bot"]["work"].is_object())
+            .is_ok_and(|tasks| busy(&tasks))
 }
 
 /// Stop the app and the daemon that run from the installed folder. The app must stop first, because
@@ -245,6 +269,24 @@ fn copy_database(from: &Path, to: &Path) -> io::Result<()> {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn an_update_waits_for_the_agent_and_the_check() {
+        use serde_json::json;
+        for task in [
+            json!({"column":"working"}),
+            json!({"live":{"busy":true}}),
+            json!({"verify":{"state":"runs"}}),
+        ] {
+            assert!(super::busy(&json!({"tasks":[task]})));
+        }
+        assert!(!super::busy(
+            &json!({"tasks":[{"column":"closed","verify":{"state":"runs"}}]})
+        ));
+        assert!(!super::busy(
+            &json!({"tasks":[{"column":"waiting","state":"working","session":{"state":"waits"}}]})
+        ));
+    }
+
     use super::*;
     use crate::test_folder::Temp;
 

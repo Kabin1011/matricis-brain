@@ -88,6 +88,21 @@
 .steps .works::before { border-color: var(--text); }
 
 /* A group of rows: one icon and one short text in each row. */
+.conversation { margin: 18px 0; padding: 15px; border: 1px solid var(--line); border-radius: 13px; background: var(--fill); }
+.conversation select { font: inherit; color: var(--text); background: var(--panel); border-radius: 7px; border: 1px solid var(--line); padding: 5px 9px; }
+.conversation .row { gap: 8px; flex-wrap: wrap; }
+.conversation p.muted { margin: 9px 0; font-size: 13px; line-height: 18px; }
+.turns { max-height: min(44vh, 480px); overflow: auto; margin: 12px 0; overscroll-behavior: contain; }
+.turns:empty { display: none; }
+.turns article { margin-bottom: 12px; padding-right: 8px; }
+.turns article + article { border-top: 1px solid var(--line); padding-top: 12px; }
+.turns .owner-text { margin: 0 0 12px auto; max-width: 84%; width: fit-content; padding: 8px 12px; border-radius: 12px 12px 3px 12px; background: var(--raised); }
+.turns .icon { color: var(--accent); }
+.turns .agent-text, .turns .owner-text { white-space: pre-wrap; overflow-wrap: anywhere; line-height: 1.55; }
+.turns .agent-text { margin-top: 5px; }
+.agent-input { display: flex; align-items: flex-end; gap: 8px; flex-wrap: wrap; }
+.agent-input textarea { min-width: 130px; flex: 1 1 180px; margin: 0; }
+
 .cards { margin: 8px 0 0; border-radius: 10px; background: var(--fill); }
 .card { position: relative; display: grid; grid-template-columns: 16px minmax(0, 1fr); gap: 0 12px; padding: 10px 14px; }
 .card + .card::before { content: ""; position: absolute; top: 0; right: 0; left: 42px; height: 1px; background: var(--line); }
@@ -131,6 +146,13 @@
 .sheet .step h4 { margin: 0 0 4px; font-size: 17px; line-height: 24px; }
 .sheet .step ol { margin: 8px 0 12px; padding-left: 20px; }
 .sheet .step p { margin: 4px 0 0; }
+.step .row { margin-top: 12px; }
+.steps button { padding: 0; border: 0; background: none; color: var(--accent); font: inherit; cursor: pointer; text-decoration: underline; text-underline-offset: 3px; }
+.steps button:disabled { color: var(--muted); cursor: default; text-decoration: none; }
+@container (max-width: 400px) {
+  .steps { grid-auto-columns: minmax(0, 1fr); font-size: 12px; overflow-wrap: anywhere; }
+  .steps li { padding-right: 4px; }
+}
 .step li + li { margin-top: 8px; }
 .step small { display: block; color: var(--muted); font-size: 12px; line-height: 16px; }
 .said.code { font-family: "Cascadia Mono", Consolas, monospace; font-size: 13px; }
@@ -228,7 +250,7 @@ summary { cursor: pointer; }
 <div class="sidebar glass">
 <header class="app-header">
 <!--TABS-->
-<div class="side"><button id="questions" class="button" type="button" aria-pressed="false" hidden></button><button id="ask" class="button" type="button" aria-pressed="false" hidden>Ask Claude</button><button id="add" class="button" type="button" hidden>New request</button></div>
+<div class="side"><button id="questions" class="button" type="button" aria-pressed="false" hidden></button><button id="ask" class="button" type="button" aria-pressed="false" hidden>Ask about tasks</button><button id="add" class="button" type="button" hidden>New request</button></div>
 </header>
 <div id="add-result"></div>
 <div id="message" class="bad" role="alert" hidden></div>
@@ -257,6 +279,14 @@ summary { cursor: pointer; }
 <div class="row end"><p id="request-state" class="muted" role="status"></p><div class="row"><button class="button" value="" formnovalidate>Cancel</button><button class="button next" value="add">Start</button></div></div>
 </form>
 </dialog>
+<dialog id="revision" aria-labelledby="revision-title">
+<form method="dialog">
+<h2 id="revision-title">Request changes</h2>
+<p id="revision-help" class="muted"></p>
+<textarea id="revision-text" rows="5" maxlength="4000" required aria-label="Requested changes" placeholder="What should the agent change?"></textarea>
+<div class="row"><button class="button" value="" formnovalidate>Cancel</button><button class="button next" value="send">Send changes</button></div>
+</form>
+</dialog>
 <dialog id="repo-list" aria-labelledby="repo-title">
 <form method="dialog">
 <h2 id="repo-title">Repositories</h2>
@@ -268,6 +298,7 @@ summary { cursor: pointer; }
 <script>
 (() => { "use strict";
 /*AUTH*/
+/*CONVERSATION*/
 const COLUMNS = [["waiting", "Waits for you"], ["working", "In progress"], ["closed", "Done or closed"]];
 const TYPES = { bug: "Bug", change: "Change", investigate: "Investigation", question: "Question" };
 const TYPE_ICONS = { bug: "bug", change: "change", investigate: "investigate", question: "question" };
@@ -403,6 +434,14 @@ board.addEventListener("keydown", event => {
 });
 // Orders of the owner. The app gives them to the bot. The bot puts the result in the list `replies`.
 const RESULTS = {
+  agent_missing: "The selected CLI is unavailable. Check the installation and restart the bot.",
+  agent_busy: "The agent is busy. Wait for this turn or stop it.",
+  stale_turn: "The conversation changed. Review the current turn before you continue.",
+  empty_message: "Write a message first.",
+  stale_check: "The check or session changed. Review the latest result before you send changes.",
+  no_author: "Claude Code could not take the request. The check is still available. Try again when the session is ready.",
+  check_unavailable: "The task changed or the check is unavailable. Review the current step and try again.",
+  checking: "The check is in progress. Review the result before you select Done.",
   closed: "The bot did nothing, because this task changed before.", missing: "A field is empty. Write \"name of the field: text\" in the box.",
   questions_changed: "The questions changed, so the bot did not use your answers. Read the questions again.",
   in_session: "This task is open in Claude Code. Write in that session.", join_closed: "One of the two tasks is closed, so the bot did not join them.",
@@ -421,13 +460,13 @@ let composer = null;        // The text box stays the same element, so a redraw 
 const HELD_STEPS = { intake: "reading", english: "translation" };
 const quota = held => held.until * 1000 > Date.now() ? "No agent has quota for the " + (HELD_STEPS[held.step] || held.step) + ". Expected again: " + when(held.until) + ". The finished steps stay." : "Quota can be back. Continue when you want.";
 const orderKey = task => task ? task.id : "";
-const ASKED = ["open", "write"];
-function give(task, action, number, { note = "", name = orderKey(task), repo = "", kind = "", answers = null, asked = null, ask = "", words = note, box = null, data = undefined } = {}) {
+const ASKED = ["open", "write", "revise", "agent_approve", "agent_plan", "agent_change"];
+function give(task, action, number, { note = "", name = orderKey(task), provider = "", repo = "", kind = "", answers = null, asked = null, ask = "", words = note, box = null, data = undefined } = {}) {
   const id = crypto.randomUUID();
   // For these orders, the time starts after the answer in the dialog. The owner can read the task first.
   const asks = ASKED.includes(action);
   orders.set(orderKey(task), { id, action, at: asks ? Infinity : Date.now(), text: asks ? "Answer the question in the dialog." : "Sent to the bot.", waits: true, answers, asked, words, note: box, task: name });
-  app.postMessage(JSON.stringify({ id, do: action, number, task: name, note, repo, kind, answers, asked, ask, package: data || undefined }));
+  app.postMessage(JSON.stringify({ id, do: action, number, task: name, note, provider, repo, kind, answers, asked, ask, package: data || undefined }));
   redraw();
   setTimeout(poll, 700);
 }
@@ -480,15 +519,28 @@ function choices(task) {
   if (task.step) return null;
   if (task.kind) return errandChoices(task);
   const draft = task.draft || {}, number = task.number, reject = ["reject", "Reject"], held = task.held ? task.held.id : "";
-  if (task.state === "working") return { number, next: ["done", "Done"], quiet: Boolean(task.session) && !(nextStep(task) || {}).done, more: [["open", "Open again"]], reject };
+  if (task.live?.busy) return { number };
+  if (task.live && task.column === "closed") return { number, more: [["agent_reopen", "Reopen"]] };
+  if (task.live && task.state === "working") return {
+    number, reject, next: task.live.stage === "code" ? ["done", "Done"] : null,
+    quiet: task.verify?.state !== "passed" || Boolean(task.live.error)
+  };
+  if (task.state === "working") {
+    const now = task.session, step = nextStep(task);
+    const resume = now?.state === "closed" || now?.state === "failed" || now?.message?.lost || !now?.ask && task.column === "waiting";
+    const pending = now?.ask && orders.get("ask:" + now.ask.id)?.waits;
+    const finish = !checkRuns(task) && !pending && !now?.message && (now ? now.stage !== "plan" && ["waits", "closed"].includes(now.state) : task.column === "waiting");
+    return { number, next: finish ? ["done", "Done"] : null, quiet: !step?.done,
+      more: resume && !checkRuns(task) && (!task.verify || !step || orders.get(task.id)?.action === "revise") ? [["open", "Open again"]] : [], reject };
+  }
   // The session of a closed task stops. The same session can continue.
   if (draft.session && ["done", "rejected"].includes(task.state)) return { number, more: [["open", "Open again"]] };
   if (task.state !== "draft") return null;
   const empty = many(draft.missing).length > 0;
   return {
-    number, next: /^(correct|move):/.test(held) ? ["go", "Continue"] : empty ? null : ["open", held ? "Continue" : "Open in Claude Code"], reject,
+    number, next: /^(correct|move):/.test(held) ? ["go", "Continue"] : empty || usesAgent(task) ? null : ["open", held ? "Continue" : "Start plan"], reject,
     repo: true, more: draft.same ? [["join", "Same request as " + draft.same.id]] : [],
-    note: ["correct", empty ? "Fill in an empty field" : "Say what to change in this task", "Send", empty ? draft.missing[0] + ": ..." : ""],
+    note: empty && many(draft.questions).length ? null : ["correct", empty ? "Fill in an empty field" : "Say what to change in this task", "Update task", empty ? draft.missing[0] + ": ..." : ""],
   };
 }
 function errandChoices(errand) {
@@ -508,7 +560,7 @@ function actions(task) {
   const button = ([action, text], style, note) => {
     const item = el("button", { class: "button " + style, type: "button", onclick: () => {
       if (note && !note.value.trim()) { note.focus(); return; }
-      give(task, action, list.number, { note: action === "go" ? task.held.id : note ? note.value.trim() : "", box: note || null });
+      give(task, action, list.number, { provider: task.live?.provider, note: action === "go" ? task.held.id : note ? note.value.trim() : "", box: note || null });
     } }, text);
     item.disabled = waits;
     return item;
@@ -564,16 +616,23 @@ if (app) {
   addButton.hidden = false;
   addButton.addEventListener("click", () => { dialog.returnValue = ""; dialog.showModal(); if (!isForm()) requestText.focus(); });
   dialog.querySelector("form").addEventListener("submit", event => {
-    const text = isForm() && event.submitter?.value === "add" ? form.text() : "";
-    if (text.length > MOST_TEXT) { event.preventDefault(); drawFormState("The form has too much text. Put a long log in a file."); }
-  });
-  dialog.addEventListener("close", () => {
+    if (event.submitter?.value !== "add") return;
+    if (!KINDS[requestKind()] && !repos.length) {
+      event.preventDefault();
+      drawFormState(repoInfo.length ? "Close this form. Select Repositories and show a repository." : "Set a repository in Bot settings first.");
+      return;
+    }
+    if (isForm() ? form.empty() : !requestText.value.trim()) {
+      event.preventDefault();
+      drawFormState("Enter a request first.");
+      return;
+    }
     const filled = isForm();
-    if (filled && dialog.returnValue === "add" && !form.empty()) { sendForm(repos.length > 1 ? repoChoice.querySelector("input:checked")?.value || "" : repos[0] || ""); return; }
-    const text = filled ? "" : requestText.value.trim();
-    const kind = requestKind();
-    const repo = kind ? "" : repos.length > 1 ? repoChoice.querySelector("input:checked")?.value || "" : repos[0] || "";
-    if (dialog.returnValue === "add" && text) { give(null, "add", 0, { note: text, repo, kind }); orders.get("").note = requestText; }
+    const text = filled ? form.text() : requestText.value.trim();
+    if (text.length > MOST_TEXT) { event.preventDefault(); drawFormState("The form has too much text. Put a long log in a file."); return; }
+    const kind = requestKind(), repo = KINDS[kind] ? "" : repoChoice.querySelector("input:checked")?.value || "";
+    if (filled) { sendForm(repo); return; }
+    give(null, "add", 0, { note: text, repo, kind, box: requestText });
   });
 }
 // The same forms as on the web page of the requester.
@@ -615,13 +674,14 @@ function drawKind() {
   const kind = requestKind();
   document.getElementById("request-help").textContent = HELP[kind];
   const code = !KINDS[kind];
+  dialog.querySelector('[value="add"]').textContent = code ? "Create draft" : kind === "research" ? "Start research" : "Prepare changes";
   if (isForm() && form.kind !== kind) form.draw(kind);
   document.getElementById("request-form").hidden = !isForm();
   requestText.hidden = isForm();
   drawFormState();
-  repoChoice.hidden = !code || repos.length < 2;
+  repoChoice.hidden = !code || !repos.length;
   // A hidden field that is required stops the form.
-  repoChoice.querySelectorAll("input").forEach(item => { item.disabled = !code; });
+  repoChoice.querySelectorAll("input").forEach(item => { item.disabled = !code; if (repos.length === 1) item.checked = true; });
 }
 document.getElementById("request-kind").addEventListener("change", drawKind);
 form.draw();
@@ -679,17 +739,24 @@ function drawAdd() {
   addButton.textContent = order && order.waits ? "Works on the request" : "New request";
   document.getElementById("add-result").replaceChildren(...order && !order.waits ? [orderText(order)] : []);
 }
+// The progress label and the action in the task use the same order.
+function checkButton(task, label, style = "") {
+  const button = el("button", { type: "button", class: style, onclick: () => task.live ? give(task, "agent_review", task.number, {provider: task.live.provider}) : give(task, "check", task.number) }, label);
+  button.disabled = !botRuns || Boolean(orders.get(task.id)?.waits || orders.get("ask:" + task.session?.ask?.id)?.waits);
+  return button;
+}
 // The stages of a task. The owner says when the task is done.
 function stages(task, style) {
   // A task from an older version has no size, and its session has no stages.
-  const names = !task.size ? ["Intake", "Claude Code", "Done"] : ["Intake", "Plan", "Work", "Check", "Done"];
-  const inSession = !task.size ? 1 : task.verify ? 3 : task.session && task.session.stage === "code" ? 2 : 1;
+  const names = !task.live && !task.size && !task.verify && !task.can_check ? ["Intake", "Claude Code", "Done"] : ["Intake", "Plan", "Work", "Check", "Done"];
+  const inSession = task.verify ? 3 : task.live?.stage === "code" || task.can_check || task.session?.stage === "code" && task.size ? 2 : 1;
   const now = { working: inSession, done: names.length }[task.state] ?? 0, stopped = task.column === "closed";
   const kinds = names.map((name, index) => [name, index < now ? "done" : index > now || stopped ? "" : task.column === "working" ? "works" : "now"]);
   if (style === "mini") return el("span", { class: "mini", "aria-hidden": "true" }, kinds.map(([, kind]) => el("i", { class: kind })));
-  const words = { now: task.session && task.session.state === "limit" ? "Usage limit" : "Your turn", works: task.step ? "The bot works" : checkRuns(task) ? "A separate session" : task.session ? "Claude Code works" : "Session is open" };
-  return el("ol", { class: "steps" }, kinds.map(([name, kind]) => el("li", words[kind] ? { class: kind, "aria-current": "step" } : { class: kind },
-    kind === "done" ? icon("check") : null, name, words[kind] ? el("small", null, words[kind]) : null)));
+  const words = { now: task.session && task.session.state === "limit" ? "Usage limit" : "Your turn", works: task.step ? "The bot works" : checkRuns(task) ? "A separate session" : task.live ? providerNames[task.live.provider] + " works" : task.session ? "Claude Code works" : "Session is open" };
+  return el("ol", { class: "steps", "aria-label": "Task progress" }, kinds.map(([name, kind]) => el("li", words[kind] ? { class: kind, "aria-current": "step" } : { class: kind },
+    kind === "done" ? icon("check") : null, app && name === "Check" && task.can_check && !task.verify ? checkButton(task, name) : name,
+    words[kind] ? el("small", null, words[kind]) : null)));
 }
 function closedMark(task) {
   const done = task.state === "done", rejected = /reject/i.test(task.note);
@@ -706,20 +773,21 @@ const seeSession = id => "open Code in the Claude app" + (id ? ", or type \"clau
 // What the session does now, and its last words. The owner answers it here.
 function session(task) {
   const now = task.session, item = sessionItem(task), message = now && now.message;
+  const step = nextStep(task);
   const words = message && message.text.replace(/^The owner says: /, "");
   const id = task.draft && task.draft.session;
   const place = "The session runs in the background. To see it, " + seeSession(id) + ". ";
-  const next = { works: "", waits: "Answer there, or select Done when the task is done.", asks: "Answer there.", plan: "Read the plan below, then approve it or say what to change there.", failed: "Look there for the error.", closed: "Select Open again to continue, or Done.",
+  const next = { works: "", waits: "Answer there to continue.", asks: "Answer there.", plan: "Review the plan in that session.", failed: "Look there for the error.",
     limit: "Claude Code continues by itself after the reset. If it does not, select Open again and write \"continue\"." };
   const plan = now && now.plan && !(now.ask && now.ask.kind === "plan");
   return el("div", { class: "session" },
     message ? message.lost ? el("p", { class: "warn", role: "status" }, "Claude Code did not take your message: \"" + words + "\". Select Open again. Then it gets the message.") : sentWords("Sent to Claude Code", [["You", words]], "Claude Code starts with it in some seconds.") : null,
     now && now.state === "closed" && !message && unsent.has(task.id) ? el("p", { class: "warn", role: "status" }, "The session stopped before Claude Code got this: \"" + unsent.get(task.id) + "\". Select Open again. Then Claude Code asks again.") : null,
-    stepBox(nextStep(task)), item, now && !item && !message ? el("p", { class: "muted" }, "Last sign of the session: " + when(now.at) + ".") : null,
+    stepBox(step, task), item, now && !item && !message ? el("p", { class: "muted" }, "Last sign of the session: " + when(now.at) + ".") : null,
     now && now.text && !item ? [el("strong", null, "Claude Code says"), el("p", { class: "said" }, now.text)] : null,
     plan ? now.state === "plan" && !item ? [el("strong", null, "Plan"), el("p", { class: "said" }, now.plan)] : el("details", null, el("summary", null, "Plan"), el("p", { class: "said" }, now.plan)) : null,
     task.verify && !(item && (now.ask.kind === "report" || isPush(now.ask))) ? checkOf(task) : null,
-    item ? null : el("p", null, now && now.state === "closed" ? nextStep(task) ? "" : next.closed : place + (now ? next[now.state] : "Select Done when the task is done.")));
+    item || step || message ? null : el("p", null, now?.state === "closed" ? "Select Open again to resume the session." : place + (now ? next[now.state] : "")));
 }
 const plural = (number, one) => number + " " + one + (number === 1 ? "" : "s");
 
@@ -764,7 +832,7 @@ function findings(draft) {
 function needs(task) {
   const missing = many(task.draft && task.draft.missing);
   const questions = many(task.draft && task.draft.questions).slice(missing.length);
-  if (task.column !== "waiting" || !(missing.length || questions.length)) return null;
+  if (task.state !== "draft" || task.column !== "waiting" || !(missing.length || questions.length)) return null;
   const order = orders.get(orderKey(task));
   if (order && order.waits && order.answers) return sentWords("Answers sent", Object.entries(order.answers).map(([index, text]) => [task.draft.questions[index].text, text || "You decide"]), "The bot puts them in the task" + (botBusy ? " after its current step." : " now."));
   if (app && !task.step && !task.held) return answerForm(task, missing);
@@ -832,40 +900,77 @@ const notConfirmed = check => {
 };
 // What a person must do before the request is met. The session keeps this list, and the bot counts the commits with git (verify.py).
 const openActions = task => many(task.verify && task.verify.waits);
-const canPush = task => Boolean(task.verify) && task.verify.commits !== 0 && !checkRuns(task) && task.session.stage !== "plan";
-const canLookAgain = task => (openActions(task).length > 0 || !task.verify) && !canPush(task) && !checkRuns(task) && task.session.stage !== "plan";
+const canPush = task => task.verify?.commits > 0 && !checkRuns(task) && task.session?.stage !== "plan";
+const canLookAgain = task => !task.can_check && (openActions(task).length > 0 || !task.verify) && !canPush(task) && !checkRuns(task) && task.session?.stage !== "plan";
 // A check can take many minutes. Without its times and its next step, the task looks as if it is stuck.
 const clock = seconds => new Date(seconds * 1000).toLocaleTimeString([], { timeStyle: "short" });
 function waitForCheck(check) {
+  if (check.manual) return { title: check.session ? "Checking the current files" : "Check queued",
+    text: "A separate session compares the files with the request. The result will appear here." + (check.until ? " The check stops by " + clock(check.until) + "." : "") };
   if (check.back) return { title: "Claude Code repairs the faults", text: "You do nothing now. The check found faults, and Claude Code gets them. After the repair, a second check starts." };
   if (!check.session) return { title: "The check starts soon", text: "You do nothing now. One check runs at a time, so this one can wait for the check of a different task." };
-  const then = check.code === false ? "Then this box says what you do next." : "If the work is correct, the Push button shows here after the check.";
+  const then = "Review the result here when the check ends.";
   return { title: "Wait for the independent check", text: "You do nothing now. The check started at " + clock(check.at) + (check.until ? " and stops at " + clock(check.until) + " at the latest" : "") + ".\n" + then +
     (check.returns ? "" : " If it finds faults, Claude Code gets them and repairs them.") };
 }
 // What the owner does now, and which button ends the task. The page knows this only while the session waits after a report.
 function nextStep(task) {
   const now = task.session, ask = now && now.ask, order = ask && orders.get("ask:" + ask.id);
-  if (!now || !["waits", "closed"].includes(now.state) || now.stage === "plan" || now.message || ask && ask.kind !== "report" || order && order.waits) return null;
+  if (now && (!["waits", "closed"].includes(now.state) || now.stage === "plan" || now.message) || ask && ask.kind !== "report" || order?.waits) return null;
   if (checkRuns(task)) return waitForCheck(task.verify);
-  const check = task.verify, actions = openActions(task), first = now.state === "closed" ? "select Open again, then " : "", select = first || "select ";
-  const again = "If it is still there, or if you are not sure, " + select + "Check again. Claude Code then looks and says what is left.";
-  if (check && check.state === "failed") return { title: "Read the faults", text: "The independent check found faults. Read them below, then " + first + "write to Claude Code what to do." + (canPush(task) ? " Select Push only if you accept the faults." : "") };
-  if (canPush(task)) return { title: "Decide about the push", text: (notConfirmed(check) ? notConfirmed(check) + " Read them below first." : check.state === "passed" ? "The independent check passed." : "The independent check did not end correctly, so read the report.") + (actions.length ? " Look at the open actions below first, because one can come before the push." : "") + " If you agree, " + select + "Push. After the push, this box says what is left." };
-  if (actions.length) return { title: "What to do now", actions, text: "If the problem is then gone, select Done.\n" + again + "\nIf nobody will do this, select Reject." };
-  if (check) return { title: "Look at the result, then select Done", done: true, text: "No action is open. If something is not correct, " + first + "write it to Claude Code." };
-  return { title: "Read the report, then decide", done: true, text: "This session kept no list of open actions.\nIf the problem is gone, select Done.\n" + again };
+  if (!app) return null;
+  const check = task.verify, actions = openActions(task);
+  const follow = check ? "Select Request changes to return to Work." : ask ? "Send a message below to continue the work." : "Select Open again to resume the session.";
+  if (!check) {
+    if (task.draft?.previous_check && task.can_check) return { title: "Back in Work", check: "Start check", text: "A new work record starts the next check. If the work is ready without a new record, select Start check." };
+    if (task.can_check) return { title: "Check the work", check: "Start check", text: "The session left no work record. A separate session can compare the current files with the request. It cannot verify production data.\nSelect Done only if you have confirmed the result." };
+    if (!now) return null;
+    return { title: "No work record", text: ask ? "Select Ask for update to ask Claude Code for an update." : follow };
+  }
+  if (check.again) return { title: "The check waits for quota", text: "The check resumes at " + when(check.again) + "." };
+  const retry = task.can_check ? "Run check again" : "";
+  if (check.state === "error") return { title: "The check stopped", check: retry, text: "Read the error below. " + (retry ? "Retry the check or request a change to the work." : follow) };
+  if (check.state === "failed") return { title: "Review the faults", check: retry, text: "Read the findings below. " + follow + (ask && canPush(task) ? " Select Push only if you accept these faults." : "") };
+  if (canPush(task)) return { title: "Review the changes before you push", text: (notConfirmed(check) || "The check passed.") + (actions.length ? " Review the open actions first." : "") + (ask ? " Select Push below to ask Claude Code to push." : " " + follow) };
+  if (actions.length) return { title: "What to do now", actions, text: "Select Done when you have confirmed the result. " + (ask ? "Select Ask for update to ask Claude Code what is left." : follow) };
+  if (notConfirmed(check)) return { title: "Some points still need confirmation", check: retry, text: "Review the evidence below. Select Done only after you confirm the remaining points. " + follow };
+  return { title: "Review the result", done: true, check: retry, text: "If the request is met, select Done. " + follow };
 }
 const actionText = item => (item.who ? item.who + ": " : "") + item.what;
-function stepBox(step) {
+const revision = document.getElementById("revision"), changeText = document.getElementById("revision-text");
+const changeNotes = new Map();
+function requestChanges(task) {
+  const ask = task.verify.session || String(Math.trunc((task.verify.at || 0) * 1000));
+  const key = task.id + ":" + ask;
+  document.getElementById("revision-help").textContent = task.id + " returns to Work. The agent gets your instructions and the check summary. You can still read the previous check.";
+  changeText.value = changeNotes.get(key) || "";
+  revision.querySelector("form").onsubmit = event => {
+    if (event.submitter?.value !== "send") return;
+    const note = changeText.value.trim();
+    if (!note) { event.preventDefault(); changeText.focus(); return; }
+    changeNotes.set(key, note);
+    give(task, task.live ? "agent_change" : "revise", task.number, { provider: task.live?.provider, ask, note });
+  };
+  revision.showModal();
+  changeText.focus();
+}
+function stepBox(step, task) {
+  const check = task.verify;
+  const revise = step && app && !check?.again && ["passed", "failed", "error"].includes(check?.state);
+  const primary = revise && (check.state === "failed" || notConfirmed(check));
+  const change = revise ? el("button", { type: "button", class: primary ? "button next" : "button", onclick: () => requestChanges(task) }, "Request changes") : null;
+  if (change) change.disabled = !botRuns || Boolean(orders.get(task.id)?.waits);
   return step && el("section", { class: "step", "aria-label": "Your next step" }, el("h4", null, step.title),
     step.actions ? el("ol", null, step.actions.map(item => el("li", null, actionText(item), item.seen ? el("small", null, "Done when: " + item.seen) : null))) : null,
-    step.text.split("\n").map(line => el("p", null, line.split(/(?<=select (?:Open again, then )?)(Done|Check again|Push|Reject)/i).map((part, at) => at % 2 ? el("strong", null, part) : part))));
+    step.text.split("\n").map(line => el("p", null, line.split(/(?<=select )(Open again|Done|Ask for update|Push|Reject|Request changes|Start check)/i).map((part, at) => at % 2 ? el("strong", null, part) : part))),
+    change || step.check ? el("div", { class: "row" }, change,
+      step.check ? checkButton(task, step.check, step.done || primary ? "button" : "button next") : null) : null);
 }
-const isPush = ask => ask.kind === "permission" && /\bgit\b[\s\S]*\bpush\b|\bgh\s+pr\s+merge\b/.test(ask.text);
+const isPush = ask => ask?.kind === "permission" && /\bgit\b[\s\S]*\bpush\b|\bgh\s+pr\s+merge\b/.test(ask.text);
 // The result of the independent check. The owner sees it before a push.
 function checkOf(task) {
-  const check = task.verify, step = nextStep(task), actions = step && step.actions ? [] : openActions(task), [mark, style, text] = notConfirmed(check) ? ["question", "maybe", notConfirmed(check)] : check && (check.code === false ? DOUBTS : CHECKS)[check.state] || ["question", "maybe", check || isPush(task.session.ask) ? "Not checked by an independent session." : "The session reported no commit, so there is nothing to push."];
+  const check = task.verify, step = task.state === "working" && nextStep(task), actions = step && step.actions ? [] : openActions(task);
+  const [mark, style, text] = notConfirmed(check) ? ["question", "maybe", notConfirmed(check)] : check && (check.code === false ? DOUBTS : CHECKS)[check.state] || ["question", "maybe", "Not checked by an independent session."];
   return el("div", { class: "cards" }, check && check.now ? card("file", "", "Where the task is", check.now) : null,
     actions.length && checkRuns(task) ? el("p", { class: "muted" }, "Later, after the check:") : null,
     actions.map(item => card("box", "", actionText(item), item.seen ? "Done when: " + item.seen : "")),
@@ -902,8 +1007,8 @@ function askFields(task, ask) {
     own.placeholder = "Write the next message to Claude Code";
     rows = [text, own];
     buttons = [button("Push", "", () => send("say", "Push the work now. This is a new decision, also if I refused a push before."), () => !words(), () => canPush(shownFor(task))),
-      button("Check again", "next", () => send("say", LOOK_AGAIN), () => !words(), () => canLookAgain(shownFor(task))),
-      button("Send message", "next", () => send("say", words()), () => Boolean(words()))];
+      button("Ask for update", "next", () => send("say", LOOK_AGAIN), () => !words(), () => canLookAgain(shownFor(task))),
+      button("Send message", "next", () => send("say", words()), () => Boolean(words()), () => Boolean(words()) || !canLookAgain(shownFor(task)))];
   }
   return { rows, buttons, sendable, own };
 }
@@ -922,7 +1027,7 @@ function sessionItem(task) {
   if (!asks.has(ask.id)) { const fields = askFields(task, ask); asks.set(ask.id, { ...fields, box: el("div", null, fields.rows) }); }
   const form = asks.get(ask.id), order = orders.get("ask:" + ask.id);
   if (order && order.waits) return sentWords("Sent to Claude Code", [["You", order.words || { allow: ask.kind === "plan" ? "Approved" : "Allowed", deny: "Not allowed" }[order.action]]]);
-  form.sendable.forEach(([button, ready, shows]) => { button.disabled = !botRuns || !ready(); button.hidden = !shows(); });
+  form.sendable.forEach(([button, ready, shows]) => { button.disabled = !botRuns || orders.get(task.id)?.waits || !ready(); button.hidden = !shows(); });
   const why = whyGray(shownFor(task), ask, form.own.value.trim(), task.draft && task.draft.session), more = ask.more ? plural(ask.more, "more item") + " after this one. " : "", auto = ask.kind === "plan" ? "The approval also turns on auto mode. A push still asks you." : "";
   return el("section", { class: "ask", "aria-label": ITEMS[ask.kind] }, el("h4", null, ITEMS[ask.kind]), form.box,
     ask.kind === "report" && task.session.stage !== "plan" || isPush(ask) ? checkOf(task) : null,
@@ -946,7 +1051,7 @@ function drawTalk(view) {
       many(talk.tasks).length ? el("div", { class: "row" }, talk.tasks.map(id => { const open = [...ids].find(([, name]) => name === id); return open ? el("button", { class: "button", type: "button", onclick: () => choose(open[0]) }, "Open " + id) : null; })) : null];
   };
   drawPanel(view, () => [
-    el("h3", null, "Ask Claude"), el("p", null, "Ask about the tasks, about a repository, or how to do something. Claude reads only, also while the bot works."),
+    el("h3", null, "Ask about tasks"), el("p", null, "Ask about the tasks, about a repository, or how to do something. This question is read-only. Use the conversation in a task to change the work."),
     app ? el("div", { class: "note" }, el("label", { for: "talk-text" }, "Your question"), talkBox, send) : el("p", { class: "muted" }, "To ask, open the Matricis app or use Telegram."),
     orderText(order),
     [...view.talks].reverse().filter((talk, index, all) => !(talk.ask_repo || talk.state === "failed") || !all.slice(0, index).some(later => later.question === talk.question)).map(talk => el("section", { class: "talk" }, el("h4", null, talk.question), answer(talk))),
@@ -1020,13 +1125,19 @@ function drawDetail(task) {
   if (task.kind) { drawErrand(task); return; }
   const draft = task.draft || {};
   const facts = [[TYPE_ICONS[task.type] || "box", TYPES[task.type] || "Unknown"], ["clock", "Changed " + when(task.changed)]];
-  if (SIZES[task.size] && (task.state === "draft" || task.state === "working")) facts.push(["chip", SIZES[task.size]]);
+  if (!usesAgent(task) && SIZES[task.size] && (task.state === "draft" || task.state === "working")) facts.push(["chip", SIZES[task.size]]);
   drawPanel(task, note => [
     el("h3", null, task.title),
     el("p", null, task.note),
     el("div", { class: "facts muted" }, facts.map(([mark, text]) => el("span", null, icon(mark), text))),
     stages(task, "full"),
-    task.state === "working" && !task.step ? session(task) : null,
+    usesAgent(task) && !task.step ? agentPanel(task) : null,
+    !task.live && task.state === "working" && !task.step ? session(task) : null,
+    !task.live && app && task.state === "working" && task.can_check && providers.length && !task.step ? agentPanel(task) : null,
+    task.live && task.state === "working" && task.verify && !checkRuns(task) ? checkOf(task) : null,
+    task.state === "done" && task.verify && !checkRuns(task) ? checkOf(task) : null,
+    draft.previous_check ? el("details", null, el("summary", null, "Previous check and requested changes"),
+      el("p", { class: "said" }, draft.change_request), checkOf({verify: draft.previous_check})) : null,
     needs(task), note,
     cards("Warnings", many(draft.warnings).map(text => card("alert", "warning", text))),
     cards("Causes", many(draft.suspects).map(text => card("question", "maybe", text, "Possible. Check it before a repair."))),
@@ -1099,10 +1210,10 @@ function drawErrand(errand) {
 // Draw the toolbar and the text of a task or of an errand. Keep the focus, the open parts and the position.
 function drawPanel(task, content) {
   const open = new Set([...panel.querySelectorAll("details[open] > summary")].map(item => item.textContent));
-  const active = document.activeElement, typing = active === talkBox || active === replyBox || Boolean(together && together.box.contains(active)) || Boolean(composer && active === composer.box) || Boolean(answering && answering.box.contains(active)) || [...asks.values()].some(form => form.box.contains(active));
+  const active = document.activeElement, typing = active === conversations.get(task.number)?.box || active === talkBox || active === replyBox || Boolean(together && together.box.contains(active)) || Boolean(composer && active === composer.box) || Boolean(answering && answering.box.contains(active)) || [...asks.values()].some(form => form.box.contains(active));
   const focused = panel.contains(active) ? [...panel.querySelectorAll("button, summary")].indexOf(active) : -1;
   const { status, buttons, note } = task.talks || task.questions ? {} : actions(task);
-  panel.replaceChildren(el("div", { class: "toolbar glass" }, el("p", { class: "where" }, el("strong", null, task.questions ? "Questions" : task.talks ? "Ask Claude" : task.id), task.repo ? el("span", { class: "muted" }, task.repo) : null),
+  panel.replaceChildren(el("div", { class: "toolbar glass" }, el("p", { class: "where" }, el("strong", null, task.questions ? "Questions" : task.talks ? "Ask about tasks" : task.id), task.repo ? el("span", { class: "muted" }, task.repo) : null),
     el("div", { class: "status" }, status), el("div", { class: "row" }, buttons)), el("div", { class: "sheet" }, content(note)));
   panel.querySelectorAll("details").forEach(item => { item.open = open.has(item.firstChild.textContent); });
   if (typing && panel.contains(active)) active.focus({ preventScroll: true });
@@ -1139,6 +1250,8 @@ async function poll() {
     if (mine !== turn) return;
     const ran = botRuns;
     botRuns = data.bot.state === "running";
+    const available = many(data.bot.providers).filter(name => Object.hasOwn(providerNames, name));
+    if (available.join() !== providers.join()) { providers = available; lastDetail = ""; }
     botBusy = Boolean(data.bot.work);
     ids = new Map(allItems(data).map(item => [keyOf(item), item.id]));
     if (JSON.stringify(many(data.bot.repos)) !== JSON.stringify(repos)) { repos = many(data.bot.repos); drawRepos(); lastDetail = ""; }
@@ -1154,6 +1267,7 @@ async function poll() {
     selected = talks ? talks.id : found ? keyOf(found) : null;
     const task = found && !found.kind ? await get("/v0/ui/tasks/" + selected) : talks || found || null;
     if (mine !== turn) return;
+    selectStream(task);
     drawStates(data.bot, state);
     // Draw only after a change, so that the focus and the scroll position stay.
     const newList = JSON.stringify([items, selected]), newDetail = JSON.stringify(task);

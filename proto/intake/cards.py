@@ -32,7 +32,7 @@ HELP = ("Gửi hoặc chia sẻ tin của sếp vào đây: chữ, ảnh chụp,
         "Muốn sửa một thẻ: trả lời (reply) vào thẻ, nói cần sửa gì, hoặc gửi thêm ảnh, file.\n"
         "Tin bắt đầu bằng \"nhớ:\" rồi chọn Update Notion: tôi nhớ ghi chú đó cho mọi lần cập nhật Notion.\n"
         "Ẩn hoặc hiện repo: trong app trên máy tính.\n\n"
-        "Nút Open in Claude Code mở một phiên Claude Code trên máy tính, đúng repo, với yêu cầu đã rõ. Khi phiên hỏi, đưa kế hoạch, "
+        "Nút Start plan mở một phiên Claude Code trên máy tính, đúng repo, với yêu cầu đã rõ. Khi phiên hỏi, đưa kế hoạch, "
         "xin phép hoặc báo cáo, tôi gửi thẻ vào đây: bấm nút, hoặc reply vào thẻ. Xong thì bấm Done.\n"
         "Tôi chỉ ghi vào Notion sau khi bạn duyệt thay đổi.")
 # The menu of Telegram. The owner wants no more commands: a typed text does the other work (D-038).
@@ -123,6 +123,14 @@ NEW_REPOS = "Đã thêm vào danh sách chọn repo, vì bạn đã dùng Claude
 BAD_SETTINGS = "File bot.json có lỗi, nên tôi vẫn dùng cài đặt cũ: {error}"
 REFUSED = {"no_repo": NO_REPO, "closed": CLOSED, "missing": MISSING, "in_session": IN_SESSION, "join_closed": JOIN_CLOSED,
            "combine_closed": COMBINE_CLOSED, "combine_missing": COMBINE_MISSING, "rewritten": REWRITTEN}
+REFUSED["check_unavailable"] = "This check is not available now. Open Tasks to see the current step."
+REFUSED["checking"] = "The check is in progress. Review the result before you select Done."
+REFUSED.update(agent_missing="The selected CLI is unavailable. Check the installation and restart the bot.",
+               agent_busy="Wait for the current turn or stop it first.",
+               stale_turn="This task changed. Read the current turn and try again.",
+               empty_message="Write a message first.")
+REFUSED["stale_check"] = "The check or session changed. Open the task and review the latest result."
+REFUSED["no_author"] = "Claude Code did not take the request. The check is still available. Select Open again and try again."
 
 
 def _cut(text: str, size: int) -> str:
@@ -152,6 +160,26 @@ def _card(row: dict, scale: float) -> str:
     head = f"<b>{row['id']} · {TYPE[draft['type']]}{_repo(draft)}</b>"
     if row["state"] in STATE:
         head = f"<b>[{STATE[row['state']]}]</b> {head}"
+    result = draft.get("verify") or {}
+    chat = draft.get("live")
+    if chat and row["state"] == "working":
+        stage = "Check" if result else "Plan" if chat["stage"] == "plan" else "Work"
+        title = chat["provider"].title() + " · " + stage
+        head = f"<b>{row['id']} · {title}{_repo(draft)}</b>"
+        if chat["busy"]:
+            head += "\nThe agent is working."
+        elif chat.get("error"):
+            head += "\n" + escape(chat["error"])
+        else:
+            head += "\n" + escape(_cut(row.get("reply", ""), int(1400 * scale)))
+        head += "\nReply to this card to message the agent."
+    elif row["state"] == "working" and result.get("manual"):
+        title = {"runs": "Check in progress", "error": "Check stopped", "failed": "Review the faults", "passed": "Review the result"}
+        head += "\n<b>" + title[result["state"]] + "</b>\n" + escape(_cut(result["summary"], int(800 * scale)))
+        for item in [one for one in result.get("items", []) if one["result"] != "met"][:3]:
+            head += "\n" + escape(_cut(f"{item['result']}: {item['text']}", int(160 * scale)))
+    elif row.get("can_check") and not result:
+        head += "\nStart check compares the current files with the request. It does not push or close the task."
     ask = [("(chặn việc) " if item["blocking"] else "") + item["text"] for item in draft["questions"]]
     same = draft.get("same")
     repeats = [("Có thể trùng", [f"{same['id']}: {same['reason']}"], 1, 300)] if same and row["state"] == "draft" else []
@@ -204,17 +232,55 @@ def joined(rows: list[dict], firsts: dict[int, dict]) -> tuple[str, dict]:
     return "\n".join(lines), {"inline_keyboard": keys}
 
 
+def check_key(result: dict) -> str:
+    """Identify the result that the owner read."""
+    if result.get("state") not in ("passed", "failed", "error") or result.get("again"):
+        return ""
+    return result.get("session") or str(int(result.get("at", 0) * 1000))
+
+
 def buttons(row: dict) -> dict:
     number = row["number"]
+    live = row["draft"].get("live") or {}
+    provider = live.get("provider", "")
+
+    def agent(label, action, token=""):
+        return _button(label, "agent", f"{action}:{number}:{provider}:{token}")
+
+    if live and row["state"] in ("done", "rejected"):
+        return {"inline_keyboard": [[agent("Reopen", "reopen")]]}
+    if live.get("busy"):
+        return {"inline_keyboard": [[agent("Stop", "stop", live["turn"])]]}
+    if live and row["state"] == "working":
+        keys = []
+        if live["stage"] == "plan":
+            keys.append([agent("Approve and edit files", "approve", live["plan"])] if live.get("plan")
+                        else [agent("Start plan", "plan", live["turn"])])
+        else:
+            result = row["draft"].get("verify") or {}
+            if key := check_key(result):
+                keys.append([_button("Request changes", "revise", f"{number}:{key}")])
+            keys.append([agent("Run check again" if result else "Start check", "review"), _button("Done", "done", number)])
+        keys.append([_button("Reject", "reject", number)])
+        return {"inline_keyboard": keys}
     if row["state"] == "working":
-        return {"inline_keyboard": [[_button("Done", "done", number)], [_button("Open again", "open", number), _button("Reject", "reject", number)]]}
+        result = row["draft"].get("verify") or {}
+        keys = []
+        if key := check_key(result):
+            keys.append([_button("Request changes", "revise", f"{number}:{key}")])
+        if row.get("can_check") and result.get("state") != "runs":
+            keys.append([_button("Run check again" if result else "Start check", "check", number)])
+        if result.get("state") != "runs":
+            keys.append([_button("Open again", "open", number), _button("Done", "done", number)])
+        return {"inline_keyboard": [*keys, [_button("Reject", "reject", number)]]}
     if row["state"] != "draft":
         return {"inline_keyboard": [[_button("Open again", "open", number)]] if board.can_open(row) else []}
     keys = [[_button("Reject", "reject", number)], []]
     if row["draft"]["questions"]:
         keys[1].append(_button("Questions for requester", "ask", row["batch"]))
     if not row["draft"].get("missing"):
-        keys.insert(0, [_button("Open in Claude Code", "open", number)])
+        plans = [_button("Plan with " + name.title(), "agent", f"plan:{number}:{name}:") for name in row.get("providers", [])]
+        keys.insert(0, plans or [_button("Start plan", "open", number)])
     if "same" in row["draft"]:
         keys.insert(0, [_button(f"Same request as {row['draft']['same']['id']}", "join", number)])
     if row.get("can_move"):
@@ -659,7 +725,7 @@ def check_runs(item: dict) -> bool:
 def can_push(item: dict) -> bool:
     """True if the task has a commit that no remote has. Git says this, and not the session (verify.py)."""
     result = item.get("verify")
-    return bool(result) and result.get("commits") != 0 and not check_runs(item) and item["session"].get("stage") != "plan"
+    return bool(result) and (result.get("commits") or 0) > 0 and not check_runs(item) and item["session"].get("stage") != "plan"
 
 
 def open_actions(item: dict) -> list[dict]:
@@ -669,7 +735,7 @@ def open_actions(item: dict) -> list[dict]:
 
 def can_look_again(item: dict) -> bool:
     """True if something can be open: the record has an action, or the session kept no record."""
-    return bool(open_actions(item) or not item.get("verify")) and not can_push(item) and not check_runs(item) and item["session"].get("stage") != "plan"
+    return bool(open_actions(item) or not item.get("verify")) and not item.get("can_check") and not can_push(item) and not check_runs(item) and item["session"].get("stage") != "plan"
 
 
 def _next_step(item: dict, scale: float) -> list[str]:
@@ -677,7 +743,11 @@ def _next_step(item: dict, scale: float) -> list[str]:
     if _ask_of(item)["kind"] != "report" or item["session"].get("stage") == "plan" or check_runs(item):
         return []
     result, actions = item.get("verify") or {}, open_actions(item)
-    if result.get("state") == "failed":
+    if item.get("can_check") and not result:
+        lines = ["<b>Start check</b>", "A separate session compares the current files with the request. It does not push or close the task."]
+    elif result.get("state") == "error":
+        lines = ["<b>Check stopped</b>", "Read the error below."]
+    elif result.get("state") == "failed":
         lines = ["<b>ĐỌC LỖI TRƯỚC</b>", "Kiểm tra độc lập thấy lỗi, xem bên dưới. Reply để nói Claude Code cần làm gì." + (" Chỉ bấm Push nếu bạn chấp nhận lỗi đó." if can_push(item) else "")]
     elif can_push(item):
         lines = ["<b>QUYẾT ĐỊNH PUSH</b>", (f"Kiểm tra độc lập không thấy lỗi, nhưng {open_points} điều kiện chưa xác nhận được. Xem các mục \"không rõ\" bên dưới trước." if (open_points := _not_confirmed(result)) else "Kiểm tra độc lập đã đạt." if result.get("state") == "passed" else "Kiểm tra độc lập không chạy được, bạn đọc kỹ báo cáo.") + (" Xem việc cần người làm bên dưới trước, vì có thể có việc phải làm trước khi push." if actions else "") + " Đồng ý thì bấm Push."]
@@ -685,11 +755,15 @@ def _next_step(item: dict, scale: float) -> list[str]:
         lines = ["<b>VIỆC CẦN LÀM BÂY GIỜ</b>"]
         for number, one in enumerate(actions, 1):
             lines.append(f"{number}. {_action(one, scale)}" + (f"\n<i>Xong khi: {escape(_cut(one['seen'], int(300 * scale)))}</i>" if one.get("seen") else ""))
-        lines.append("Làm xong mà hết lỗi: bấm Done. Còn lỗi hoặc chưa chắc: bấm Check again, Claude Code xem lại rồi báo bạn còn gì.")
+        lines.append("Làm xong mà hết lỗi: bấm Done. Còn lỗi hoặc chưa chắc: bấm Ask for update, Claude Code xem lại rồi báo bạn còn gì.")
+    elif result.get("manual") or _not_confirmed(result):
+        lines = ["Review the result below. Select Done only if the request is met."]
     elif result:
         lines = ["<b>XEM KẾT QUẢ RỒI BẤM DONE</b>", "Không còn việc nào mở. Có gì chưa đúng thì reply vào tin này."]
     else:
-        lines = ["<b>ĐỌC BÁO CÁO RỒI QUYẾT ĐỊNH</b>", "Phiên này không ghi việc còn mở. Hết lỗi: bấm Done. Còn lỗi hoặc chưa chắc: bấm Check again, Claude Code xem lại rồi báo bạn còn gì."]
+        lines = ["<b>ĐỌC BÁO CÁO RỒI QUYẾT ĐỊNH</b>", "Phiên này không ghi việc còn mở. Hết lỗi: bấm Done. Còn lỗi hoặc chưa chắc: bấm Ask for update, Claude Code xem lại rồi báo bạn còn gì."]
+    if check_key(result):
+        lines.append("Select Request changes to return the task to Work.")
     return ["", "<blockquote>" + "\n".join(lines) + "</blockquote>"]
 
 
@@ -785,8 +859,12 @@ def session_buttons(name: str, item: dict, given: dict, picked: list) -> dict:
     elif ask["kind"] == "permission":
         rows = [[key("Do not allow", "deny")] + ([] if push_waits(item) else [key("Allow", "allow")])]
     elif ask["kind"] == "report":
-        push = [key("Push", "push")] if can_push(item) else [key("Check again", "again")] if can_look_again(item) else []
-        rows = [[key("Answer", "type"), *push], [{"text": "Done", "callback_data": f"done:{item['number']}"}]]
+        push = [key("Push", "push")] if can_push(item) else [key("Ask for update", "again")] if can_look_again(item) else []
+        if item.get("can_check"):
+            push = [_button("Run check again" if item.get("verify") else "Start check", "check", item["number"])]
+        rows = [] if check_runs(item) else [[key("Answer", "type"), *push], [_button("Done", "done", item["number"])]]
+        if token := check_key(item.get("verify") or {}):
+            rows.insert(0, [_button("Request changes", "revise", f"{item['number']}:{token}")])
     else:
         question = session_question(item, given)
         many = question.get("multiSelect")

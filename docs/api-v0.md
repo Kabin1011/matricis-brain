@@ -35,8 +35,29 @@ The daemon `matricisd` is one process for each user (D-005). It listens on `127.
 | `GET /v0/ui/state` | none | `recording` (`missing`, `last_event`, `last_session`), `hook_errors_24h` (events that did not reach the daemon), `sessions`, `overlaps`; `missing` is true when a Claude Code session file is more than 15 minutes newer than the last hook event |
 | `GET /v0/ui/tasks` | none | `available`, `bot` (`state`: `running`, `stopped` or `not_set_up`; `error`; `work`; `telegram`: false if the owner did not connect it; `repos`: names of the repositories that the owner can select; `repo_info`: all repositories with `name`, `path`, `found` (not from `bot.json`) and `hidden` (D-026); `inbox`: number of messages for which the bot does not know the repository; `held`: work that waits for quota: `id`, `task`, `step`, `until` (Unix seconds); `replies`: the results of the last 20 orders of the app: `id`, `result`, `detail`, `number`, `errand`) and the newest 200 tasks: `number`, `id`, `title`, `type`, `repo`, `held` (or null), `state` (`draft`, `working` in a session of Claude Code, `done`, `rejected`, or `approved` from an older version), `column` (`waiting`, `working`, `closed`), `note`, `changed` (Unix seconds), `step` (only for the task that the bot works on), `size` (`small`, `medium`, `large`, or null for a session from before D-045), `verify` (null, or the separate check (D-050): `state` (`runs`, `passed`, `failed` or `error`), `summary`, `items` (`text`, `result`, `proof`), `commit`, `at`, `session` and `cost_usd`; and the record of the session (D-052): `now`, `waits` (`who`, `what`, `seen`), `code` (false without a commit of the task), `commits` (commits that no remote has), `folder`, `base` and `mark`), `session` (null, or what the session of a `working` task does now (D-044): `state` (`works`, `waits`, `asks`, `plan` (the plan waits for the owner), `limit`, `failed` or `closed`), `stage` (`plan` or `code`, D-045), `plan` (the text of the plan, or null), `ask` (null, or the question that the owner can answer in the app (D-048): `id`, `questions` as Claude Code gave them, and `until` (Unix seconds)), `at` (Unix seconds) and `text` (the last words of Claude or its question, or null)). `errands`: the newest 50 errands (D-030, D-031): `number`, `id`, `kind` (`research` or `notion`), `state`, `column`, `step`, `held`, `note`, `title`, `changed` and `body` (the result without the words of the request). `talks`: the last 30 questions of the owner to Claude (D-034), oldest first: `number`, `state` (`waiting`, `done`, `failed`), `question`, `answer`, `look`, `repo`, `commit`, `old`, `places`, `tasks`, `error`, `until`, `ask_repo`, `order` (the `id` of the order), `changed`, and for a reply to the open questions `answers`, `matched` and `not_used` (then `question` is null). `questions`: the open questions of all tasks (D-037): `n` (the number of the question), `key` (`d2` is draft 2), `index`, `id`, `title`, `form`, `text`, `why`, `options`, `blocking`, and `given` (the answer that waits for the owner: `kind` and `text`, or null) |
 | `GET /v0/ui/tasks/{number}` | none | one task: the fields above, `repeats` (later requests that the bot joined to it: `id`, `adds`), and `draft` (all its fields); 404 if the task does not exist |
-| `GET /v0/ui/asks` | none | `asks`: each open task with an item that waits for the owner, or with a message that its session did not take: `number`, `id`, `title`, `repo`, `verify` and `session`. The bot reads it for Telegram |
+| `GET /v0/ui/asks` | none | `asks` gives each open task with an item or message that waits for the session or the owner. The fields are `number`, `id`, `title`, `repo`, `verify`, `can_check` and `session`. The bot reads it for Telegram |
 | `POST /v0/shutdown` | none | `{"protocol_version":0,"stopping":true}`; starts graceful stop |
+
+The task list and task detail also give `can_check`. When true, the owner can start a separate check.
+The app sends the order `check` to the bot. The bot reads the task again before it starts the check.
+If `verify.manual` is true, the check uses only the current files. It gives no commit count.
+After a change request, the task detail keeps the last result in `draft.previous_check`.
+The owner can read the instructions in `draft.change_request`. A new check sets `verify` again.
+
+### Task conversations
+
+The bot lists available CLI programs in `bot.providers`. Each task has a `live` field.
+It holds the provider, stage, active turn, pending state and plan ID. A null field identifies the older workflow or a new draft.
+The page sends orders only through the app pipe. The bot checks the task ID, draft number and provider.
+An approval must match the plan ID. A change request must match the check ID.
+
+`GET /v0/ui/tasks/{number}/stream` requires the bearer token and the local browser headers.
+It returns server-sent events. Each data line contains a JSON array of conversation turns.
+The first array contains up to 60 turns for the task and repository. Later arrays contain changed turns.
+Replace each turn by ID. On reconnect, read the snapshot again. Do not repeat an order.
+The bot keeps the conversation in the private intake database. The stream omits provider thread IDs and tool input and output.
+Claude sends partial text. Codex sends activity and complete message items. A separate session checks the files.
+Up to eight messages can wait for a task. Stop cancels the queue. After a restart, interrupted turns require an owner decision.
 
 The dashboard routes require a local `Host` header. The value must be `127.0.0.1:<port>` or
 `localhost:<port>`. They accept no origin or the matching local origin. The HTML route needs no

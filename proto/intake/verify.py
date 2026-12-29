@@ -123,6 +123,22 @@ text of the page in place of pictures where you can. If the diff changes no scre
    The author says that this command starts the product with test data: {start}
    Examine it before you use it. If it can reach production or its data, do not start it, and say this in "used"."""
 NO_BROWSER = """There is no browser tool here. Say "cannot tell" for a requirement that only the running product can show."""
+CURRENT = """Check the request against the current files of this repository. The session left no work record.
+You do not know which changes belong to this task. Do not assume that a commit belongs to it.
+
+{limits}
+
+Read the relevant files. For each requirement, give its number, result and proof.
+If you need a running product or production data, use "cannot tell". Do not start the product.
+Give the checks that you did in "checks". Set "checks_pass" to false if a check fails.
+Give the faults and other observations in "faults" and "also". Set "used" to "File review only."
+
+Requirements:
+{items}
+
+The task:
+{task}
+"""
 CONTINUE = "The usage limit stopped you. Continue the check from where you stopped, and give the result."
 SCHEMA = {
     "type": "object", "additionalProperties": False, "required": ["items", "checks_pass", "checks", "used", "faults", "also"],
@@ -194,7 +210,14 @@ def _record(work: dict) -> dict:
 
 def points(row: dict, work: dict) -> list[str]:
     """Return what the check must confirm: each requirement, or the conclusion of the author."""
-    return row["draft"]["done_when"] if work["code"] else [work["now"], "No change of code in this repository is necessary now."]
+    draft = row["draft"]
+    if work.get("manual") or work["code"]:
+        items = draft.get("done_when") or [draft["title"]]
+    else:
+        items = [work["now"], "No change of code in this repository is necessary now."]
+    if draft.get("change_request"):
+        return [*items, "Change requested by the owner: " + draft["change_request"]]
+    return items
 
 
 def _shared(folder: Path) -> Path:
@@ -224,6 +247,8 @@ def browser_file(folder: Path) -> Path | None:
 
 def prompt(row: dict, work: dict, task: str) -> str:
     items = "\n".join(f"{number}. {text}" for number, text in enumerate(points(row, work), 1))
+    if work.get("manual"):
+        return CURRENT.format(limits=LIMITS, items=items, task=task)
     more = [f"\n{title}:\n{work[key]}\n" for title, key in (
         ("Answers of the owner to the author", "answers"), ("Notes of the author about an earlier check", "notes")) if work[key]]
     if not work["code"]:
@@ -234,10 +259,11 @@ def prompt(row: dict, work: dict, task: str) -> str:
                          answers="".join(more), task=task)
 
 
-def command(session: str, servers: Path | None, rule: str, again: bool = False) -> list[str]:
+def command(session: str, servers: Path | None, rule: str, again: bool = False, manual: bool = False) -> list[str]:
     """Return the command. The session has the settings, the hooks and the instructions of the owner, but no connector."""
     return [claude_cli.find_claude(), "-p", "--model", MODEL, "--resume" if again else "--session-id", session, "--permission-mode", MODE,
             "--max-budget-usd", str(LIMIT_USD), "--json-schema", json.dumps(SCHEMA),
+            *(["--tools", "Read,Glob,Grep"] if manual else []),
             "--allowedTools", ",".join([rule, *(["mcp__browser"] if servers else [])]), "--disallowedTools", ",".join(DENIED),
             "--strict-mcp-config", *(["--mcp-config", str(servers)] if servers else []),
             "--output-format", "stream-json", "--verbose"]
@@ -280,10 +306,36 @@ def faults_text(verify: dict) -> str:
     return "\n".join([verify["summary"], *lines, f"Repair the faults that are real. Then write {WORK} again in each case."])
 
 
+def request_check(store: Store, row: dict, now: float) -> bool:
+    """Queue one check. A new record of the author always takes priority."""
+    old = row["draft"].get("verify") or {}
+    if row["state"] != "working" or old.get("again") or old.get("state") == "runs":
+        return False
+    if old and not old.get("manual") and old.get("state") != "error":
+        return False
+    manual = not old or old.get("manual", False)
+    written = old.get("work", now)
+    if manual:
+        path = work_file(store.folder / "tasks" / row["id"])
+        try:
+            written = path.stat().st_mtime
+        except FileNotFoundError:
+            pass
+        except OSError:
+            return False
+        else:
+            if written != row["draft"].get("previous_check", {}).get("work"):
+                return False
+    check = {"state": "runs", "at": now, "work": written, "returns": 0,
+             "items": [], "summary": "The check waits.", "manual": manual}
+    return store.queue_check(row["number"], row["changed"], check)
+
+
 class Checker:
     """Start the checks, one after the other, and keep their results. `look` runs again and again in a thread of the bot."""
 
-    def __init__(self, store: Store, repo_of, read_rule, to_author, *, clock=time.time, run=None):
+    def __init__(self, store: Store, repo_of, read_rule, to_author, *, clock=time.time, run=None, notify=None):
+        self._notify = notify
         self._store, self._repo_of, self._read_rule, self._to_author = store, repo_of, read_rule, to_author
         self._clock, self._run = clock, run or self._session
         self._ended: queue.Queue = queue.Queue()
@@ -298,7 +350,8 @@ class Checker:
     def look(self) -> None:
         self._take_results()
         waits = []
-        rows = {row["number"]: row for row in self._store.open_drafts() if row["state"] == "working"}
+        rows = {row["number"]: row for row in self._store.open_drafts()
+                if row["state"] == "working" and not row["draft"].get("live")}
         if self._job and self._job[0] not in rows:
             self.stop()  # The owner closed the task.
         for row in rows.values():
@@ -319,7 +372,9 @@ class Checker:
             written = work_file(self.folder(row)).stat().st_mtime
         except OSError:
             return verify
-        if written != verify.get("work"):
+        if (not verify or verify.get("manual")) and written == row["draft"].get("previous_check", {}).get("work"):
+            return verify
+        if verify.get("manual") or written != verify.get("work"):
             if kept := self._same_work(row, verify):
                 self._save(row, {**verify, **kept, "work": written})
                 return row["draft"]["verify"]
@@ -361,7 +416,14 @@ class Checker:
         folder = self.folder(row)
         try:
             repo = self._repo_of(row)
-            work = read_work(work_file(folder), repo)
+            if verify.get("manual"):
+                if not repo:
+                    raise RepoError("This task has no repository.")
+                work = {"manual": True, "folder": repo, "code": False}
+                record = {"manual": True, "now": "Check of the current files only. There is no new work record."}
+            else:
+                work = read_work(work_file(folder), repo)
+                record = _record(work)
             text = (folder / "task.md").read_text(encoding="utf-8")
             task = text[text.find("\n# ") + 1:]  # The first part is an instruction to the author.
         except BadWork as error:
@@ -371,7 +433,7 @@ class Checker:
             self._finish(row, dict(verify, state="error", items=[], summary=f"Not checked. {error}"))
             return
         now = self._clock()
-        self._save(row, {**{key: verify[key] for key in ("work", "returns")}, "state": "runs", "at": now, "until": now + LIMIT_SECONDS, **_record(work),
+        self._save(row, {**{key: verify[key] for key in ("work", "returns")}, "state": "runs", "at": now, "until": now + LIMIT_SECONDS, **record,
                          "session": session, "items": [], "summary": "A separate session checks the work."})
         self._job, self._stopped = (row["number"], session), False
         threading.Thread(target=self._thread, args=(self._job, row, work, prompt(row, work, task) if not again else CONTINUE, session, again), daemon=True).start()
@@ -380,7 +442,7 @@ class Checker:
         try:
             before = _state(work["folder"])
             result, stats = self._run(row, work, text, session, again)
-            verify = judge(points(row, work), result, *([] if work["code"] else ["points confirmed"]))
+            verify = judge(points(row, work), result, *([] if work["code"] or work.get("manual") else ["points confirmed"]))
             if _state(work["folder"]) != before:
                 verify["summary"] += "\nThe files or the commit changed during the check, so the result can be for older code."
             verify["cost_usd"] = round(stats["cost_usd"], 2)
@@ -403,7 +465,7 @@ class Checker:
         env = dict(os.environ, MCP_CONNECTION_NONBLOCKING="0", MCP_TIMEOUT="120000")
         options = {"creationflags": subprocess.CREATE_NO_WINDOW} if os.name == "nt" else {"start_new_session": True}
         with open(own / "errors.txt", "w+b") as errors, subprocess.Popen(
-                command(session, servers, self._read_rule(self.folder(row)), again), cwd=work["folder"], env=env,
+                command(session, servers, self._read_rule(self.folder(row)), again, work.get("manual", False)), cwd=work["folder"], env=env,
                 stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=errors, **options) as process:
             self._process = process
             too_long = threading.Event()
@@ -443,10 +505,12 @@ class Checker:
 
     def _finish(self, row: dict, verify: dict) -> None:
         """Keep the result. The first faults go to the author, and the check is not at its end then."""
-        if verify["state"] == "failed" and not verify["returns"]:
+        if verify["state"] == "failed" and not verify["returns"] and not verify.get("manual"):
             verify = dict(verify, state="runs", back=faults_text(verify), returns=1, at=self._clock(),
                           summary=f"The check found faults. The author gets them.\n{verify['summary']}")
         self._save(row, verify)
+        if verify.get("manual") and self._notify:
+            self._notify(row["number"])
 
     def _give_back(self, row: dict, verify: dict) -> None:
         """Give the faults to the author. If the author does nothing, the owner gets them."""

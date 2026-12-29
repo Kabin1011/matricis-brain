@@ -25,3 +25,23 @@ async function get(path) {
   if (!response.ok) throw Error("The dashboard request failed (" + response.status + ").");
   return response.json();
 }
+// EventSource cannot send the bearer header. Keep the token out of URLs.
+async function streamTurns(number, signal, update) {
+  const response = await fetch("/v0/ui/tasks/" + number + "/stream", {
+    headers: { Authorization: "Bearer " + token() }, signal, cache: "no-store"
+  });
+  if (!response.ok) throw Error("The conversation is unavailable.");
+  const reader = response.body.pipeThrough(new TextDecoderStream()).getReader();
+  let tail = "";
+  try {
+    while (!signal.aborted) {
+      const { value, done } = await reader.read();
+      if (done) break;
+      const lines = (tail + value).split("\n");
+      tail = lines.pop();
+      for (const line of lines) if (line.startsWith("data:")) update(JSON.parse(line.slice(5)));
+    }
+  } finally {
+    await reader.cancel();
+  }
+}

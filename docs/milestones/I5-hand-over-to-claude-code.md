@@ -13,7 +13,7 @@ session of Claude Code does the code.
 
 1. A message becomes a task, and the owner answers the questions. This does not read the code any more. The task gets the
    exact words of each answer at once, without a model (D-047).
-2. "Open in Claude Code" translates the notes and answers of the owner. The intake translated the task already (D-056).
+2. "Start plan" translates the notes and answers of the owner. The intake translated the task already (D-056).
    It then starts Claude Code in the background, in the folder of
    the repository. No window opens (D-058). The first message of the session is the full task: the translation, the first words, the answers, the
    open questions, repeated requests, and the paths of the pictures.
@@ -49,7 +49,13 @@ The rules are few (D-047). The session decides how it works, also if it starts m
 subagent reads the code again. An instruction of the owner in the session is above these rules.
 
 The page shows a stage when there is a proof of it: "Work" starts at the approval of the plan (a hook), and "Check" starts
-when the author gives its work to the separate check.
+when the author gives its work to the separate check or the owner starts a check.
+
+If the author left no work record after plan approval, select "Start check" in the app.
+In Telegram, open the task from `/tasks`. Select "Start check".
+The separate session compares the current files with the requirements. It uses only Read, Glob and Grep.
+It cannot test a running product or confirm production data. It does not assign commits to the task.
+The owner gets the findings even if the original session is gone. A new work record takes priority.
 
 ## The record of the task
 
@@ -61,9 +67,18 @@ the proof. Matricis shows these words, and it adds only facts that it can see it
 |---|---|
 | "Next: Owner: Add credits at the provider" | The first open action of the record |
 | "Ready to push.", and the button "Push" | Git: the task has a commit that no remote has |
-| "Check again" | An open action or a session without a record, and no commit to push. The same session looks again and continues |
+| "Start check" | The task has no record. A separate session checks the current files |
+| "Request changes" | Send instructions and the check summary to the author. Return to Work |
+| "Run check again" | Repeat a file check or retry a check that stopped with an error |
+| "Ask for update" | The original session reviews open actions when there is no commit to push |
 | "Nothing is open. Look at the result, then select Done." | A record without an open action, and no commit to push |
-| "Done" | Always. The session does not close a task |
+| "Done" | The owner confirms the result. A check never closes a task |
+
+After a check, select "Request changes" in the app or Telegram.
+In Telegram, reply directly to the question. The bot checks the task number and the check ID.
+The bot keeps the result if it cannot send the request.
+The app shows the last result under "Previous check and requested changes".
+A new work record starts a new check. The old record cannot start it.
 
 "Open again" opens the same session. If Claude Code does not have it any more, a new session starts.
 

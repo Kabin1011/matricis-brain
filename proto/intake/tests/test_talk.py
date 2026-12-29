@@ -464,7 +464,7 @@ class AnswerTests(TalkBase):
         state = self.talk.calls[0]["input"]["state"]
         self.assertEqual(state["open"][0]["state"], talk.NEXT["answer"])
         self.assertEqual(state["open"][0]["buttons"], [
-            "Answer 2 questions", "Open in Claude Code", "Reject", "Questions for requester", "Change repository"])
+            "Answer 2 questions", "Start plan", "Reject", "Questions for requester", "Change repository"])
         self.assertEqual(state["open"][0]["details"]["open_questions"], [item["text"] for item in TWO])
         self.assertIsNone(self.talk.calls[0]["folder"])
 

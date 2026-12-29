@@ -82,7 +82,10 @@ def find_codex() -> str:
     if not exe:
         raise ClaudeError("The codex command is not in PATH.")
     if exe.lower().endswith((".cmd", ".bat")):
-        native = sorted((Path(exe).parent / "node_modules" / "@openai").rglob("codex.exe"))
+        # npm can leave an old executable in a hidden folder after an update.
+        root = Path(exe).parent / "node_modules" / "@openai"
+        native = sorted(path for path in root.rglob("codex.exe")
+                        if not any(part.startswith(".") for part in path.relative_to(root).parts))
         if not native:
             raise ClaudeError("The codex command is a batch file, and codex.exe is not beside it.")
         return str(native[0])

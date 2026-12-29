@@ -11,7 +11,7 @@
   python proto/intake/intake.py service
   python proto/intake/intake.py form <file.html>
 
-The command "open" gives the task to a normal session of Claude Code in a new window.
+The command "open" starts Claude Code in the background for the task.
 
 The command "service" is the bot for the Matricis app. It asks no question. It reads its options from the file
 bot.json in the data folder (see bot.example.json), and it writes its state to the store for the app.

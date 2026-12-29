@@ -1824,6 +1824,85 @@ class BotOpenTests(BotBase):
         reply = json.loads(self.store.get("replies"))[-1]
         return reply["result"], reply["number"]
 
+    def finished_check(self):
+        self.send_form()
+        self.tap("open:1")
+        check = {"state": "failed", "manual": True, "session": "v1", "at": 1, "summary": "The date is wrong."}
+        self.store.set_verify(1, check)
+        state = {"verify": check, "session": {"state": "waits", "stage": "code"}}
+        patch = mock.patch.object(telegram.sessions, "task_state", return_value=state)
+        patch.start()
+        self.addCleanup(patch.stop)
+        return check
+
+    def test_return_to_work_in_the_app(self):
+        check = self.finished_check()
+        with mock.patch.object(telegram.sessions, "to_session", side_effect=[False, True]) as send:
+            self.assertEqual(self.order("revise", 1, ask="old", note="Use UTC")[0], "stale_check")
+            send.assert_not_called()
+            self.assertEqual(self.order("revise", 1, ask="v1", note="Use UTC")[0], "done")
+            self.assertIn("Use UTC", send.call_args.args[2])
+            self.assertIn(check["summary"], send.call_args.args[2])
+            self.assertEqual(self.order("revise", 1, ask="v1", note="Use UTC")[0], "stale_check")
+        draft = self.store.draft(1)["draft"]
+        self.assertNotIn("verify", draft)
+        self.assertEqual((draft["previous_check"], draft["change_request"]), (check, "Use UTC"))
+
+    def test_return_to_work_uses_the_report_of_this_task_only(self):
+        self.finished_check()
+        waiting = [{"number": n, "session": {"ask": {"id": f"r{n}", "kind": "report"}}} for n in (2, 1)]
+        with mock.patch.dict(telegram.sessions._link, {"key": "test"}), mock.patch.object(telegram.sessions, "waiting", return_value=waiting):
+            self.assertEqual(self.order("revise", 1, ask="v1", note="Use UTC")[0], "done")
+        sent, = json.loads(self.store.get("session_orders"))
+        self.assertEqual(sent["id"], "r1")
+        self.assertIn("Use UTC", json.loads(sent["order"])["text"])
+        self.assertEqual(len(self.started), 1)
+
+    def test_return_to_work_from_a_reply_on_the_phone(self):
+        check = self.finished_check()
+        self.tap("card:d1")
+        self.assertIn("revise:1:v1", self.keys())
+        self.tap("revise:1:v1")
+        self.push(text="Use UTC", reply_to_message={"message_id": len(self.state["sent"])})
+        with mock.patch.object(telegram.sessions, "to_session", return_value=True) as send:
+            self.bot.step()
+            send.assert_called_once()
+        self.assertEqual(self.store.draft(1)["draft"]["previous_check"], check)
+        self.assertEqual(self.store.waiting_count(), 0)
+
+    def test_the_inbox_cannot_take_a_change_request(self):
+        self.finished_check()
+        self.tap("revise:1:v1")
+        self.push(text="Use UTC", reply_to_message={"message_id": len(self.state["sent"])})
+        self.bot.desk.take(self.bot._updates(int(self.store.get("offset", "0")), 0))
+        self.assertEqual(self.bot.desk._count(), 0)
+        self.bot.desk._ask_inbox("ask", 0)
+        update, = self.store.news()
+        self.assertEqual(update["revision"], "1:v1")
+
+    def test_keep_the_result_if_the_author_cannot_take_the_changes(self):
+        check = self.finished_check()
+        with mock.patch.object(telegram.sessions, "to_session", return_value=False), mock.patch.object(handoff, "open_task", return_value=False):
+            self.assertEqual(self.order("revise", 1, ask="v1", note="Use UTC")[0], "no_author")
+        self.assertEqual(self.store.draft(1)["draft"]["verify"], check)
+
+    def test_start_a_check_in_the_app_or_on_the_phone(self):
+        self.send_form()
+        self.tap("open:1")
+        with mock.patch.object(telegram.sessions, "task_state", return_value={"can_check": False}):
+            self.assertEqual(self.order("check", 1)[0], "check_unavailable")
+        with mock.patch.object(telegram.sessions, "task_state", return_value={"can_check": True}):
+            self.tap("card:d1")
+            self.assertIn("check:1", self.keys())
+            self.tap("check:1")
+            self.assertEqual(self.store.draft(1)["draft"]["verify"]["state"], "runs")
+            self.assertEqual(self.order("done", 1)[0], "checking")
+            self.assertNotIn("done:1", self.keys())
+            self.assertEqual(self.order("check", 1)[0], "check_unavailable")
+            self.store.set_verify(1, {"state": "error", "manual": True, "summary": "No quota."})
+            self.assertEqual(self.order("check", 1)[0], "done")
+            self.assertEqual(self.store.draft(1)["state"], "working")
+
     def test_open_and_done(self):
         self.send_form()
         self.assertIn("open:1", self.keys())
@@ -1964,7 +2043,8 @@ class CommandLineTests(Base):
         def bot(api, *args, _make=telegram.Bot, **options):
             made.append(api)
             if api is None:
-                bot = _make(api, *args, **options)
+                # The test does not need a live agent to rewrite old questions.
+                bot = _make(api, *args, talker_agents=lambda *_: NoTalk(), **options)
                 order = bot.order
                 bot.order = lambda line: (order(line), pairs.write_text('{"token": "SECRET", "owner": 42}'))
                 return bot

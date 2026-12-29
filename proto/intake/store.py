@@ -37,6 +37,12 @@ CREATE TABLE IF NOT EXISTS result(
   scope TEXT NOT NULL, key TEXT NOT NULL, value TEXT NOT NULL, made REAL NOT NULL, PRIMARY KEY(scope, key));
 CREATE TABLE IF NOT EXISTS news(id INTEGER PRIMARY KEY, body TEXT NOT NULL);
 CREATE TABLE IF NOT EXISTS setting(name TEXT PRIMARY KEY, value TEXT NOT NULL);
+CREATE TABLE IF NOT EXISTS conversation(
+  id INTEGER PRIMARY KEY, request TEXT UNIQUE NOT NULL, task TEXT NOT NULL, repo TEXT NOT NULL,
+  draft INTEGER NOT NULL, provider TEXT NOT NULL, kind TEXT NOT NULL, message TEXT NOT NULL,
+  answer TEXT DEFAULT '', activity TEXT DEFAULT '', state TEXT NOT NULL, thread TEXT DEFAULT '',
+  changed REAL NOT NULL);
+CREATE INDEX IF NOT EXISTS conversation_task ON conversation(task, repo, id);
 """
 
 KEEP_RESULTS_SECONDS = 14 * 86400
@@ -318,6 +324,23 @@ class Store:
         with self.db:
             self.db.execute("UPDATE draft SET state='working', body=json_set(body,'$.session',?,'$.size',?), changed=? "
                             "WHERE id=? AND state IN ('draft','working')", (session, size, time.time(), number))
+
+    def queue_check(self, number: int, changed: float, check: dict) -> bool:
+        """Refuse an order if another check or decision changed the task."""
+        with self.db:
+            result = self.db.execute("UPDATE draft SET body=json_set(body,'$.verify',json(?)), changed=? "
+                                     "WHERE id=? AND state='working' AND changed=?",
+                                     (json.dumps(check), time.time(), number, changed))
+        return result.rowcount == 1
+
+    def return_to_work(self, number: int, check: dict, note: str) -> bool:
+        """Keep the last check for comparison. Only a new work record can start the next check."""
+        with self.db:
+            result = self.db.execute(
+                "UPDATE draft SET body=json_remove(json_set(body,'$.previous_check',json_extract(body,'$.verify'),"
+                "'$.change_request',?), '$.verify'), changed=? WHERE id=? AND state='working' "
+                "AND json_extract(body,'$.verify')=json(?)", (note, time.time(), number, json.dumps(check)))
+        return result.rowcount == 1
 
     def set_verify(self, number: int, verify: dict) -> None:
         """Keep the state of the check of a finished work."""

@@ -80,6 +80,56 @@ impl App {
 }
 
 #[tokio::test]
+async fn the_agent_stream_is_private_and_follows_one_task() {
+    let app = app();
+    let conn = bot_db(&app.home.path);
+    let body = json!({"repo":"clock","live":{"provider":"codex","stage":"code","busy":true}});
+    add_draft(&conn, 1, "working", body.clone());
+    add_draft(&conn, 2, "working", body);
+    conn.execute_batch("INSERT INTO conversation(request,task,repo,draft,provider,kind,message,state,thread,changed)
+         VALUES('a','T-0001','clock',1,'codex','chat','Hello','running','PRIVATE-ID',1),
+         ('b','T-0002','clock',2,'claude','chat','Other task','running','',1);").unwrap();
+    let path = "/v0/ui/tasks/1/stream";
+    assert_eq!(
+        app.call("GET", path, false).await.0,
+        StatusCode::UNAUTHORIZED
+    );
+    let request = Request::builder()
+        .uri(path)
+        .header("host", "127.0.0.1:47700")
+        .header("authorization", format!("Bearer {}", app.token))
+        .body(Body::empty())
+        .unwrap();
+    let mut stream = app
+        .router
+        .clone()
+        .oneshot(request)
+        .await
+        .unwrap()
+        .into_body();
+    let read = |bytes: axum::body::Bytes| String::from_utf8(bytes.to_vec()).unwrap();
+    let first = read(stream.frame().await.unwrap().unwrap().into_data().unwrap());
+    assert!(first.contains("Hello"));
+    for secret in ["Other task", "CHAT-SECRET", "PRIVATE-ID"] {
+        assert!(!first.contains(secret));
+    }
+    let task = app.get("/v0/ui/tasks/1").await;
+    assert_eq!(task["column"], "working");
+    assert_eq!(task["can_check"], false);
+    conn.execute(
+        "UPDATE conversation SET answer='Partial',changed=2 WHERE request='a'",
+        [],
+    )
+    .unwrap();
+    let frame = tokio::time::timeout(std::time::Duration::from_secs(4), stream.frame())
+        .await
+        .unwrap()
+        .unwrap()
+        .unwrap();
+    assert!(read(frame.into_data().unwrap()).contains("Partial"));
+}
+
+#[tokio::test]
 async fn each_state_goes_to_its_column() {
     let app = app();
     let conn = bot_db(&app.home.path);
@@ -672,6 +722,7 @@ async fn a_task_shows_its_stage_and_the_plan() {
             "{name}"
         );
         assert_eq!(task["size"], "large");
+        assert_eq!(task["can_check"], state == "waits");
         assert_eq!(
             task["note"] == "The plan waits for your approval.",
             state == "plan"
@@ -687,6 +738,7 @@ async fn a_task_shows_its_stage_and_the_plan() {
     };
     set("runs");
     let task = app.get("/v0/ui/tasks/1").await;
+    assert_eq!(task["can_check"], false);
     assert_eq!(
         (&task["column"], &task["note"], &task["verify"]),
         (
@@ -754,6 +806,12 @@ async fn a_task_shows_its_stage_and_the_plan() {
     let state = matricisd::init_state(&app.home.path).unwrap();
     state.set_intake_dir(app.home.path.clone());
     app.router = matricisd::api::app(state);
+    conn.execute("UPDATE draft SET body = json_remove(body, '$.verify')", [])
+        .unwrap();
+    let task = app.get("/v0/ui/tasks/1").await;
+    assert_eq!(task["session"]["ask"], Value::Null);
+    assert_eq!(task["can_check"], true);
+    assert_eq!(task["column"], "waiting");
     hook(&app, "UserPromptSubmit", json!({})).await;
     let task = app.get("/v0/ui/tasks/1").await;
     assert_eq!(task["session"]["stage"], "code");
