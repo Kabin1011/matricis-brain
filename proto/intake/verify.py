@@ -40,6 +40,7 @@ MODEL = "sonnet"
 MODE = "auto"  # Claude Code examines each command. No person is there to answer a question.
 LIMIT_SECONDS = 45 * 60  # No person looks at this session, so a session that does not end must stop.
 LIMIT_USD = 5
+CACHE = "5m"  # A check seldom waits. The default of a plan, 1 hour, makes each write to the cache cost 60 % more (D-063).
 REPAIR_SECONDS = 60 * 60  # The author did not write the file again. The owner then gets the faults of the first check.
 COUNT_SECONDS = 30  # Time between two looks at git, to see that a commit was pushed.
 MOST_WAITS, LONGEST_WAIT = 10, 600
@@ -462,7 +463,7 @@ class Checker:
         own.mkdir(parents=True, exist_ok=True)
         servers = browser_file(own) if work["code"] else None
         # Without the variable, the session starts before the browser tools are ready, and does not see them.
-        env = dict(os.environ, MCP_CONNECTION_NONBLOCKING="0", MCP_TIMEOUT="120000")
+        env = dict(os.environ, MCP_CONNECTION_NONBLOCKING="0", MCP_TIMEOUT="120000", CLAUDE_CODE_PROMPT_CACHE_TTL=CACHE)
         options = {"creationflags": subprocess.CREATE_NO_WINDOW} if os.name == "nt" else {"start_new_session": True}
         with open(own / "errors.txt", "w+b") as errors, subprocess.Popen(
                 command(session, servers, self._read_rule(self.folder(row)), again, work.get("manual", False)), cwd=work["folder"], env=env,
