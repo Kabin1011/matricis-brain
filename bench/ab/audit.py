@@ -18,16 +18,19 @@ import statistics
 import time
 from pathlib import Path
 
+import shorten
+
 # USD for one million tokens: input, output, cache read. Source: the price page of Anthropic, 2026-12-30.
 PRICES = {"fable-5-2": (8, 40, .2), "fable": (10, 50, 1), "opus-5-6": (4, 20, .2), "opus-5-5": (4, 20, .2), "opus": (5, 25, .5),
           "sonnet-5-6": (2, 10, .1), "sonnet-5-5": (2, 10, .1), "sonnet-5": (2, 10, .2), "sonnet": (3, 15, .3),
           "haiku-5-5": (.1, .5, .01), "haiku": (1, 5, .1)}
 SHORT, LONG = 1.25, 2.0  # Price of a cache write against the input price, for 5 minutes and for 1 hour.
 FIVE_MINUTES, HOUR = 300, 3600
-PARTS = ("start", "tools", "output", "other")
+# "cut" is the text that shorten.py would remove from the output of a command. "cut_failed": the command failed, so the hook
+# cannot change its output.
+PARTS = ("start", "tools", "output", "other", "cut_tests", "cut_diff", "cut_failed")
 LOOK = re.compile(r"^\s*(cd [^&;|]+&& *)?(rg|grep|ls|cat|head|tail|sed -n|find|git (log|show|diff|status|grep|ls-files)|wc|tree"
                   r"|Get-Content|Get-ChildItem|Select-String)\b")
-TESTS = re.compile(r"\b(npm|npx|pnpm|yarn|vitest|jest|pytest|unittest|cargo|tsc|eslint|playwright|supabase|gradle|mvn|make)\b")
 PING = 55 * 60  # A small call in this interval keeps a cache of 1 hour.
 CAPS = (3, 8, 12, 24)  # Hours after which the small calls stop.
 BIG = 8000  # Characters.
@@ -72,7 +75,7 @@ def label(block):
     if name not in ("Bash", "PowerShell"):
         return "mcp" if name.startswith("mcp__") else name
     command = str((block.get("input") or {}).get("command", ""))
-    return "shell: " + ("tests and builds" if TESTS.search(command) else "git diff or show" if re.search(r"\bgit\b.*\b(diff|show)\b", command)
+    return "shell: " + ("tests and builds" if shorten.TESTS.search(command) else "git diff or show" if re.search(r"\bgit\b.*\b(diff|show)\b", command)
                         else "read or search" if LOOK.match(command) else "other")
 
 
@@ -92,6 +95,7 @@ def read(path, seen):
     """Return the calls of one session in their order, and what came between them."""
     calls, by_id, names = [], {}, {}
     waiting, big, asked, first, folder = collections.Counter(), 0, None, None, ""
+    commands, cut = {}, collections.Counter()
     with path.open(encoding="utf-8", errors="replace") as file:
         for line in file:
             try:
@@ -112,6 +116,11 @@ def read(path, seen):
                         size = size_of(block.get("content"))
                         waiting[names.get(block.get("tool_use_id"), "?")] += size
                         big += size if size > BIG else 0
+                        command, text = commands.get(block.get("tool_use_id"), ""), text_of(block.get("content") or "")
+                        made = shorten.shorten(command, text) if command else None
+                        if made is not None:
+                            saved = size - len(made) - len(shorten.note(shorten.kind(command), "x" * 80))
+                            cut["cut_failed" if block.get("is_error") else f"cut_{shorten.kind(command)}"] += max(0, saved)
                 continue
             usage, key = message.get("usage"), message.get("id")
             if row.get("type") != "assistant" or not usage or not key or not price(message.get("model") or ""):
@@ -120,11 +129,13 @@ def read(path, seen):
             if call is None:
                 if key in seen:  # A copy of a session has the old calls again.
                     waiting.clear()
+                    cut.clear()
                     big = 0
                     continue
-                call = by_id[key] = {"at": at, "asked": asked or at, "model": message["model"], "results": dict(waiting), "big": big,
+                call = by_id[key] = {"at": at, "asked": asked or at, "model": message["model"], "results": dict(waiting), "big": big, "cut": dict(cut),
                                      "text": 0, "tool": 0, "used": [], "out": 0}
                 waiting.clear()
+                cut.clear()
                 big = 0
                 calls.append(call)
             made = usage.get("cache_creation") or {}
@@ -137,6 +148,7 @@ def read(path, seen):
                     call["text"] += len(block["text"])
                 elif block.get("type") == "tool_use":
                     names[block["id"]] = label(block)
+                    commands[block["id"]] = str((block.get("input") or {}).get("command", ""))
                     call["tool"] += len(json.dumps(block.get("input") or {}))
                     call["used"].append((block["name"], looks(block)))
     seen.update(by_id)
@@ -174,6 +186,9 @@ def study(calls, total):
                 total["fit_tokens"] += rest
                 total["fit_characters"] += characters
                 total["big"] += call["big"]
+                for part, size in call["cut"].items():
+                    grown[part] = rest * size / characters
+                    grown["tools"] -= grown[part]
                 for name, size in call["results"].items():
                     total["by_tool"][name] += rest * size / characters
         added = sum(grown.values())

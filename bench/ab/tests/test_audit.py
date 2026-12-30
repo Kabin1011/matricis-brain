@@ -52,6 +52,27 @@ class Audit(unittest.TestCase):
             self.assertAlmostEqual(total["five"], 123300 * 5 + 60000 * .2 + 400 * 20)
             self.assertEqual(audit.read(path, seen)[0], [])  # A copy of the session adds nothing.
 
+    def test_the_replay_of_the_hook_finds_the_cost_of_the_removed_text(self):
+        def rows(failed):
+            text = "\n".join(f" ok file{n}" for n in range(1000))
+            return [said("2026-12-29T00:00:00Z", "hello"),
+                    call("2026-12-29T00:00:05Z", "m1", 0, 60000, 100, {"type": "tool_use", "id": "k1", "name": "Bash", "input": {"command": "npm test"}}),
+                    said("2026-12-29T00:00:06Z", [{"type": "tool_result", "tool_use_id": "k1", "content": text, "is_error": failed}]),
+                    call("2026-12-29T00:00:10Z", "m2", 60000, 3100, 100, {"type": "text", "text": "done"}),
+                    said("2026-12-29T00:00:20Z", "more"),
+                    call("2026-12-29T00:00:30Z", "m3", 63100, 200, 100, {"type": "text", "text": "done"})]
+        for failed, part in ((False, "cut_tests"), (True, "cut_failed")):
+            with tempfile.TemporaryDirectory() as folder:
+                path = Path(folder) / "one.jsonl"
+                path.write_text("\n".join(map(json.dumps, rows(failed))), encoding="utf-8")
+                total = audit.empty()
+                audit.study(audit.read(path, set())[0], total)
+            # 3,000 tokens of output. The hook removes more than 90 %. They cost one write and one read.
+            self.assertAlmostEqual(sum(total["part"].values()) + total["output"], total["cost"])
+            self.assertGreater(total["part"][part], .9 * 3000 * (8 + .2))
+            self.assertLess(total["part"][part], 3000 * (8 + .2))
+            self.assertEqual(sum(value for name, value in total["part"].items() if name.startswith("cut")), total["part"][part])
+
 
 if __name__ == "__main__":
     unittest.main()
