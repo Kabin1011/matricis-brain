@@ -50,6 +50,10 @@ class Audit(unittest.TestCase):
             self.assertEqual(len(total["waits"]), 1)
             self.assertLess(audit.keep_warm(total, 3)[0], 0)  # Two small calls cost less than one second write.
             self.assertAlmostEqual(total["five"], 123300 * 5 + 60000 * .2 + 400 * 20)
+            change = audit.report(total)["change_percent_and_95_interval"]
+            self.assertEqual(change["five_minute_cache"], [audit.percent(total["five"] - total["cost"], total["cost"])] * 3)
+            self.assertAlmostEqual(change["keep_warm_8_hours"][0], audit.keep_warm({**total, "last_reads": []}, 8)[0], delta=.1)
+            self.assertEqual(change["short_output_hook"], [0, 0, 0])
             self.assertEqual(audit.read(path, seen)[0], [])  # A copy of the session adds nothing.
 
     def test_the_replay_of_the_hook_finds_the_cost_of_the_removed_text(self):

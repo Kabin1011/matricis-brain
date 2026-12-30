@@ -13,6 +13,7 @@ import argparse
 import collections
 import datetime
 import json
+import random
 import re
 import statistics
 import time
@@ -32,6 +33,7 @@ PARTS = ("start", "tools", "output", "other", "cut_tests", "cut_diff", "cut_fail
 LOOK = re.compile(r"^\s*(cd [^&;|]+&& *)?(rg|grep|ls|cat|head|tail|sed -n|find|git (log|show|diff|status|grep|ls-files)|wc|tree"
                   r"|Get-Content|Get-ChildItem|Select-String)\b")
 PING = 55 * 60  # A small call in this interval keeps a cache of 1 hour.
+CUT = ("cut_tests", "cut_diff")
 CAPS = (3, 8, 12, 24)  # Hours after which the small calls stop.
 BIG = 8000  # Characters.
 CONVERSATION = "Treat task data and prior replies as context"
@@ -161,6 +163,7 @@ def study(calls, total):
     parts, last, kept_out = dict.fromkeys(PARTS, 0.0), None, 0
     edited = False
     cost_of_session = 0.0
+    was = (total["five"], total["five_worst"], sum(total["part"][name] for name in CUT), len(total["waits"]))
     run = 0
     for call in calls:
         inp, out, hit = price(call["model"])
@@ -250,6 +253,10 @@ def study(calls, total):
     total["last_reads"].append(sum(parts.values()) * hit)
     total["sessions"].append(cost_of_session)
     total["session_calls"].append(len(calls))
+    waits = {"waits": total["waits"][was[3]:], "last_reads": [], "cost": cost_of_session}
+    total["each"].append((cost_of_session, total["five"] - was[0], total["five_worst"] - was[1],
+                          cost_of_session - sum(total["part"][name] for name in CUT) + was[2],
+                          cost_of_session * (1 + keep_warm(waits, 8)[0] / 100)))
 
 
 def empty():
@@ -257,7 +264,7 @@ def empty():
                              "compactions", "before_edit", "before_edit_look", "single_looks", "single_looks_read",
                              "fit_tokens", "fit_characters", "big", "first_cost"), 0),
             **{name: collections.Counter() for name in ("part", "by_tool", "lost", "lost_count", "gaps", "out", "models")},
-            **{name: [] for name in ("first", "first_read", "sessions", "session_calls", "waits", "last_reads")}}
+            **{name: [] for name in ("first", "first_read", "sessions", "session_calls", "waits", "last_reads", "each")}}
 
 
 def percent(value, cost):
@@ -274,6 +281,14 @@ def keep_warm(total, cap):
             change += read - lost
     ends = sum(total["last_reads"]) * (cap * HOUR // PING)
     return [percent(change, total["cost"]), percent(change + ends, total["cost"])]
+
+
+def interval(pairs, rounds=4000):
+    """Return the change of the cost in % and its 95 % interval. The sessions are the samples."""
+    draw = random.Random(1)
+    change = lambda some: percent(sum(b - a for a, b in some), sum(a for a, _ in some))
+    values = sorted(change(draw.choices(pairs, k=len(pairs))) for _ in range(rounds))
+    return [change(pairs), values[int(rounds * .025)], values[int(rounds * .975) - 1]]
 
 
 def report(total):
@@ -295,6 +310,8 @@ def report(total):
         "keep_warm_change_percent": {f"{cap} hours": keep_warm(total, cap) for cap in CAPS},
         "big_results_percent_of_characters": percent(total["big"], total["fit_characters"]),
         "five_minute_cache_change_percent": [percent(total["five"] - cost, cost), percent(total["five_worst"] - cost, cost)],
+        "change_percent_and_95_interval": {name: interval([(one[0], one[place]) for one in total["each"]]) for place, name in enumerate(
+            ("five_minute_cache", "five_minute_cache_first_call_cold", "short_output_hook", "keep_warm_8_hours"), 1)},
         "before_first_edit_percent": percent(total["before_edit"], cost),
         "before_first_edit_only_look_percent": percent(total["before_edit_look"], cost),
         "single_looks_in_a_row": total["single_looks"], "single_looks_read_percent": percent(total["single_looks_read"], cost),
