@@ -44,6 +44,25 @@ class Normal(unittest.TestCase):
         hand = (60 * 8 + 60 * .2 + 100 * 8 + 160 * .2 + 8 * 20 + 168 * 8) * 1000
         self.assertAlmostEqual(normal.replay(calls, idle=100000), hand)
 
+    def test_a_known_prompt_after_a_summary_sets_the_size(self):
+        calls = session(3, step=50000, start=60000, out=0)  # Prompts: 60k, 110k, 160k.
+        # The summary reads 110k. The next prompt is 40k: 32k from the cache, 8k written, and the new 50k.
+        hand = (60 * 8 + 60 * .2 + 50 * 8 + 110 * .2 + 8 * 20 + 8 * 8 + 40 * .2 + 50 * 8) * 1000
+        self.assertAlmostEqual(normal.replay(calls, cap=100000, small=40000), hand)
+
+    def test_a_real_summary_gives_its_prompt_and_the_growth_after_it(self):
+        calls = session(60, step=1000, start=100000)
+        for number in range(30, 60):  # The summary makes the prompt small. Then the agent reads 1,000 tokens more in each call.
+            calls[number].update(read=0, long=50000 + (number - 30) * 2000)
+        mark = {"type": "system", "subtype": "compact_boundary", "timestamp": "1970-01-01T00:00:00Z", "compactMetadata": {"trigger": "auto"}}
+        import datetime
+        mark["timestamp"] = datetime.datetime.fromtimestamp(calls[30]["asked"], datetime.timezone.utc).isoformat()
+        with tempfile.TemporaryDirectory() as folder:
+            path = Path(folder) / "s.jsonl"
+            path.write_text(json.dumps(mark), encoding="utf-8")
+            found, = normal.summaries(path, calls)
+        self.assertEqual((found["trigger"], found["before"], found["after"], found["extra"]), ("auto", 129000, 50000, 20000))
+
     def test_the_facts_and_the_report(self):
         rows = [{"type": "user", "timestamp": "2026-12-29T00:00:00Z", "cwd": "C:/x/Stride", "entrypoint": "cli", "message": {"content": "Do it"}},
                 {"type": "user", "timestamp": "2026-12-29T00:00:00Z", "message": {"content": "<system>no person</system>"}}]
@@ -59,7 +78,8 @@ class Normal(unittest.TestCase):
             found = normal.facts(path)
             self.assertEqual((found["origin"], found["group"], found["people"], found["read"], found["again"]), ("cli", "stride", 1, 800, 400))
             calls, _ = audit.read(path, set())
-            made = normal.report([{**found, "calls": calls, "cost": sum(map(normal.cost_of, calls))}])
+            made = normal.report([{**found, "calls": calls, "cost": sum(map(normal.cost_of, calls)), "whole": True,
+                                   "summaries": normal.summaries(path, calls), "beginning": normal.beginning(path)}])
         self.assertEqual(made["replay_check"], 0)
         self.assertEqual(made["read_again_percent_of_read_characters"], 50)
         self.assertNotIn("C:/x", json.dumps(made))
