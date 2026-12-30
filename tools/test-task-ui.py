@@ -124,7 +124,16 @@ async function exercise() {
   action("Approve and start work", "agent_approve");
   expect(sent.at(-1).ask === "21", "Plan ID");
   await show({live: {...live, stage: "code", busy: false}, can_check: true});
+  expect(!find("Check in a browser"), "Codex has no browser");
   action("Start check", "agent_review");
+  expect(!sent.at(-1).ask, "A normal check uses no browser");
+  await show({live: {...live, provider: "claude", stage: "code", busy: false}});
+  view.provider = "claude";
+  redraw();
+  action("Check in a browser", "agent_review");
+  expect(sent.at(-1).ask === "browser", "Browser on request");
+  view.provider = "codex";
+  await show({live: {...live, stage: "code", busy: false}});
   await show({verify: {state: "failed", manual: true, session: "23", summary: "Date missing."}});
   click("Request changes");
   changeText.value = "Add a date";

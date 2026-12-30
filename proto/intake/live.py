@@ -22,7 +22,7 @@ PROMPTS = {
              "The owner sees only your last message, so write the full plan there."),
     "approve": "The owner approved the plan below. Do the work in this repository. Report changes and limits.",
     "review": ("Independently check the current files against the task and the requested changes. "
-               "Run the checks of the repository. If the task changes a screen, use it as a user does, in a browser. "
+               "Run the checks of the repository. "
                "Start your last message with a line that has only the word PASS, FAIL or UNCERTAIN. "
                "Use PASS only if you verified all requirements. Use FAIL if you found a fault. "
                "Use UNCERTAIN if you found no fault, but could not verify all requirements. "
@@ -32,7 +32,9 @@ PROMPTS = {
 }
 # A session has the tools of a normal session of Claude Code (D-062). The definitions of most tools load only on demand.
 TOOLS = """You have the tools of a normal Claude Code session: a shell, the web, MCP servers, connectors and two browsers.
-Load a tool only if the task needs it. If the owner asks for a test in a browser, do the test yourself.
+Load a tool only if the task needs it.
+A test in a browser is not a standard step. Do it only if the task or the owner asks for it, and then do it yourself. If only
+a browser can show a result, say this in your last message, and the owner decides.
 - The server `browser` has an empty profile and reaches only this computer. Use it to test a product that you start here.
 - Claude in Chrome is the browser of the owner, with the sign-ins of the owner. Use it for a page on the internet. Only look
   there, unless the owner asks for a change.
@@ -43,6 +45,7 @@ LIMITS = {
             "asks for it. A push also asks the owner by itself. Ask the owner here if blocked."),
 }
 VERDICT = re.compile(r"^[\s*_#`]*(PASS|FAIL|UNCERTAIN)\b", re.M)
+BROWSER = "Check the current files, and test the changed screens in a browser as a user does"
 LABEL = {"plan": "Prepare a plan", "approve": "Approve plan and start work", "review": "Check the current files"}
 
 
@@ -143,6 +146,8 @@ class Conversations:
             if not plan:
                 return "stale_turn"
             message = plan["answer"]
+        if action == "review" and token == "browser":
+            message = BROWSER
         if action == "plan":
             stage = "plan"
         if action == "approve":
@@ -153,7 +158,7 @@ class Conversations:
                 "INSERT INTO conversation(request,task,repo,draft,provider,kind,message,state,changed) "
                 "VALUES(?,?,?,?,?,?,?,'queued',?)",
                 (request, row["id"], body.get("repo", ""), number, provider, action,
-                 LABEL.get(action, message), time.time())).lastrowid
+                 message if message == BROWSER else LABEL.get(action, message), time.time())).lastrowid
             if action in ("plan", "change"):
                 if body.get("session"):
                     db.execute("UPDATE draft SET body=json_remove(json_set(body,'$.previous_session',?), '$.session') WHERE id=?",

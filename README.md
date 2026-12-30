@@ -34,7 +34,8 @@ gives no such warning.
   the web, your MCP servers and connectors, Claude in Chrome, and a separate browser for tests. It loads a tool when the
   task needs it. Before a push, it asks you in the app and in Telegram. Codex can read and edit files and run local commands.
   Two things are only in the Claude desktop app on Windows: the control of the desktop, and the built-in browser.
-  Select "Start check" for an independent turn. It runs the tests and uses the product in a browser, and it does not change files. Use "Request changes" to return to Work.
+  Select "Start check" for an independent turn. It runs the tests, and it does not change files. A test in a browser is not a
+  standard step: ask the agent for it, or select "Check in a browser" (Claude only). Use "Request changes" to return to Work.
   Select "Done" when you accept the result. Reopen the task to continue.
 - Changing the agent during work requires a new plan. The new agent gets the task and recent conversation.
   An older background session keeps its controls. When it is idle, start a new plan to change to the task agent.

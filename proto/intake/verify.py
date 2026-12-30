@@ -6,8 +6,8 @@ Only git says if there is a commit to push, and only the owner approves and says
 
 The session that writes the code must not judge it (D-050). The bot sees the file and starts a second session of Claude Code
 without a window. This session has a new and small context. It gets the task, the answers of the owner and the first commit,
-but not the opinion of the author. It runs the checks of the repository, compares each requirement, and uses the changed
-parts in a browser. If the task has no commit, the second session tries to prove that the conclusion of the author is wrong.
+but not the opinion of the author. It runs the checks of the repository and compares each requirement. It uses the changed
+parts in a browser only if the owner asked for this (D-062). If the task has no commit, the second session tries to prove that the conclusion of the author is wrong.
 
 A first check that finds faults goes back to the author by itself. All other results wait for the owner, who decides about
 the push. The field `verify` of the task has the state: "runs", "passed", "failed" or "error". `until` is the time when a check that runs must stop. `commits` is the number of
@@ -60,8 +60,9 @@ is nothing. Matricis shows the push by itself, so do not put it there. "proof": 
 each claim, and what you only suppose. "folder": the full path of the folder with the code. "base": the commit before your
 work. "answers": each question that you asked me, with my answer in my words, and each change that I made to the plan.
 "start": the command that starts the product with test data, or "" if you know no safe one. Then end your turn with a short report.
-A separate session then checks your commits, or your conclusion if there is no commit. It runs all checks and uses the product
-in a browser, so do not do this yourself. If it finds faults, you get them. Repair the ones that are real, and write the file
+A separate session then checks your commits, or your conclusion if there is no commit. It runs all checks, so do not do this
+yourself. A test in a browser is not a standard step. If I ask you for one, do it. If I want one in the check, put my words in
+"answers". If it finds faults, you get them. Repair the ones that are real, and write the file
 again in each case. If a fault is not real, add the reason in the field "notes"."""
 LIMITS = """Rules:
 - Change no file of the repository. Do not commit and do not push. Do not reach production or its data.
@@ -117,7 +118,9 @@ The task:
 
 {task}
 """
-USE = """Use the changed screens as a user does, with the tools of the server `browser`. Try the normal way, a reload of the page,
+USE = """A test in a browser is not a standard step. Do it only if the task or an answer of the owner asks for it. If not, do not
+   start the product, say "cannot tell" for a requirement that only the running product can show, and set "used" to "Not requested."
+   For a test, use the changed screens as a user does, with the tools of the server `browser`. Try the normal way, a reload of the page,
 an input that is wrong or empty, and a record from before the change. Try only the parts that the diff changes, and read the
 text of the page in place of pictures where you can. If the diff changes no screen, do not start the product.
    The author says that this command starts the product with test data: {start}

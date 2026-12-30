@@ -261,6 +261,8 @@ def buttons(row: dict) -> dict:
             if key := check_key(result):
                 keys.append([_button("Request changes", "revise", f"{number}:{key}")])
             keys.append([agent("Run check again" if result else "Start check", "review"), _button("Done", "done", number)])
+            if provider == "claude":
+                keys.append([agent("Check in a browser", "review", "browser")])
         keys.append([_button("Reject", "reject", number)])
         return {"inline_keyboard": keys}
     if row["state"] == "working":

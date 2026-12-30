@@ -172,6 +172,23 @@ class ConversationTests(test_intake.Base):
         self.assertEqual(self.sessions[-1], ("", ""), "a check cannot ask the owner")
         self.assertNotIn("unless the current owner input", self.calls[-1][4])
 
+    def test_a_browser_test_is_only_on_request(self):
+        self.order("plan", "claude")
+        self.order("approve", "claude", token=str(self.finish()["live"]["plan"]))
+        self.finish()
+        self.assertIn("is not a standard step", self.calls[-1][4])
+        self.order("review", "claude")
+        self.finish()
+        self.assertIn("is not a standard step", self.calls[-1][4])
+        self.assertNotIn(live.BROWSER, self.calls[-1][4])
+        press = "agent:review:1:claude:browser"
+        self.assertIn(press, json.dumps(cards.buttons(self.store.draft(1))))
+        with mock.patch.object(self.bot, "_reply"):
+            self.bot._button({"data": press, "id": "12"})
+        self.finish()
+        self.assertTrue(self.calls[-1][3])
+        self.assertTrue(self.calls[-1][4].endswith("Current owner input:\n" + live.BROWSER))
+
     def test_verdict(self):
         def check(text):
             result = live.check_result(3, text, "done")

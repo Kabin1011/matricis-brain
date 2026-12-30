@@ -32,7 +32,7 @@ session of Claude Code does the code.
 | Approval of the plan | Owner | Owner |
 | Code | Sonnet | Opus |
 | Tests of the change, and a short report | Sonnet | Opus |
-| Checks of the repository, each requirement, use in a browser | Sonnet, in a separate session | Sonnet, in a separate session |
+| Checks of the repository, each requirement, and a test in a browser if the owner asks for it (D-062) | Sonnet, in a separate session | Sonnet, in a separate session |
 | Yes or no for the push | Owner | Owner |
 
 The session starts in the plan mode of Claude Code. This mode refuses a change of a file, except the file of the plan. The
@@ -148,8 +148,8 @@ The author must not judge its own work (D-050). The steps:
 2. The bot looks for a new file each second. It accepts only a folder and a commit of the repository of the task.
 3. The bot starts `claude -p` (Sonnet) in this folder, without a window. The session is new. It gets the task, the answers
    and the first commit, but not the report of the author. It asks no question.
-4. The session reads the diff, runs the checks of the repository, compares each requirement, and uses the changed screens in
-   a browser of its own.
+4. The session reads the diff, runs the checks of the repository, and compares each requirement. It uses the changed
+   screens in a browser of its own only if the task or an answer of the owner asks for this (D-062).
 5. The program makes the state from the parts of the result: "failed" if a check fails, a requirement is not met, or there
    is a fault. The model does not say "passed" itself. "Cannot tell" does not fail the check, but the owner sees it.
 6. The first faults go back to the author by themselves. The author repairs the real ones and writes the file again. After

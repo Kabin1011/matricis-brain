@@ -80,6 +80,8 @@ function agentPanel(task) {
   const change = live && live.stage !== "intake" && provider !== live.provider;
   const actions = [];
   const plan = () => send("plan", live?.turn || "");
+  // The owner decides about each test in a browser. Only Claude has the tools for it.
+  const browserCheck = () => provider === "claude" ? button("Check in a browser", () => send("review", "browser")) : null;
   let hint = "Discuss the request before you start a plan. The agent does not change files.";
   if (closed) hint = "Conversation history";
   else if (moving || change) {
@@ -97,10 +99,10 @@ function agentPanel(task) {
   } else if (task.verify) {
     hint = "Ask about the result here. Request changes to return to Work.";
     actions.push(button("Request changes", () => requestChanges(task), task.verify.state === "failed"),
-      button("Run check again", () => send("review"), task.verify.state === "error"));
+      button("Run check again", () => send("review"), task.verify.state === "error"), browserCheck());
   } else {
     hint = "The agent can work on the project. A push asks you first. Start a separate check when the work is ready.";
-    actions.push(button("Start check", () => send("review"), true));
+    actions.push(button("Start check", () => send("review"), true), browserCheck());
   }
   if (live?.error && !busy && !closed && !change && live.stage === "code") {
     actions.push(button("New plan", plan));
