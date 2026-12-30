@@ -40,3 +40,8 @@ The size after a summary and the extra reading come from 45 real summaries in th
 
 Claude Code already has the settings `autoCompactWindow` and `CLAUDE_CODE_IDLE_COMPACT_MIN_TOKENS`.
 So Matricis gets no new code. An A/B test of the setting comes first, and the owner decides about it.
+
+## Later result
+
+M14 found more extra reading after a summary than the logs show. With its values the saving is 8 % to 12 % for all sessions, and 1 % to 5 %
+without the two largest sessions. The interval then includes zero in most cases. Do not use the table above as a proof.
