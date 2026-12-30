@@ -27,6 +27,10 @@ FIVE_MINUTES, HOUR = 300, 3600
 PARTS = ("start", "tools", "output", "other")
 LOOK = re.compile(r"^\s*(cd [^&;|]+&& *)?(rg|grep|ls|cat|head|tail|sed -n|find|git (log|show|diff|status|grep|ls-files)|wc|tree"
                   r"|Get-Content|Get-ChildItem|Select-String)\b")
+TESTS = re.compile(r"\b(npm|npx|pnpm|yarn|vitest|jest|pytest|unittest|cargo|tsc|eslint|playwright|supabase|gradle|mvn|make)\b")
+PING = 55 * 60  # A small call in this interval keeps a cache of 1 hour.
+CAPS = (3, 8, 12, 24)  # Hours after which the small calls stop.
+BIG = 8000  # Characters.
 CONVERSATION = "Treat task data and prior replies as context"
 HANDED = re.compile(r"Do task T-\d+ in this repository\. It comes from a work chat")
 CHECK = re.compile(r"You check the finished work of a different agent|A different agent worked on this task and made no commit")
@@ -62,6 +66,16 @@ def looks(block):
     return name in ("Bash", "PowerShell") and bool(LOOK.match(str(value.get("command", ""))))
 
 
+def label(block):
+    """Return the name of a tool. A shell command also gets its type."""
+    name = block["name"]
+    if name not in ("Bash", "PowerShell"):
+        return "mcp" if name.startswith("mcp__") else name
+    command = str((block.get("input") or {}).get("command", ""))
+    return "shell: " + ("tests and builds" if TESTS.search(command) else "git diff or show" if re.search(r"\bgit\b.*\b(diff|show)\b", command)
+                        else "read or search" if LOOK.match(command) else "other")
+
+
 def kind_of(path, first, folder):
     if "subagents" in path.parts or path.name.startswith("agent-"):
         return "subagent"
@@ -77,7 +91,7 @@ def kind_of(path, first, folder):
 def read(path, seen):
     """Return the calls of one session in their order, and what came between them."""
     calls, by_id, names = [], {}, {}
-    waiting, asked, first, folder = collections.Counter(), None, None, ""
+    waiting, big, asked, first, folder = collections.Counter(), 0, None, None, ""
     with path.open(encoding="utf-8", errors="replace") as file:
         for line in file:
             try:
@@ -95,7 +109,9 @@ def read(path, seen):
                     first = text_of(content)
                 for block in content if isinstance(content, list) else []:
                     if isinstance(block, dict) and block.get("type") == "tool_result":
-                        waiting[names.get(block.get("tool_use_id"), "?")] += size_of(block.get("content"))
+                        size = size_of(block.get("content"))
+                        waiting[names.get(block.get("tool_use_id"), "?")] += size
+                        big += size if size > BIG else 0
                 continue
             usage, key = message.get("usage"), message.get("id")
             if row.get("type") != "assistant" or not usage or not key or not price(message.get("model") or ""):
@@ -104,10 +120,12 @@ def read(path, seen):
             if call is None:
                 if key in seen:  # A copy of a session has the old calls again.
                     waiting.clear()
+                    big = 0
                     continue
-                call = by_id[key] = {"at": at, "asked": asked or at, "model": message["model"], "results": dict(waiting),
+                call = by_id[key] = {"at": at, "asked": asked or at, "model": message["model"], "results": dict(waiting), "big": big,
                                      "text": 0, "tool": 0, "used": [], "out": 0}
                 waiting.clear()
+                big = 0
                 calls.append(call)
             made = usage.get("cache_creation") or {}
             write = usage.get("cache_creation_input_tokens") or 0
@@ -118,7 +136,7 @@ def read(path, seen):
                 if block.get("type") == "text":
                     call["text"] += len(block["text"])
                 elif block.get("type") == "tool_use":
-                    names[block["id"]] = block["name"]
+                    names[block["id"]] = label(block)
                     call["tool"] += len(json.dumps(block.get("input") or {}))
                     call["used"].append((block["name"], looks(block)))
     seen.update(by_id)
@@ -155,8 +173,9 @@ def study(calls, total):
             if characters:
                 total["fit_tokens"] += rest
                 total["fit_characters"] += characters
+                total["big"] += call["big"]
                 for name, size in call["results"].items():
-                    total["by_tool"]["mcp" if name.startswith("mcp__") else name] += rest * size / characters
+                    total["by_tool"][name] += rest * size / characters
         added = sum(grown.values())
         # A write that is larger than the new text is a second write of old text: the cache was lost.
         again = max(0.0, fresh - added)
@@ -173,6 +192,8 @@ def study(calls, total):
                 "5 minutes to 1 hour" if gap > FIVE_MINUTES else "below 5 minutes"
             total["lost"][cause] += again * unit
             total["lost_count"][cause] += 1
+            if cause == "after 1 hour":
+                total["waits"].append((gap, before, again * unit, before * hit))
         if last:
             total["gaps"]["over 1 hour" if gap > HOUR else "5 minutes to 1 hour" if gap > FIVE_MINUTES else "below 5 minutes"] += 1
         else:
@@ -211,6 +232,7 @@ def study(calls, total):
         for part in PARTS:
             parts[part] += grown.get(part, 0)
         last, kept_out = call, call["out"]
+    total["last_reads"].append(sum(parts.values()) * hit)
     total["sessions"].append(cost_of_session)
     total["session_calls"].append(len(calls))
 
@@ -218,13 +240,25 @@ def study(calls, total):
 def empty():
     return {**dict.fromkeys(("cost", "read", "write_long", "write_short", "uncached", "output", "five", "five_worst", "calls",
                              "compactions", "before_edit", "before_edit_look", "single_looks", "single_looks_read",
-                             "fit_tokens", "fit_characters", "first_cost"), 0),
+                             "fit_tokens", "fit_characters", "big", "first_cost"), 0),
             **{name: collections.Counter() for name in ("part", "by_tool", "lost", "lost_count", "gaps", "out", "models")},
-            **{name: [] for name in ("first", "first_read", "sessions", "session_calls")}}
+            **{name: [] for name in ("first", "first_read", "sessions", "session_calls", "waits", "last_reads")}}
 
 
 def percent(value, cost):
     return round(100 * value / cost, 1) if cost else 0
+
+
+def keep_warm(total, cap):
+    """Return the change of the cost if small calls keep the cache during a wait, for `cap` hours at most.
+    The first value is for a program that knows which sessions wait. The second one also pays for the end of each session."""
+    change = 0
+    for gap, _, lost, read in total["waits"]:
+        change += min(gap, cap * HOUR) // PING * read
+        if gap <= cap * HOUR:
+            change += read - lost
+    ends = sum(total["last_reads"]) * (cap * HOUR // PING)
+    return [percent(change, total["cost"]), percent(change + ends, total["cost"])]
 
 
 def report(total):
@@ -241,12 +275,16 @@ def report(total):
         "first_call_tokens_median": middle(total["first"]), "first_call_read_median": middle(total["first_read"]),
         "first_calls_percent": percent(total["first_cost"], cost),
         "second_write_percent": share(total["lost"]), "second_write_count": dict(total["lost_count"]), "gaps": dict(total["gaps"]),
+        "waits_over_1_hour": [{"hours": round(gap / HOUR, 1), "prompt_tokens": round(size), "second_write_usd": round(lost / 1e6, 2)}
+                              for gap, size, lost, _ in sorted(total["waits"])][:60],
+        "keep_warm_change_percent": {f"{cap} hours": keep_warm(total, cap) for cap in CAPS},
+        "big_results_percent_of_characters": percent(total["big"], total["fit_characters"]),
         "five_minute_cache_change_percent": [percent(total["five"] - cost, cost), percent(total["five_worst"] - cost, cost)],
         "before_first_edit_percent": percent(total["before_edit"], cost),
         "before_first_edit_only_look_percent": percent(total["before_edit_look"], cost),
         "single_looks_in_a_row": total["single_looks"], "single_looks_read_percent": percent(total["single_looks_read"], cost),
         "tokens_for_each_character_of_results": round(total["fit_tokens"] / total["fit_characters"], 3) if total["fit_characters"] else 0,
-        "tool_result_tokens_percent": {name: percent(value, tools) for name, value in total["by_tool"].most_common(8)},
+        "tool_result_tokens_percent": {name: percent(value, tools) for name, value in total["by_tool"].most_common(10)},
     }
 
 

@@ -47,6 +47,8 @@ class Audit(unittest.TestCase):
             self.assertAlmostEqual(sum(total["part"].values()) + total["output"], total["cost"])
             self.assertEqual(total["lost_count"], collections.Counter({"after 1 hour": 1}))
             self.assertAlmostEqual(total["lost"]["after 1 hour"], 61100 * 8)
+            self.assertEqual(len(total["waits"]), 1)
+            self.assertLess(audit.keep_warm(total, 3)[0], 0)  # Two small calls cost less than one second write.
             self.assertAlmostEqual(total["five"], 123300 * 5 + 60000 * .2 + 400 * 20)
             self.assertEqual(audit.read(path, seen)[0], [])  # A copy of the session adds nothing.
 
