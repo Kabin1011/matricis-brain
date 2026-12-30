@@ -1,7 +1,10 @@
 """Exercise task conversations with local providers. No test contacts an account."""
+import contextlib
 import json
 import queue
+import sqlite3
 import sys
+import tempfile
 import threading
 import unittest
 import uuid
@@ -11,10 +14,12 @@ from unittest import mock
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import test_intake
 import cards
+import handoff
 import live
 import live_cli
 import pipeline
 import telegram
+import verify
 
 
 class ConversationTests(test_intake.Base):
@@ -28,10 +33,16 @@ class ConversationTests(test_intake.Base):
         self.addCleanup(self.chat.close)
         body = {"title": "Clock", "what": "Show date", "repo": "web", "questions": [], "missing": []}
         self.store.add_batch([], "c", [], [], [], [(body, []), (body, [])])
-        self.failed = False
+        self.failed, self.sessions = False, []
 
-    def run_turn(self, provider, folder, prompt, write, thread, review, update, cancel):
+    def store_session(self):
+        """Read the ID as the daemon reads it, from the file."""
+        with contextlib.closing(sqlite3.connect(self.store.folder / "intake.db")) as db:
+            return db.execute("SELECT json_extract(body,'$.live.session') FROM draft WHERE id=1").fetchone()[0]
+
+    def run_turn(self, provider, folder, prompt, write, thread, review, update, cancel, own, session):
         self.calls.append((provider, write, thread, review, prompt))
+        self.sessions.append((session, self.store_session()))
         update("", "Thinking")
         update("Partial", "Writing")
         if self.failed:
@@ -145,6 +156,33 @@ class ConversationTests(test_intake.Base):
         self.assertFalse(self.chat.active)
         self.assertFalse(self.calls[-1][2])
 
+    def test_the_daemon_can_find_the_task_of_a_permission(self):
+        self.order("plan", "claude")
+        body = self.finish()
+        first, stored = self.sessions[-1]
+        self.assertEqual(uuid.UUID(first), uuid.UUID(stored))
+        self.assertEqual(body["live"]["session"], "", "no turn runs now")
+        self.assertIn("Claude in Chrome", self.calls[-1][4])
+        self.assertIn("unless the current owner input", self.calls[-1][4])
+        self.order("approve", "claude", token=str(body["live"]["plan"]))
+        self.finish()
+        self.assertEqual(self.sessions[-1], (self.calls[-1][2],) * 2, "a thread that continues keeps its ID")
+        self.order("review", "claude")
+        self.finish()
+        self.assertEqual(self.sessions[-1], ("", ""), "a check cannot ask the owner")
+        self.assertNotIn("unless the current owner input", self.calls[-1][4])
+
+    def test_verdict(self):
+        def check(text):
+            result = live.check_result(3, text, "done")
+            return result["state"], len(result["items"])
+        for text in ("PASS\nAll good.", "I read the page.\n\n**PASS**\nAll good.", "## PASS: all good"):
+            self.assertEqual(check(text), ("passed", 0), text)
+        self.assertEqual(check("I look at the button.\n\n**UNCERTAIN**: not seen in a browser."), ("passed", 1))
+        for text in ("Looks good.", "The tests PASS.", "PASS\nFAIL", "FAIL\nDate missing.", "PASSED"):
+            self.assertEqual(check(text), ("failed", 0), text)
+        self.assertEqual(live.check_result(3, "PASS", "stopped")["state"], "error")
+
     def test_telegram_approval_matches_the_plan(self):
         self.order("plan")
         body = self.finish()
@@ -159,18 +197,40 @@ class ConversationTests(test_intake.Base):
 class AdapterTests(unittest.TestCase):
     def test_commands_and_replies(self):
         thread = str(uuid.uuid4())
-        with mock.patch.object(live_cli.codex_cli, "find_codex", return_value="codex"), \
-                mock.patch.object(live_cli.claude_cli, "find_claude", return_value="claude"):
+        with tempfile.TemporaryDirectory() as folder, mock.patch.object(live_cli.codex_cli, "find_codex", return_value="codex"), \
+                mock.patch.object(live_cli.claude_cli, "find_claude", return_value="claude"), \
+                mock.patch.object(verify.shutil, "which", return_value="npx"), mock.patch.object(handoff, "HOOK", Path(__file__)):
+            own = Path(folder, "agent")
             for name in ("claude", "codex"):
-                self.assertIn(thread, live_cli.command(name, True, thread, False))
-                args = live_cli.command(name, False, "", True)
-                self.assertNotIn("workspace-write", args)
-                self.assertNotIn("Write", " ".join(args))
+                self.assertIn(thread, live_cli.command(name, True, thread, False, own))
+                self.assertNotIn("workspace-write", live_cli.command(name, False, "", True, own))
                 with self.assertRaises(ValueError):
-                    live_cli.command(name, True, "--bad", False)
+                    live_cli.command(name, True, "--bad", False, own)
+
+            def claude(write, review, old="", new=""):
+                args = live_cli.command("claude", write, old, review, own, new)
+                return args, args[args.index("--permission-mode") + 1], json.loads((own / "settings.json").read_text("utf-8"))
+            args, mode, settings = claude(False, False, new=thread)
+            self.assertEqual((mode, args[-2:]), ("plan", ["--session-id", thread]))
+            self.assertIn("PermissionRequest", settings["hooks"])
+            args, mode, settings = claude(True, False, old=thread)
+            self.assertEqual((mode, args[-2:]), ("auto", ["--resume", thread]))
+            for limit in ("--restricted", "--tools", "--strict-mcp-config", "--disallowedTools"):
+                self.assertNotIn(limit, args)
+            self.assertIn("--chrome", args)
+            self.assertEqual(args[args.index("--allowedTools") + 1], "mcp__browser", "only the test browser needs no permission")
+            self.assertIn("browser", json.loads(Path(args[args.index("--mcp-config") + 1]).read_text("utf-8"))["mcpServers"])
+            self.assertIn("Bash(git push *)", settings["permissions"]["ask"])
+            args, mode, settings = claude(False, True)
+            self.assertEqual(mode, "auto")
+            self.assertNotIn("hooks", settings, "a check does not wait for the owner")
+            denied = args[args.index("--disallowedTools") + 1].split(",")
+            self.assertLessEqual({"Edit", "Write", "Bash(git push *)", "PowerShell(git commit *)"}, set(denied))
         r = live_cli.Reply()
         r.read({"type": "stream_event", "event": {"type": "content_block_delta", "delta": {"type": "text_delta", "text": "He"}}})
         self.assertEqual(r.answer(), "He")
+        r.read({"type": "stream_event", "parent_tool_use_id": "t", "event": {"type": "content_block_delta", "delta": {"type": "text_delta", "text": "sub"}}})
+        self.assertEqual(r.answer(), "He", "the words of a subagent are not the reply")
         r.read({"type": "assistant", "message": {"content": [{"type": "text", "text": "Hello"}]}})
         self.assertEqual(r.answer(), "Hello")
         r.read({"type": "item.completed", "item": {"type": "command_execution", "aggregated_output": "SECRET"}})
@@ -184,6 +244,6 @@ class AdapterTests(unittest.TestCase):
         program = "import sys,json; sys.stdin.read(); print(json.dumps(dict(type='item.completed',item=dict(type='agent_message',text='Done')))); print(json.dumps(dict(type='turn.completed')))"
         with mock.patch.object(live_cli, "command", return_value=[sys.executable, "-c", program]):
             answer, _ = live_cli.run("codex", Path.cwd(), "hello", False, "", True,
-                                     lambda text, step: received.append(text), threading.Event())
+                                     lambda text, step: received.append(text), threading.Event(), Path.cwd())
         self.assertEqual(answer, "Done")
         self.assertIn("Done", received)

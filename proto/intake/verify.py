@@ -225,7 +225,7 @@ def _shared(folder: Path) -> Path:
     return Path(git(folder, "rev-parse", "--path-format=absolute", "--git-common-dir")).resolve()
 
 
-def _state(folder: Path) -> tuple[str, str, str]:
+def files_state(folder: Path) -> tuple[str, str, str]:
     """Return the commit, the changes and the new files. A different end of line in a built file is no change."""
     return git(folder, "rev-parse", "HEAD"), git(folder, "diff", "HEAD"), git(folder, "ls-files", "--others", "--exclude-standard")
 
@@ -440,10 +440,10 @@ class Checker:
 
     def _thread(self, job, row: dict, work: dict, text: str, session: str, again: bool) -> None:
         try:
-            before = _state(work["folder"])
+            before = files_state(work["folder"])
             result, stats = self._run(row, work, text, session, again)
             verify = judge(points(row, work), result, *([] if work["code"] or work.get("manual") else ["points confirmed"]))
-            if _state(work["folder"]) != before:
+            if files_state(work["folder"]) != before:
                 verify["summary"] += "\nThe files or the commit changed during the check, so the result can be for older code."
             verify["cost_usd"] = round(stats["cost_usd"], 2)
         except LimitError as error:

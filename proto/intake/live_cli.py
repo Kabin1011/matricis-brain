@@ -10,10 +10,13 @@ from pathlib import Path
 
 import claude_cli
 import codex_cli
+import handoff
 import verify
 
 PROVIDERS = ("claude", "codex")
-TIMEOUT = 1800
+TIMEOUT = 24 * 3600  # A turn can wait for a permission while the owner is away. The owner can stop it at any time.
+# The check has a shell to run tests, but it must not change the work.
+CHECK_DENIED = ["Edit", "Write", "NotebookEdit", *verify.DENIED]
 
 
 def available() -> list[str]:
@@ -27,21 +30,28 @@ def available() -> list[str]:
     return names
 
 
-def command(provider: str, write: bool, thread: str, review: bool) -> list[str]:
-    if thread:
-        uuid.UUID(thread)
+def command(provider: str, write: bool, thread: str, review: bool, own: Path, session: str = "") -> list[str]:
+    """Return the command for one turn. `own` is a folder for its settings. `session` is the ID of a new Claude thread."""
+    for one in filter(None, (thread, session)):
+        uuid.UUID(one)
     if provider == "codex":
         return [codex_cli.find_codex(), "exec", "--ignore-user-config", "--skip-git-repo-check",
                 "--json", "-c", 'approval_policy="never"', "--sandbox", "workspace-write" if write else "read-only",
                 *(["--ephemeral"] if review else []), *(["resume", thread] if thread else []), "-"]
     if provider != "claude":
         raise ValueError("Unknown provider.")
-    tools = "Read,Glob,Grep" + (",Edit,Write" if write else "")
-    return [claude_cli.find_claude(), "-p", "--restricted", "--strict-mcp-config", "--disable-slash-commands",
-            "--tools", tools, "--allowedTools", tools, "--permission-mode", "dontAsk",
-            "--input-format", "stream-json", "--output-format", "stream-json", "--verbose",
-            "--include-partial-messages", *(["--no-session-persistence"] if review else []),
-            *(["--resume", thread] if thread else [])]
+    # The session has the tools, the settings and the MCP servers of the owner (D-062). Plan mode protects the files before
+    # the owner approves the plan.
+    claude, settings = claude_cli.find_claude(), own / "settings.json"
+    own.mkdir(parents=True, exist_ok=True)
+    settings.write_text(json.dumps(handoff.turn_settings(claude, not review)), encoding="utf-8")
+    servers = verify.browser_file(own)
+    return [claude, "-p", "--chrome", "--permission-mode", "auto" if write or review else "plan", "--settings", str(settings),
+            *(["--mcp-config", str(servers), "--allowedTools", "mcp__browser"] if servers else []),
+            "--input-format", "stream-json", "--output-format", "stream-json", "--verbose", "--include-partial-messages",
+            *(["--no-session-persistence", "--max-budget-usd", str(verify.LIMIT_USD), "--disallowedTools", ",".join(CHECK_DENIED)]
+              if review else []),
+            *(["--resume", thread] if thread else ["--session-id", session] if session else [])]
 
 
 class Reply:
@@ -58,7 +68,7 @@ class Reply:
         if kind == "thread.started" or (kind == "system" and event.get("subtype") == "init"):
             self.thread = str(uuid.UUID(event.get("thread_id") or event.get("session_id")))
             self.activity = "Thinking"
-        elif kind == "stream_event":
+        elif kind == "stream_event" and not event.get("parent_tool_use_id"):
             part = event["event"]
             if part.get("type") == "content_block_delta" and part["delta"].get("type") == "text_delta":
                 self.partial += part["delta"]["text"]
@@ -94,18 +104,21 @@ class Reply:
         return (self.text + self.partial).strip()[:64000]
 
 
-def run(provider: str, folder: Path, prompt: str, write: bool, thread: str, review: bool, update, cancel):
+def run(provider: str, folder: Path, prompt: str, write: bool, thread: str, review: bool, update, cancel, own: Path, session: str = ""):
     """A stop ends the CLI and its children. A process exit alone does not confirm a turn."""
-    args = command(provider, write, thread, review)
+    args = command(provider, write, thread, review, own, session)
+    limit = verify.LIMIT_SECONDS if review else TIMEOUT
     data = claude_cli.user_message(prompt, []) if provider == "claude" else prompt
     options = {"creationflags": subprocess.CREATE_NO_WINDOW} if os.name == "nt" else {"start_new_session": True}
     reply = Reply(thread)
-    with subprocess.Popen(args, cwd=folder, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+    # Without the variables, the turn can start before the browser tools are ready.
+    env = dict(os.environ, MCP_CONNECTION_NONBLOCKING="0", MCP_TIMEOUT="60000")
+    with subprocess.Popen(args, cwd=folder, env=env, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
                           stderr=subprocess.DEVNULL, **options) as proc:
         ended = threading.Event()
 
         def watch():
-            for _ in range(TIMEOUT * 5):
+            for _ in range(limit * 5):
                 if ended.wait(0.2):
                     return
                 if cancel.is_set():

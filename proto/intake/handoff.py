@@ -291,6 +291,13 @@ def _settings(folder: Path, claude: str) -> list[str]:
     return ["--settings", str(path)]
 
 
+def turn_settings(claude: str, asks: bool) -> dict:
+    """Return the settings for one turn of a task conversation (D-062). With `asks`, a permission waits for the owner in the
+    app and in Telegram. Without it, Claude Code refuses each command that needs the owner."""
+    hooks = {"hooks": {"PermissionRequest": _ask_hooks(claude)["PermissionRequest"]}} if asks and HOOK.is_file() else {}
+    return {"permissions": {"ask": ASK_FIRST}, **hooks}
+
+
 def _ask_hooks(claude: str) -> dict:
     # The hook stops the session with this program when the task is closed.
     command = f'"{HOOK.as_posix()}" claude_code ask "{Path(claude).as_posix()}"'

@@ -47,7 +47,8 @@ The owner can read the instructions in `draft.change_request`. A new check sets 
 ### Task conversations
 
 The bot lists available CLI programs in `bot.providers`. Each task has a `live` field.
-It holds the provider, stage, active turn, pending state and plan ID. A null field identifies the older workflow or a new draft.
+It holds the provider, stage, active turn, pending state and plan ID. While a turn of Claude runs, `session` has the ID of its session.
+A permission of this turn is in the `session.ask` field of the task, as for a session in the background (D-062). A null field identifies the older workflow or a new draft.
 The page sends orders only through the app pipe. The bot checks the task ID, draft number and provider.
 An approval must match the plan ID. A change request must match the check ID.
 

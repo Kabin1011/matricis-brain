@@ -116,6 +116,10 @@ async function exercise() {
   action("Queue message", "agent_chat");
   action("Stop", "agent_stop");
   expect(!find("Done"), "No close during work");
+  await show({session: {state: "asks", stage: "code", ask: {id: "g", kind: "permission", tool: "Bash", text: "git push origin main"}}, column: "waiting"});
+  expect(panel.textContent.includes("git push origin main"), "Permission in a conversation");
+  action("Allow", "allow");
+  await show({session: null, column: "working"});
   await show({live: {...live, busy: false, plan: 21}, column: "waiting"});
   action("Approve and start work", "agent_approve");
   expect(sent.at(-1).ask === "21", "Plan ID");

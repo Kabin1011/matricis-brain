@@ -80,18 +80,18 @@ function agentPanel(task) {
   const change = live && live.stage !== "intake" && provider !== live.provider;
   const actions = [];
   const plan = () => send("plan", live?.turn || "");
-  let hint = "Discuss the request before you start a plan. The agent can only read files.";
+  let hint = "Discuss the request before you start a plan. The agent does not change files.";
   if (closed) hint = "Conversation history";
   else if (moving || change) {
     hint = "Start a new read-only plan. Review it before the new agent can edit files.";
     actions.push(button("Plan with " + label, plan, true));
   } else if (busy) {
-    hint = reviewing ? "A separate session checks the files. Messages to the author wait until it finishes." : "New messages wait for this turn to finish.";
+    hint = reviewing ? "A separate session checks the work. Messages to the author wait until it finishes." : "New messages wait for this turn to finish.";
     actions.push(button("Stop", () => send("stop", live.turn)));
   } else if (!live || live.stage === "intake") {
     if (!many(task.draft?.missing).length) actions.push(button("Start plan", plan, true));
   } else if (live.stage === "plan") {
-    hint = "The agent can only read files. Send feedback below to change the plan.";
+    hint = "The agent does not change files before you approve. Send feedback below to change the plan.";
     if (live.plan) actions.push(button("Approve and start work", () => send("approve", live.plan), true));
     else actions.push(button("Start plan", plan, true));
   } else if (task.verify) {
@@ -99,7 +99,7 @@ function agentPanel(task) {
     actions.push(button("Request changes", () => requestChanges(task), task.verify.state === "failed"),
       button("Run check again", () => send("review"), task.verify.state === "error"));
   } else {
-    hint = "The agent can edit project files. Start a separate check when the work is ready.";
+    hint = "The agent can work on the project. A push asks you first. Start a separate check when the work is ready.";
     actions.push(button("Start check", () => send("review"), true));
   }
   if (live?.error && !busy && !closed && !change && live.stage === "code") {

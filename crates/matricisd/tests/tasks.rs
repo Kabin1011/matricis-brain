@@ -976,6 +976,52 @@ async fn the_owner_answers_the_session_in_the_app() {
     assert!(!String::from_utf8_lossy(&log).contains("SECRET "));
 }
 
+/// A turn of a task conversation has its session in `live`, and only while the turn runs (D-062).
+#[tokio::test]
+async fn the_owner_gets_the_permission_of_a_conversation() {
+    let app = app();
+    let conn = bot_db(&app.home.path);
+    let live = json!({"provider": "claude", "stage": "code", "busy": true, "session": "u"});
+    add_draft(&conn, 1, "working", json!({"title": "Clock", "live": live}));
+    let push = json!({"tool_name": "Bash", "matricis_id": "p", "tool_input": {"command": "git push origin main"}});
+    hook(&app, "PreToolUse", push.clone()).await;
+    let task = app.get("/v0/ui/tasks/1").await;
+    assert_eq!(task["note"], "Claude is working.");
+    let reply = post(&app, "/v0/ask", "PermissionRequest", push.clone()).await;
+    assert_eq!(reply["action"], "wait");
+    let task = app.get("/v0/ui/tasks/1").await;
+    assert_eq!(task["column"], "waiting");
+    assert_eq!(task["note"], "Claude asks for your permission.");
+    assert_eq!(task["session"]["ask"]["text"], "git push origin main");
+    let asks = app.get("/v0/ui/asks").await;
+    assert_eq!(asks["asks"][0]["session"]["ask"]["kind"], "permission");
+
+    // The owner allows it with a signed order.
+    use hmac::{Hmac, KeyInit, Mac};
+    app.state.set_order_key("key\n");
+    let order = r#"{"do": "allow"}"#;
+    let mut mac = Hmac::<sha2::Sha256>::new_from_slice(b"key").unwrap();
+    mac.update(format!("p\n{order}").as_bytes());
+    let bytes = mac.finalize().into_bytes();
+    let mac: String = bytes.iter().map(|byte| format!("{byte:02x}")).collect();
+    let orders = json!([{"id": "p", "order": order, "mac": mac}]).to_string();
+    conn.execute(
+        "INSERT INTO setting(name, value) VALUES('session_orders', ?1)",
+        [orders],
+    )
+    .unwrap();
+    let reply = post(&app, "/v0/ask", "PermissionRequest", push).await;
+    assert_eq!(reply["action"], "allow");
+
+    // After the turn, the task has no session.
+    conn.execute(
+        "UPDATE draft SET body = json_set(body, '$.live.session', '', '$.live.busy', json('false'))",
+        [],
+    )
+    .unwrap();
+    assert_eq!(app.get("/v0/ui/tasks/1").await["session"], Value::Null);
+}
+
 #[tokio::test]
 async fn the_window_of_a_closed_task_closes_when_the_session_waits() {
     let app = app();
