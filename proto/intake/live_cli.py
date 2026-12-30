@@ -35,8 +35,10 @@ def command(provider: str, write: bool, thread: str, review: bool, own: Path, se
     for one in filter(None, (thread, session)):
         uuid.UUID(one)
     if provider == "codex":
+        # Without its Windows sandbox, Codex refuses each command, also one that only reads a file.
+        sandbox = ["-c", 'windows.sandbox="unelevated"'] if os.name == "nt" else []
         return [codex_cli.find_codex(), "exec", "--ignore-user-config", "--skip-git-repo-check",
-                "--json", "-c", 'approval_policy="never"', "--sandbox", "workspace-write" if write else "read-only",
+                "--json", "-c", 'approval_policy="never"', *sandbox, "--sandbox", "workspace-write" if write else "read-only",
                 *(["--ephemeral"] if review else []), *(["resume", thread] if thread else []), "-"]
     if provider != "claude":
         raise ValueError("Unknown provider.")
@@ -47,7 +49,9 @@ def command(provider: str, write: bool, thread: str, review: bool, own: Path, se
     settings.write_text(json.dumps(handoff.turn_settings(claude, not review)), encoding="utf-8")
     servers = verify.browser_file(own)
     return [claude, "-p", "--chrome", "--permission-mode", "auto" if write or review else "plan", "--settings", str(settings),
-            *(["--mcp-config", str(servers), "--allowedTools", "mcp__browser"] if servers else []),
+            *(["--mcp-config", str(servers)] if servers else []),
+            # The folder of the task has the pictures and the files of the request, outside the repository.
+            "--allowedTools", ",".join([handoff.read_rule(own.parent), *(["mcp__browser"] if servers else [])]),
             "--input-format", "stream-json", "--output-format", "stream-json", "--verbose", "--include-partial-messages",
             *(["--no-session-persistence", "--max-budget-usd", str(verify.LIMIT_USD), "--disallowedTools", ",".join(CHECK_DENIED)]
               if review else []),

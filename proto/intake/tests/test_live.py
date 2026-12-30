@@ -189,6 +189,22 @@ class ConversationTests(test_intake.Base):
         self.assertTrue(self.calls[-1][3])
         self.assertTrue(self.calls[-1][4].endswith("Current owner input:\n" + live.BROWSER))
 
+    def test_each_turn_gets_the_pictures_and_files_of_the_request(self):
+        item = self.store.add_item("Date", test_intake.PNG, files=[("log.txt", b"late")])
+        self.store.add_batch([item], "c", [], [], [], [({"title": "Date", "what": "Show date", "repo": "web", "questions": [],
+                                                        "missing": []}, [])])
+        self.order("plan", "claude", number=3)
+        self.finish()
+        place = self.store.folder / "tasks" / "T-0003"
+        for name, data in (("1.png", test_intake.PNG), ("file-1-log.txt", b"late")):
+            self.assertEqual((place / name).read_bytes(), data)
+            self.assertIn(str(place / name), self.calls[-1][4])
+        self.store.db.execute("UPDATE draft SET body=json_set(body,'$.live.stage','code') WHERE id=3")
+        with mock.patch.object(handoff, "write_files", side_effect=OSError):
+            self.assertEqual(self.order("review", "claude", number=3), "done")
+        self.finish()
+        self.assertIn("could not write the pictures", self.calls[-1][4])
+
     def test_verdict(self):
         def check(text):
             result = live.check_result(3, text, "done")
@@ -224,6 +240,9 @@ class AdapterTests(unittest.TestCase):
                 with self.assertRaises(ValueError):
                     live_cli.command(name, True, "--bad", False, own)
 
+            with mock.patch.object(live_cli.os, "name", "nt"):
+                self.assertIn('windows.sandbox="unelevated"', live_cli.command("codex", False, "", False, own))
+
             def claude(write, review, old="", new=""):
                 args = live_cli.command("claude", write, old, review, own, new)
                 return args, args[args.index("--permission-mode") + 1], json.loads((own / "settings.json").read_text("utf-8"))
@@ -235,7 +254,7 @@ class AdapterTests(unittest.TestCase):
             for limit in ("--restricted", "--tools", "--strict-mcp-config", "--disallowedTools"):
                 self.assertNotIn(limit, args)
             self.assertIn("--chrome", args)
-            self.assertEqual(args[args.index("--allowedTools") + 1], "mcp__browser", "only the test browser needs no permission")
+            self.assertEqual(args[args.index("--allowedTools") + 1].split(","), [handoff.read_rule(Path(folder)), "mcp__browser"])
             self.assertIn("browser", json.loads(Path(args[args.index("--mcp-config") + 1]).read_text("utf-8"))["mcpServers"])
             self.assertIn("Bash(git push *)", settings["permissions"]["ask"])
             args, mode, settings = claude(False, True)

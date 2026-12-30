@@ -29,7 +29,7 @@ gives no such warning.
     `proto/intake/agents.py`. An agent is `opus`, `sonnet`, `haiku` or `codex`.
 - Open a task from Telegram or New request. Select Claude or Codex in the task.
   The selector shows the installed command line programs. Sign in to each program before you use it.
-  Ask questions in the task. Select "Start plan". Send feedback before you approve the plan.
+  The agent gets the pictures and the files of the request. Ask questions in the task. Select "Start plan". Send feedback before you approve the plan.
   Only an approved agent can edit project files. Claude has the tools of a normal Claude Code session (D-062): local commands,
   the web, your MCP servers and connectors, Claude in Chrome, and a separate browser for tests. It loads a tool when the
   task needs it. Before a push, it asks you in the app and in Telegram. Codex can read and edit files and run local commands.
