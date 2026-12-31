@@ -346,13 +346,13 @@ class BotCheckTests(test_intake.BotBase):
         self.assertIn("Not met: No quota.", told[0][1])
 
 
-FAKE = """import json, os, sys, time
+FAKE = """import json, sys, time
 text = sys.stdin.read()
 print(json.dumps({"type": "system", "subtype": "init", "permissionMode": sys.argv[1]}, separators=(",", ":")), flush=True)
 print(json.dumps({"type": "user", "message": "SECRET"}, separators=(",", ":")), flush=True)
 if sys.argv[2] == "late":
     time.sleep(60)
-print(json.dumps({"type": "result", "total_cost_usd": 1, "structured_output": {"asked": "You check" in text, "cache": os.environ.get("CLAUDE_CODE_PROMPT_CACHE_TTL")}}, separators=(",", ":")))
+print(json.dumps({"type": "result", "total_cost_usd": 1, "structured_output": {"asked": "You check" in text}}, separators=(",", ":")))
 """
 
 
@@ -369,7 +369,7 @@ class SessionTests(CheckBase):
 
     def test_the_session_returns_its_result(self):
         found, stats = self.run_program()
-        self.assertEqual((found, stats["cost_usd"]), ({"asked": True, "cache": "5m"}, 1))
+        self.assertEqual((found, stats["cost_usd"]), ({"asked": True}, 1))
 
     def test_a_session_without_auto_mode_or_without_an_end_stops(self):
         with self.assertRaisesRegex(claude_cli.ClaudeError, "needs the mode auto"):

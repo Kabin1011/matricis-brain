@@ -164,7 +164,7 @@ question of the owner, does not cost a second check. After faults, the author ca
 this gets a check.
 
 Limits of the session: auto mode of Claude Code (a classifier examines each command), no `git push` and no `git commit`, no
-connector of the owner, 45 minutes, and 5 USD at API prices. The prompt cache lasts 5 minutes and not 1 hour (D-063). The browser is Edge without a window, with an empty profile. It
+connector of the owner, 45 minutes, and 5 USD at API prices. The browser is Edge without a window, with an empty profile. It
 reaches this computer only, so a page that needs a production server does not load. The tools are `@playwright/mcp`, in a
 fixed version from npm. The first use needs the internet. Without Node.js there is no browser, and the check says this.
 
