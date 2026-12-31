@@ -1132,6 +1132,7 @@ function drawDetail(task) {
     el("div", { class: "facts muted" }, facts.map(([mark, text]) => el("span", null, icon(mark), text))),
     stages(task, "full"),
     usesAgent(task) && !task.step ? agentPanel(task) : null,
+    task.live?.busy ? sessionItem(task) : null,
     !task.live && task.state === "working" && !task.step ? session(task) : null,
     !task.live && app && task.state === "working" && task.can_check && providers.length && !task.step ? agentPanel(task) : null,
     task.live && task.state === "working" && task.verify && !checkRuns(task) ? checkOf(task) : null,

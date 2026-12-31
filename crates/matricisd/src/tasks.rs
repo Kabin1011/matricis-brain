@@ -298,7 +298,8 @@ pub fn task_of(
     let found: Option<(String, f64)> = conn
         .query_row(
             "SELECT state, changed FROM draft WHERE state IN ('working', 'done', 'rejected') \
-             AND json_extract(iif(json_valid(body), body, '{}'), '$.session') = ?1 \
+             AND ?1 IN (json_extract(iif(json_valid(body), body, '{}'), '$.session'), \
+                        json_extract(iif(json_valid(body), body, '{}'), '$.live.session')) \
              ORDER BY state = 'working' DESC, changed DESC LIMIT 1",
             [session],
             |row| Ok((row.get(0)?, row.get(1)?)),
@@ -323,8 +324,7 @@ pub fn waiting(folder: &Path, look: &Look) -> Result<Value, String> {
     };
     let mut found = Vec::new();
     for draft in drafts(&conn, None)? {
-        let session = (draft.state == "working").then(|| draft.body["session"].as_str());
-        let Some(now) = session.flatten().and_then(look) else {
+        let Some(now) = session_of(&draft).and_then(look) else {
             continue;
         };
         // The bot looks if a session takes its message.
@@ -551,11 +551,16 @@ fn can_check(draft: &Draft, now: Option<&Now>) -> bool {
             || (check["manual"] == true && check["state"] != "runs" && check["again"].is_null()))
 }
 
+/// Return the session of an open task: the one in the background, or the turn of the conversation that runs now (D-062).
+fn session_of(draft: &Draft) -> Option<&str> {
+    [&draft.body["session"], &draft.body["live"]["session"]]
+        .into_iter()
+        .filter_map(Value::as_str)
+        .find(|id| draft.state == "working" && !id.is_empty())
+}
+
 fn summary(id: &str, draft: &Draft, bot: &Value, look: &Look) -> Value {
-    let now = (draft.state == "working")
-        .then_some(&draft.body["session"])
-        .and_then(Value::as_str)
-        .and_then(look);
+    let now = session_of(draft).and_then(look);
     let work = &bot["work"];
     let step = work["step"].as_str().filter(|_| work["id"] == json!(id));
     let live = &draft.body["live"];
@@ -581,7 +586,9 @@ fn summary(id: &str, draft: &Draft, bot: &Value, look: &Look) -> Value {
             } else {
                 "Claude"
             };
-            if live["busy"] == true {
+            if now.as_ref().is_some_and(|now| now.ask.is_some()) {
+                ("waiting", format!("{provider} asks for your permission."))
+            } else if live["busy"] == true {
                 (
                     "working",
                     if live["busy_kind"] == "review" {
