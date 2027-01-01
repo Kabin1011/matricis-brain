@@ -329,6 +329,26 @@ class OrchestratorTests(test_intake.Base):
         self.assertEqual(keys, ["Done", "Reject"])
         self.assertIn("Independent check", card)
 
+    def test_the_cost_counts_each_turn_one_time(self):
+        thread = str(uuid.uuid4())
+        turn = lambda total, choice, where=thread: live_cli.Result(True, "text", where, choice, total)
+        self.approved(say("Ready."))
+        with self.store.db as db:
+            db.execute("UPDATE draft SET body=json_set(body,'$.live.lead.cost',0) WHERE id=1")
+        self.script = [turn(0.5, say(step="work", order="Add.")), turn(0.1, None, "w"), turn(0.6, say(step="check", order="Check.")),
+                       live_cli.Result(True, "PASS", "c", None, 0.2), turn(0.7, say(step="work", order="More.")), turn(0.3, None, "w"), turn(0.8, say("Ready."))]
+        self.order("chat", "Go on.")
+        self.assertAlmostEqual(self.run_all()["live"]["lead"]["cost"], 0.8 + 0.3 + 0.2)
+
+    def test_the_program_says_the_language_until_the_owner_writes(self):
+        self.script = [PLAN, PLAN]
+        self.order("plan")
+        self.run_all()
+        self.assertIn("in Vietnamese", self.calls[0][2])
+        self.order("chat", "Use UTC.")
+        self.run_all()
+        self.assertNotIn("in Vietnamese", self.calls[1][2])
+
     def test_a_reply_without_a_decision_goes_to_the_owner(self):
         self.script = ["I have no structure."]
         self.order("plan")

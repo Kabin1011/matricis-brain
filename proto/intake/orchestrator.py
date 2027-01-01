@@ -59,7 +59,7 @@ Your agents:
 
 How you lead:
 - Before the owner approves a plan, no agent can change a file. Put the plan in "plan": the cause or the goal, the change, how you will
-  prove it, and what you will not do. Keep it short. The owner can approve an earlier plan until you give a new one, so give
+  prove it, and what you will not do. Do not write it to a file. Keep it short. The owner can approve an earlier plan until you give a new one, so give
   the full new plan if something changes. Ask "work" for research only if you need it.
 - After each change of code, order a check before you say that the work is ready. If the check finds real faults, order the repair and
   check again. Do not ask the owner for this.
@@ -211,6 +211,8 @@ class Orchestrator:
         text = "\n\n".join(news)
         if not lead["thread"]:
             text = "\n\n".join(part for part in (self._task(row), self._history(row, queued[-1]["id"]), text) if part)
+        if not self._owner_words(row):
+            text += "\n\n[State]\nThe owner wrote no message yet, so write to the owner in Vietnamese."
         if live["stage"] == "plan":
             text += "\n\n[State]\nThe owner did not approve a plan yet, so no agent can change a file."
         if live.get("place"):
@@ -353,7 +355,7 @@ class Orchestrator:
             live["unchecked"] = True
         elif kind == "review" and done:
             live["unchecked"] = False
-        lead["cost"] = round(lead.get("cost", 0) + reply.cost, 4)
+        self._add_cost(lead, kind, reply)
         live.update(busy=False, session="")
         if reply.thread and kind != "review":
             if kind == "lead":
@@ -373,6 +375,15 @@ class Orchestrator:
             self._decided(number, live, choice, reply)
         else:
             self._report(number, live, kind, reply)
+
+    @staticmethod
+    def _add_cost(lead: dict, kind: str, reply) -> None:
+        """Add the cost of one turn. For a conversation that continues, Claude Code gives the total of all its turns."""
+        totals = lead.setdefault("totals", {})
+        before = totals.get(reply.thread, 0) if reply.thread else 0
+        lead["cost"] = round(lead.get("cost", 0) + (reply.cost - before if reply.cost >= before else reply.cost), 4)
+        if reply.thread and reply.cost and kind != "review":
+            totals[reply.thread] = reply.cost
 
     def _decided(self, number: int, live: dict, choice: dict | None, reply) -> None:
         lead = live["lead"]
