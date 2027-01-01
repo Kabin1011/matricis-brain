@@ -97,7 +97,7 @@ function agentPanel(task) {
     if (live.plan) actions.push(button("Approve and start work", () => send("approve", live.plan), true));
     else actions.push(button("Start plan", plan, true));
   } else if (task.verify) {
-    hint = "Ask about the result here. Request changes to return to Work.";
+    hint = "Write the next step here, for example \"commit and push\". A push asks you first. If the files change, this check is removed.";
     actions.push(button("Request changes", () => requestChanges(task), task.verify.state === "failed"),
       button("Run check again", () => send("review"), task.verify.state === "error"), browserCheck());
   } else {
