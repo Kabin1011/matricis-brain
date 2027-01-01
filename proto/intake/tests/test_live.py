@@ -283,3 +283,13 @@ class AdapterTests(unittest.TestCase):
                                      lambda text, step: received.append(text), threading.Event(), Path.cwd())
         self.assertEqual(answer, "Done")
         self.assertIn("Done", received)
+
+    def test_an_agent_can_write_before_it_reads_a_long_prompt(self):
+        """The hooks of the owner write much text at the start. A pipe of Windows holds only 4 KB in each direction."""
+        program = ("import sys,json; print(json.dumps(dict(type='system',subtype='hook_response',output='x'*200000)),flush=True); "
+                   "n=len(sys.stdin.read()); print(json.dumps(dict(type='item.completed',item=dict(type='agent_message',text=str(n))))); "
+                   "print(json.dumps(dict(type='turn.completed')))")
+        with mock.patch.object(live_cli, "command", return_value=[sys.executable, "-c", program]), \
+                mock.patch.object(live_cli.verify, "LIMIT_SECONDS", 10):
+            answer, _ = live_cli.run("codex", Path.cwd(), "x" * 200000, False, "", True, lambda *_: None, threading.Event(), Path.cwd())
+        self.assertEqual(answer, "200000")
