@@ -136,7 +136,7 @@ def _translate(row: dict, repeats: list[dict], ask) -> tuple[dict, list[str]]:
     return new if stats else draft, warnings
 
 
-def _write_files(store: Store, row: dict, repeats: list[dict], folder: Path) -> list[str]:
+def write_files(store: Store, row: dict, repeats: list[dict], folder: Path) -> list[str]:
     """Write the pictures, the files and the older work of the task in `folder`. Return one line about each file."""
     lines = []
     for number, data in enumerate(store.pictures_of([row, *repeats]), 1):
@@ -346,7 +346,7 @@ def open_task(store: Store, config, number: int, ask, say=lambda text: None, sta
     repeats = store.repeats(number)
     say("english")
     task, warnings = _translate(row, repeats, ask)
-    files = _write_files(store, row, repeats, folder)
+    files = write_files(store, row, repeats, folder)
     others = [other["id"] for other in store.open_drafts() if other["state"] == "working" and other["draft"].get("repo") == row["draft"].get("repo")]
     rules = RULES.format(id=row["id"]) + (SHARED.format(ids=", ".join(others)) if others else "")
     text = f"{rules}\n\n{task_text(row, repeats, task, warnings, files)}"
