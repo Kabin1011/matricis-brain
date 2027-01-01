@@ -1,7 +1,9 @@
 //! Find a new version in the releases of the repository, and get its setup program.
 //!
-//! The release workflow makes one release for each merge into the main branch. GitHub gives the
-//! SHA-256 of each file. `curl.exe` is a part of Windows, so this program needs no TLS library.
+//! The release workflow makes one release for each merge into the main branch. `update.json` in the
+//! release has the version and the SHA-256 of the setup program. This program does not use the API of
+//! GitHub: without a sign-in, the API permits only 60 requests in one hour for all programs behind
+//! one internet address. `curl.exe` is a part of Windows, so this program needs no TLS library.
 
 use serde_json::Value;
 use sha2::{Digest, Sha256};
@@ -10,7 +12,10 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 
 pub const SETUP: &str = "MatricisSetup.exe";
-const API: &str = "https://api.github.com/repos/Kabin1011/matricis-brain/releases/latest";
+/// The page where the owner can get the setup program by hand.
+pub const PAGE: &str = "https://github.com/Kabin1011/matricis-brain/releases/latest";
+const NEWEST: &str =
+    "https://github.com/Kabin1011/matricis-brain/releases/latest/download/update.json";
 const FILES: &str = "https://github.com/Kabin1011/matricis-brain/releases/download/";
 
 /// A version that is newer than this program.
@@ -34,7 +39,7 @@ impl Release {
 
 /// Ask GitHub for the newest release. Return `None` if this program is not older.
 pub fn check() -> Result<Option<Release>, String> {
-    let reply = curl(&["--max-time", "20", API])?;
+    let reply = curl(&["--max-time", "20", "--location", NEWEST])?;
     let release = serde_json::from_slice(&reply)
         .map_err(|error| format!("GitHub sent no valid reply: {error}"))?;
     let release = read_release(&release)?;
@@ -54,25 +59,17 @@ pub fn download(release: &Release, folder: &Path) -> Result<PathBuf, String> {
     Ok(path)
 }
 
-/// Read the reply of GitHub. A release without the setup program or its SHA-256 gives an error.
+/// Read `update.json`. The address of the setup program comes from the version only.
 fn read_release(release: &Value) -> Result<Release, String> {
-    let version = release["tag_name"].as_str().unwrap_or("");
-    let version = version.strip_prefix('v').unwrap_or(version);
-    let asset = release["assets"]
-        .as_array()
-        .and_then(|assets| assets.iter().find(|asset| asset["name"] == SETUP))
-        .ok_or("The newest release has no setup program.")?;
-    let url = asset["browser_download_url"].as_str().unwrap_or("");
-    let sha256 = asset["digest"]
-        .as_str()
-        .and_then(|digest| digest.strip_prefix("sha256:"))
-        .ok_or("The newest release has no SHA-256.")?;
-    if parts(version).is_none() || !url.starts_with(FILES) {
+    let text = |name: &str| release[name].as_str().unwrap_or("");
+    let (version, sha256) = (text("version"), text("sha256"));
+    let is_hash = sha256.len() == 64 && sha256.bytes().all(|b| b.is_ascii_hexdigit());
+    if parts(version).is_none() || !is_hash {
         return Err("The newest release has an unknown form.".into());
     }
     Ok(Release {
         version: version.to_owned(),
-        url: url.to_owned(),
+        url: format!("{FILES}v{version}/{SETUP}"),
         sha256: sha256.to_ascii_lowercase(),
     })
 }
@@ -109,7 +106,23 @@ fn curl(arguments: &[&str]) -> Result<Vec<u8>, String> {
     if output.status.success() {
         return Ok(output.stdout);
     }
-    Err(String::from_utf8_lossy(&output.stderr).trim().to_owned())
+    Err(explain(
+        output.status.code(),
+        String::from_utf8_lossy(&output.stderr).trim(),
+    ))
+}
+
+/// Tell the reason first. The text of curl helps only a developer, so it is at the end.
+fn explain(code: Option<i32>, detail: &str) -> String {
+    let reason = match code {
+        Some(22) => "GitHub refused the request. Try again later.",
+        // No address, no connection, too slow, or a connection that broke.
+        Some(5 | 6 | 7 | 28 | 35 | 52 | 56) => {
+            "GitHub does not answer. Check the network, and try again."
+        }
+        _ => "The request to GitHub failed.",
+    };
+    format!("{reason}\n({detail})")
 }
 
 #[cfg(test)]
@@ -127,20 +140,26 @@ mod tests {
     }
 
     #[test]
-    fn a_release_needs_our_file_and_its_sha256() {
-        let url = format!("{FILES}v0.1.7/{SETUP}");
-        let release = |url: &str, digest: Value| {
-            json!({"tag_name": "v0.1.7", "assets": [
-            {"name": "other.zip"},
-            {"name": SETUP, "browser_download_url": url, "digest": digest}]})
+    fn a_release_needs_a_version_and_a_sha256() {
+        let hash = "AB".repeat(32);
+        let release = |version: &str, sha256: &str| {
+            read_release(&json!({"version": version, "sha256": sha256}))
         };
-        let good = read_release(&release(&url, json!("sha256:AB12"))).unwrap();
-        assert_eq!(
-            (good.version.as_str(), good.sha256.as_str()),
-            ("0.1.7", "ab12")
-        );
-        assert!(read_release(&release("https://example.com/x.exe", json!("sha256:ab"))).is_err());
-        assert!(read_release(&release(&url, Value::Null)).is_err());
+        let good = release("0.1.7", &hash).unwrap();
+        assert_eq!(good.url, format!("{FILES}v0.1.7/{SETUP}"));
+        assert_eq!(good.sha256, "ab".repeat(32));
+        assert!(release("0.1.7", "").is_err());
+        assert!(release("0.1.7", &"x".repeat(64)).is_err());
+        assert!(release("0.1.7/../v0.1.6", &hash).is_err());
         assert!(read_release(&json!({"message": "Not Found"})).is_err());
+    }
+
+    #[test]
+    fn a_failure_tells_the_owner_what_to_do() {
+        let refused = explain(Some(22), "curl: (22) error: 403");
+        assert!(refused.starts_with("GitHub refused the request. Try again later."));
+        assert!(refused.ends_with("(curl: (22) error: 403)"));
+        assert!(explain(Some(6), "").contains("Check the network"));
+        assert!(explain(None, "").starts_with("The request"));
     }
 }
