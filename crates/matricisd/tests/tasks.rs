@@ -1022,6 +1022,43 @@ async fn the_owner_gets_the_permission_of_a_conversation() {
     assert_eq!(app.get("/v0/ui/tasks/1").await["session"], Value::Null);
 }
 
+/// The orchestrator selects the steps, so the page has no order for a check (D-065).
+#[tokio::test]
+async fn a_task_with_an_orchestrator_says_who_works_and_what_it_waits_for() {
+    let app = app();
+    let conn = bot_db(&app.home.path);
+    let live = json!({"provider": "codex", "stage": "code", "busy": true, "busy_kind": "lead",
+                      "turn": 3, "lead": {"thread": "t"}, "waits": ""});
+    add_draft(&conn, 1, "working", json!({"title": "Clock", "live": live}));
+    let set = |path: &str, value: Value| {
+        conn.execute(
+            "UPDATE draft SET body = json_set(body, ?1, json(?2))",
+            rusqlite::params![path, value.to_string()],
+        )
+        .unwrap()
+    };
+    let note = async || {
+        let task = app.get("/v0/ui/tasks/1").await;
+        assert_eq!(task["can_check"], false);
+        (task["column"].clone(), task["note"].clone())
+    };
+    assert_eq!(
+        note().await,
+        (json!("working"), json!("The orchestrator is working."))
+    );
+    set("$.live.busy_kind", json!("work"));
+    assert_eq!(note().await, (json!("working"), json!("Codex is working.")));
+    set("$.live.busy", json!(false));
+    assert_eq!(note().await.1, "Read the reply of the orchestrator.");
+    set("$.live.plan", json!(3));
+    assert_eq!(note().await.1, "Review the plan.");
+    set("$.live.waits", json!("Say if I must release it."));
+    assert_eq!(
+        note().await,
+        (json!("waiting"), json!("Say if I must release it."))
+    );
+}
+
 #[tokio::test]
 async fn the_window_of_a_closed_task_closes_when_the_session_waits() {
     let app = app();

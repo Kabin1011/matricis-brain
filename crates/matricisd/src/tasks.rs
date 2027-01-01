@@ -566,7 +566,11 @@ fn summary(id: &str, draft: &Draft, bot: &Value, look: &Look) -> Value {
     let live = &draft.body["live"];
     let can_check = step.is_none()
         && if live.is_object() {
-            draft.state == "working" && live["stage"] == "code" && live["busy"] != true
+            // The orchestrator of a task orders each check (D-065).
+            draft.state == "working"
+                && live["stage"] == "code"
+                && live["busy"] != true
+                && !live["lead"].is_object()
         } else {
             can_check(draft, now.as_ref())
         };
@@ -591,7 +595,9 @@ fn summary(id: &str, draft: &Draft, bot: &Value, look: &Look) -> Value {
             } else if live["busy"] == true {
                 (
                     "working",
-                    if live["busy_kind"] == "review" {
+                    if live["busy_kind"] == "lead" {
+                        "The orchestrator is working.".into()
+                    } else if live["busy_kind"] == "review" {
                         "An independent check is in progress.".into()
                     } else {
                         format!("{provider} is working.")
@@ -599,6 +605,16 @@ fn summary(id: &str, draft: &Draft, bot: &Value, look: &Look) -> Value {
                 )
             } else if let Some(error) = live["error"].as_str().filter(|s| !s.is_empty()) {
                 ("waiting", error.to_owned())
+            } else if live["lead"].is_object() {
+                let waits = live["waits"].as_str().filter(|text| !text.is_empty());
+                (
+                    "waiting",
+                    match waits {
+                        Some(text) => text.to_owned(),
+                        None if live["plan"].is_number() => "Review the plan.".into(),
+                        None => "Read the reply of the orchestrator.".into(),
+                    },
+                )
             } else if live["stage"] == "plan" {
                 ("waiting", "Review the plan or send a message.".into())
             } else if live["stage"] == "intake" {

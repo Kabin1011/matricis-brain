@@ -1,4 +1,6 @@
-"""Exercise the task page with test data. Use Edge or Chrome in a temporary profile. No agent runs."""
+"""Exercise the task page with test data. Use Edge or Chrome in a temporary profile. No agent runs.
+
+The variable MATRICIS_TEST_BROWSER can name a different Chromium browser."""
 import os
 import subprocess
 import tempfile
@@ -108,6 +110,33 @@ async function exercise() {
   view.box.dispatchEvent(new Event("input"));
   action("Send", "agent_chat");
   expect(sent.at(-1).provider === "codex", "Provider");
+  action("Start", "agent_plan");
+  // The orchestrator selects the steps. The owner approves, writes, stops and closes.
+  const led = {stage: "plan", provider: "codex", busy: true, busy_kind: "lead", turn: 30, lead: {steps: 0}, waits: ""};
+  const noStages = why => { for (const label of ["Start check", "Run check again", "Request changes", "Check in a browser", "Start plan", "New plan"]) expect(!find(label), why + ": " + label); };
+  await show({live: led, state: "working", column: "working"});
+  expect(select.isConnected === false && panel.querySelector("[aria-label='Work agent']").disabled, "The work agent is fixed");
+  action("Stop", "agent_stop");
+  view.box.value = "commit and deploy";
+  view.box.dispatchEvent(new Event("input"));
+  action("Queue message", "agent_chat");
+  expect(sent.at(-1).note === "commit and deploy", "A message during the work");
+  await show({live: {...led, busy: false, plan: 30, waits: "Approve the plan."}, column: "waiting"});
+  noStages("Plan");
+  expect(panel.textContent.includes("Approve the plan."), "What the task waits for");
+  action("Approve the plan", "agent_approve");
+  expect(sent.at(-1).ask === "30", "Plan of the orchestrator");
+  for (const state of ["passed", "failed", "error"]) {
+    await show({live: {...led, stage: "code", busy: false}, verify: {state, manual: true, session: "31", summary: "Date."}});
+    noStages(state);
+    expect(find("Done") && find("Send") && panel.textContent.includes("Date."), "Result " + state);
+  }
+  await show({live: {...led, stage: "code", busy: false, error: "Stopped."}, verify: null});
+  noStages("Error");
+  showTurns(view, [{id: 31, message: "Look at the zone.", provider: "claude", kind: "review", answer: "PASS", state: "done"}]);
+  expect(view.log.textContent.includes("Independent check"), "Who speaks");
+  data.bot.providers = ["codex"];
+  await show({live: null, state: "draft"});
   action("Start plan", "agent_plan");
   const live = {stage: "plan", provider: "codex", busy: true, busy_kind: "plan", turn: 21};
   await show({live, state: "working", column: "working"});
@@ -157,8 +186,9 @@ def page():
 
 
 if __name__ == "__main__":
-    browsers = [Path(os.environ["ProgramFiles(x86)"]) / "Microsoft/Edge/Application/msedge.exe",
-                Path(os.environ["ProgramFiles"]) / "Google/Chrome/Application/chrome.exe"]
+    browsers = [Path(os.environ.get("MATRICIS_TEST_BROWSER", "none")),
+                Path(os.environ.get("ProgramFiles(x86)", "")) / "Microsoft/Edge/Application/msedge.exe",
+                Path(os.environ.get("ProgramFiles", "")) / "Google/Chrome/Application/chrome.exe"]
     with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as folder:
         root = Path(folder)
         file = root / "tasks.html"
@@ -167,7 +197,7 @@ if __name__ == "__main__":
             for browser in browsers:
                 if not browser.is_file():
                     continue
-                result = subprocess.run([browser, "--headless", "--no-first-run", "--disable-background-networking",
+                result = subprocess.run([browser, "--headless", "--no-first-run", *(["--no-sandbox"] if os.name != "nt" else []), "--disable-background-networking",
                                          f"--user-data-dir={root / browser.stem}", f"--window-size={width},860",
                                          "--virtual-time-budget=1000", "--dump-dom", file.as_uri()],
                                         capture_output=True, timeout=30, check=True)

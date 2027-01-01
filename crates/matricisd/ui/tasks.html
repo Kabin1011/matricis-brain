@@ -522,7 +522,7 @@ function choices(task) {
   if (task.live?.busy) return { number };
   if (task.live && task.column === "closed") return { number, more: [["agent_reopen", "Reopen"]] };
   if (task.live && task.state === "working") return {
-    number, reject, next: task.live.stage === "code" ? ["done", "Done"] : null,
+    number, reject, next: task.live.stage === "code" || task.live.lead ? ["done", "Done"] : null,
     quiet: task.verify?.state !== "passed" || Boolean(task.live.error)
   };
   if (task.state === "working") {
