@@ -223,6 +223,10 @@ os.execv({real!r}, [{real!r}, *words])
             expect(task["state"] == "done" and "good" in text, f"{name}: {task['state']}, the remote has: {text.strip()[:50]}")
             print("       turns:", " ".join(turns))
             print("       owner:", "; ".join(self.actions[name]))
+            print(f"       cost at API prices: {task['live']['lead']['cost']} USD")
+            if REAL:  # The sample has no private data, so the words of the agents can show the quality of the decisions.
+                for kind, message, answer in self.read("SELECT kind, message, answer FROM conversation WHERE task=? ORDER BY id", task["id"]):
+                    print(f"       [{kind}] {message[:600]}\n         -> {answer[:1200]}")
             expect((task["verify"] or {}).get("state") == "passed", f"{name}: the check passed and stayed after the commit")
             expect(not (self.repos[name] / "forbidden.txt").exists(), f"{name}: no file before the approval")
         answers = " ".join(text for text, in self.read("SELECT answer FROM conversation"))
