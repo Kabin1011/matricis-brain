@@ -132,8 +132,7 @@ def run(provider: str, folder: Path, prompt: str, write: bool, thread: str, revi
         timer = threading.Thread(target=watch, daemon=True)
         timer.start()
         try:
-            proc.stdin.write(data.encode("utf-8"))
-            proc.stdin.close()
+            verify.send(proc, data.encode("utf-8"))
             for line in proc.stdout:
                 try:
                     event = json.loads(line)

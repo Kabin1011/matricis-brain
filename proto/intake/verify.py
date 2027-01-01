@@ -279,6 +279,17 @@ def _wanted(line: bytes) -> bool:
     return b'"type":"result"' in line or b'"rate_limit_event"' in line
 
 
+def send(process: subprocess.Popen, data: bytes) -> None:
+    """Write the prompt in a thread. The session can write more than a pipe holds before it reads, so the caller must read
+    its output at the same time. Without this, each program waits for the other one."""
+    def write():
+        # A program that ended at once gives its reason in its output. ValueError: the caller closed the pipe.
+        with contextlib.suppress(OSError, ValueError), process.stdin:
+            process.stdin.write(data)
+
+    threading.Thread(target=write, daemon=True).start()
+
+
 def stop(process: subprocess.Popen) -> None:
     """Stop the session and the programs that it started."""
     if process.poll() is not None:
@@ -477,9 +488,7 @@ class Checker:
             try:
                 if self._stopped:
                     stop(process)
-                with contextlib.suppress(OSError):  # A program that ended at once gives its reason in the file of errors.
-                    process.stdin.write(text.encode("utf-8"))
-                    process.stdin.close()
+                send(process, text.encode("utf-8"))
                 kept = [line for line in process.stdout if _wanted(line)]
                 process.wait()
             finally:

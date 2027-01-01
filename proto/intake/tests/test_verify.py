@@ -347,6 +347,7 @@ class BotCheckTests(test_intake.BotBase):
 
 
 FAKE = """import json, sys, time
+print(json.dumps({"type": "system", "subtype": "hook_response", "output": "x" * 200000}), flush=True)  # Before it reads.
 text = sys.stdin.read()
 print(json.dumps({"type": "system", "subtype": "init", "permissionMode": sys.argv[1]}, separators=(",", ":")), flush=True)
 print(json.dumps({"type": "user", "message": "SECRET"}, separators=(",", ":")), flush=True)
@@ -365,7 +366,7 @@ class SessionTests(CheckBase):
         row = self.store.draft(number)
         work = verify.read_work(verify.work_file(self.checker.folder(row)), self.repo)
         with mock.patch.object(verify, "command", return_value=[sys.executable, "-c", FAKE, mode, kind]):
-            return self.checker._session(row, work, verify.prompt(row, work, "# Clock"), "s", False)
+            return self.checker._session(row, work, verify.prompt(row, work, "# Clock" + "x" * 200000), "s", False)
 
     def test_the_session_returns_its_result(self):
         found, stats = self.run_program()
