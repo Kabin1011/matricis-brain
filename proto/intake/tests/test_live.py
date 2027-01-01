@@ -18,6 +18,7 @@ import handoff
 import live
 import live_cli
 import pipeline
+from repo import git as repo_git
 import telegram
 import verify
 
@@ -30,6 +31,7 @@ class ConversationTests(test_intake.Base):
         self.bot = telegram.Bot(None, self.store, [pipeline.Config(self.root, name="web")], 7)
         self.chat = self.bot.live = live.Conversations(self.store, self.results.put, self.run_turn)
         self.chat.providers = ["claude", "codex"]
+        self.chat.lead = None  # These tests are for a task that started without an orchestrator.
         self.addCleanup(self.chat.close)
         body = {"title": "Clock", "what": "Show date", "repo": "web", "questions": [], "missing": []}
         self.store.add_batch([], "c", [], [], [], [(body, []), (body, [])])
@@ -130,7 +132,7 @@ class ConversationTests(test_intake.Base):
 
     @staticmethod
     def git(folder, *args):
-        return live.git(folder, "-c", "user.name=t", "-c", "user.email=t@example.com", *args)
+        return repo_git(folder, "-c", "user.name=t", "-c", "user.email=t@example.com", *args)
 
     def test_commit_and_deploy_after_a_check_that_passed(self):
         def act(folder, prompt):
@@ -164,7 +166,7 @@ class ConversationTests(test_intake.Base):
                 self.assertEqual(checks[0][0].resolve(), place.resolve())
                 self.assertIn(f"{place.name}\n", checks[0][1])
                 self.git(repo, "worktree", "remove", str(place))
-                self.assertEqual(live._place(repo, "T-0001", str(place)), repo, "a removed worktree is not used")
+                self.assertEqual(live.places.find(repo, "T-0001", str(place)), repo, "a removed worktree is not used")
 
     def test_queue_and_recovery(self):
         self.assertEqual(self.order("plan", key="k"), "done")

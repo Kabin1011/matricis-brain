@@ -80,6 +80,11 @@ def command(exe: str, model: str, system_file: str, schema: dict, tools: str, re
             "--input-format", "stream-json", "--output-format", "stream-json", "--verbose"]
 
 
+def says_limit(text: str) -> bool:
+    """True if the text of Claude Code says that the plan has no quota."""
+    return bool(_LIMIT.search(text))
+
+
 def parse(output: str) -> tuple[dict, dict]:
     """Return the structured result and the usage numbers from the stream-json output."""
     final, refused = None, None

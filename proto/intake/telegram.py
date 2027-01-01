@@ -25,6 +25,7 @@ import forms
 import gather
 import handoff
 import live
+import orchestrator
 import notion
 import pipeline
 import questions
@@ -303,6 +304,8 @@ class Bot:
             self._read(next(iter(self.configs)))
         self._show_inbox()
         gather.listed(self.store)  # The app shows this list.
+        if self.live:
+            self.live.tick()
         self._tell_quota()
         if not self._last_item and self._clock() >= self._next_compare and self.store.not_compared():
             self._find_repeats()
@@ -859,6 +862,12 @@ class Bot:
     def _reject(self, number: int) -> str:
         return self._close(number, "rejected")
 
+    def _show_turn(self, number: int) -> None:
+        """Show the result of a turn. A new card makes a sound, so it comes only when the orchestrator waits for the owner."""
+        row = self.store.draft(number)
+        waits = orchestrator.leads(row) and row["state"] == "working" and not row["draft"]["live"]["busy"]
+        (self._send_card if waits else self._refresh_card)(number)
+
     def _agent(self, number, action, provider, note="", token="", request=""):
         if not self.live:
             return "agent_missing"
@@ -928,7 +937,7 @@ class Bot:
     def _done(self, number: int) -> str:
         """An old card can still have a Done button during a check."""
         row = self.store.draft(number)
-        if row and (chat := row["draft"].get("live")) and (chat.get("busy") or chat["stage"] != "code"):
+        if row and (chat := row["draft"].get("live")) and (chat.get("busy") or chat["stage"] != "code" and not chat.get("lead")):
             return "stale_turn"
         if row and (row["draft"].get("verify") or {}).get("state") == "runs":
             return "checking"
@@ -1067,7 +1076,7 @@ class Bot:
         """Do the work of Telegram and of the app until `until` is true. The app puts ("order", line) in `events`."""
         events = events or queue.Queue()
         self.store.set("work", "")
-        self.live = live.Conversations(self.store, lambda result: events.put(("agent", result)))
+        self.live = live.Conversations(self.store, lambda result: events.put(("agent", result)), folder_of=lambda row: self._repo(row).repo)
         self.live.recover()
         self.store.set("providers", json.dumps(self.live.providers))
         self.recover()
@@ -1097,7 +1106,7 @@ class Bot:
             elif kind == "agent":
                 self.live.finish(value)
                 if self.api:
-                    self._refresh_card(value[0])
+                    self._show_turn(value[0])
             elif kind == "checked" and self.api is not None:
                 # A live report has its own notification. A session without a report needs a task card.
                 current = sessions.task_state(value)

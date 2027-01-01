@@ -1,7 +1,12 @@
 // The task owns the input. A new snapshot must not replace a message that the owner is typing.
 let providers = [], channel = null;
 const providerNames = { claude: "Claude", codex: "Codex" };
+const TURN_KINDS = { lead: " · Orchestrator", event: " · Orchestrator", work: " · Work agent", review: " · Independent check" };
+// The owner did not write these. An agent or the program started the turn.
+const NOT_OWNER = { event: "Event: ", work: "Order: ", review: "Order: " };
 const conversations = new Map();
+// A new task gets an orchestrator when Claude is there. The bot makes the same decision in live.py.
+const isLed = task => Boolean(task.live ? task.live.lead : task.state === "draft" && providers.includes("claude"));
 const usesAgent = task => Boolean(task.live || app && providers.length && task.state === "draft");
 function conversationFor(task) {
   if (!conversations.has(task.number)) {
@@ -19,9 +24,9 @@ function showTurns(view, turns) {
     if (!node) {
       const reply = el("div", { class: "agent-text" });
       const state = el("small", { class: "muted" });
-      const item = el("article", null, el("p", { class: "owner-text" }, turn.message),
+      const item = el("article", null, el("p", { class: NOT_OWNER[turn.kind] ? "muted" : "owner-text" }, (NOT_OWNER[turn.kind] || "") + turn.message),
         el("div", { class: "row" }, icon("bot"), el("strong", null, providerNames[turn.provider],
-          turn.kind === "review" ? " · Independent check" : ""), state), reply);
+          TURN_KINDS[turn.kind] || ""), state), reply);
       node = { item, state, reply };
       log.append(item);
       view.nodes.set(turn.id, node);
@@ -60,15 +65,15 @@ function selectStream(task) {
 function agentPanel(task) {
   const live = task.live, view = conversationFor(task), { box, log, status } = view;
   const closed = task.column === "closed";
-  const moving = !live && task.state === "working";
+  const moving = !live && task.state === "working", led = isLed(task);
   const busy = live?.busy, reviewing = busy && live.busy_kind === "review";
   const pending = orders.get(task.id)?.waits;
-  if (busy || !providers.includes(view.provider)) view.provider = live?.provider || providers[0];
+  if (busy || live?.lead || !providers.includes(view.provider)) view.provider = live?.provider || providers[0];
   const provider = view.provider, label = providerNames[provider] || "Agent";
-  const select = el("select", { "aria-label": "Task agent" }, providers.map(name =>
+  const select = el("select", { "aria-label": led ? "Work agent" : "Task agent" }, providers.map(name =>
     el("option", { value: name }, providerNames[name])));
   select.value = provider;
-  select.disabled = busy || pending || !botRuns;
+  select.disabled = busy || live?.lead || pending || !botRuns;
   select.onchange = () => { view.provider = select.value; redraw(); };
   const send = (action, ask = "", note = "", field = null) =>
     give(task, "agent_" + action, task.number, { provider, ask: String(ask), note, box: field });
@@ -84,6 +89,16 @@ function agentPanel(task) {
   const browserCheck = () => provider === "claude" ? button("Check in a browser", () => send("review", "browser")) : null;
   let hint = "Discuss the request before you start a plan. The agent does not change files.";
   if (closed) hint = "Conversation history";
+  else if (led && busy) {
+    hint = "Your message does not stop the work. The orchestrator reads it after this turn.";
+    actions.push(button("Stop", () => send("stop", live.turn)));
+  } else if (led && !live) {
+    hint = "One orchestrator leads the work and check agents of this task. It shows you a plan before a file changes.";
+    if (!many(task.draft?.missing).length) actions.push(button("Start", plan, true));
+  } else if (led) {
+    hint = live.waits || "Write the next step here, for example \"commit and deploy\". A push asks you first.";
+    if (live.plan) actions.push(button("Approve the plan", () => send("approve", live.plan), true));
+  }
   else if (moving || change) {
     hint = "Start a new read-only plan. Review it before the new agent can edit files.";
     actions.push(button("Plan with " + label, plan, true));
@@ -104,11 +119,11 @@ function agentPanel(task) {
     hint = "The agent can work on the project. A push asks you first. Start a separate check when the work is ready.";
     actions.push(button("Start check", () => send("review"), true), browserCheck());
   }
-  if (live?.error && !busy && !closed && !change && live.stage === "code") {
+  if (live?.error && !led && !busy && !closed && !change && live.stage === "code") {
     actions.push(button("New plan", plan));
   }
   const input = !closed && !moving && !change && app;
-  box.placeholder = busy ? "Add a message to the queue" : "Message " + label + " about " + task.id;
+  box.placeholder = busy ? led ? "Message the orchestrator" : "Add a message to the queue" : "Message " + (led ? "the orchestrator" : label) + " about " + task.id;
   const submit = button(busy ? "Queue message" : "Send", () => {
     if (box.value.trim()) send("chat", "", box.value.trim(), box);
   });
@@ -120,7 +135,8 @@ function agentPanel(task) {
     if (event.key === "Enter" && !event.shiftKey && !event.isComposing) { event.preventDefault(); submit.click(); }
   };
   return el("section", { class: "conversation", "aria-label": "Task agent" },
-    el("div", { class: "row" }, el("strong", null, closed ? "Conversation" : "Task agent"),
+    el("div", { class: "row" }, el("strong", null, closed ? "Conversation" : led ? "Orchestrator" : "Task agent"),
+      led && !closed && app && providers.length > 1 ? el("small", { class: "muted" }, "Work agent") : null,
       !closed && app ? select : null, status),
     log, app ? el("div", { class: "row" }, actions) : null,
     app && !closed ? el("p", { class: "muted" }, hint) : null,

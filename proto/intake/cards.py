@@ -162,6 +162,8 @@ def _card(row: dict, scale: float) -> str:
         head = f"<b>[{STATE[row['state']]}]</b> {head}"
     result = draft.get("verify") or {}
     chat = draft.get("live")
+    if chat and chat.get("lead") and row["state"] == "working":
+        return _led(row, chat, result, scale)
     if chat and row["state"] == "working":
         stage = "Check" if result else "Plan" if chat["stage"] == "plan" else "Work"
         title = chat["provider"].title() + " · " + stage
@@ -209,6 +211,31 @@ def _card(row: dict, scale: float) -> str:
     return "\n".join(lines)
 
 
+# The words for the agent that works now.
+LED = {"lead": "The orchestrator works.", "work": "The work agent works.", "review": "The check agent works."}
+
+
+def _led(row: dict, chat: dict, result: dict, scale: float) -> str:
+    """Return the card of a task that has an orchestrator. The owner knows the task, so the card has only the news."""
+    draft, size = row["draft"], int(3200 * scale)
+    lines = [f"<b>{row['id']}{_repo(draft)}</b>", f"<b>{escape(_cut(draft['title'], 120))}</b>", ""]
+    if chat["busy"]:
+        lines.append(LED[chat["busy_kind"]])
+    elif chat.get("error"):
+        lines.append(escape(chat["error"]))
+    else:
+        text = row.get("reply", "")
+        lines.append(escape(_cut(text, size)))
+        if len(text) > size:
+            lines.append("The full text is in the app.")
+    if chat.get("waits"):
+        lines += ["", f"<b>{escape(_cut(chat['waits'], 400))}</b>"]
+    if not chat["busy"] and check_key(result):
+        words = {"passed": "passed", "failed": "found faults", "error": "did not finish"}
+        lines += ["", f"Independent check: {words[result['state']]}."]
+    return "\n".join([*lines, "", "Reply to this card to talk to the orchestrator."])
+
+
 def _combined(item: dict) -> bool:
     return bool(item["draft"]["same"].get("combined"))
 
@@ -251,6 +278,10 @@ def buttons(row: dict) -> dict:
         return {"inline_keyboard": [[agent("Reopen", "reopen")]]}
     if live.get("busy"):
         return {"inline_keyboard": [[agent("Stop", "stop", live["turn"])]]}
+    if live.get("lead") and row["state"] == "working":
+        # The orchestrator selects the steps, so there is no button for a stage (D-065).
+        approve = [[agent("Approve the plan", "approve", live["plan"])]] if live.get("plan") else []
+        return {"inline_keyboard": [*approve, [_button("Done", "done", number), _button("Reject", "reject", number)]]}
     if live and row["state"] == "working":
         keys = []
         if live["stage"] == "plan":

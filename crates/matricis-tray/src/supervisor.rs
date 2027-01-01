@@ -152,7 +152,7 @@ pub fn page_order(text: &str) -> Option<PageOrder> {
             match action {
                 "agent_approve" | "agent_change" if good_ask(ask) && (action == "agent_approve" || !note.trim().is_empty()) =>
                     Some(format!("Allow {provider} to edit files for {task}?\n\nThe agent can change files in the repository during Work. Codex can also run local commands.")),
-                "agent_plan" => Some(format!("Start a read-only plan for {task} with {provider}?\n\nThe agent receives task details and recent conversation context. This replaces any idle background session for this task.")),
+                "agent_plan" => Some(format!("Start {task} with {provider}?\n\nNo agent changes a file before you approve a plan. The agents receive task details and recent conversation context. This replaces any idle background session for this task.")),
                 "agent_chat" if !note.trim().is_empty() => None,
                 "agent_stop" if good_ask(ask) => None,
                 "agent_review" | "agent_reopen" => None,
