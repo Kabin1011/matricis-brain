@@ -79,7 +79,9 @@ class ConversationTests(test_intake.Base):
         self.assertEqual(check["state"], "failed")
         self.assertEqual(self.order("chat", note="Why?"), "done")
         self.finish()
-        self.assertFalse(self.calls[-1][1])
+        self.assertTrue(self.calls[-1][1], "a check does not take the right to work away")
+        self.order("review")
+        check = self.finish()["verify"]
         self.assertEqual(self.order("change", note="Fix it", token="old"), "stale_check")
         self.assertEqual(self.order("change", note="Fix it", token=check["session"]), "done")
         draft = self.finish()
@@ -101,9 +103,68 @@ class ConversationTests(test_intake.Base):
         self.assertEqual(self.order("review"), "done")
         self.assertEqual(self.order("chat", note="Why?"), "done")
         self.assertTrue(self.finish()["live"]["busy"])
-        self.assertEqual(self.finish()["verify"]["state"], "failed")
-        self.assertEqual(self.calls[-1][1:4], (False, author, False))
+        self.assertEqual(self.finish()["previous_check"]["state"], "failed", "without git, the check can be about older files")
+        self.assertEqual(self.calls[-1][1:4], (True, author, False))
         self.assertIn("Date missing", self.calls[-1][4])
+
+    def work_in_git(self, act):
+        """Let the agent do `act(folder, prompt)` in a real repository. Return the folder of each check."""
+        repo, checks = self.root / "web", []
+        repo.mkdir()
+        self.git(repo, "init", "-q", "-b", "main")
+        (repo / "a.txt").write_text("old")
+        self.git(repo, "add", ".")
+        self.git(repo, "commit", "-qm", "base")
+        self.bot.configs["web"] = pipeline.Config(repo, name="web")
+
+        def run(provider, folder, prompt, write, thread, review, *rest):
+            checks.append((folder, prompt)) if review else act(folder, prompt) if write else None
+            return ("PASS" if review else "Answer"), thread or str(uuid.uuid4())
+        self.chat.run = run
+        self.order("plan")
+        self.order("approve", token=str(self.finish()["live"]["plan"]))
+        self.finish()
+        self.order("review")
+        self.assertEqual(self.finish()["verify"]["state"], "passed")
+        return repo, checks
+
+    @staticmethod
+    def git(folder, *args):
+        return live.git(folder, "-c", "user.name=t", "-c", "user.email=t@example.com", *args)
+
+    def test_commit_and_deploy_after_a_check_that_passed(self):
+        def act(folder, prompt):
+            if "commit and deploy" in prompt:
+                self.git(folder, "add", ".")
+                self.git(folder, "commit", "-qm", "work")
+            elif "one more" in prompt:
+                (folder / "b.txt").write_text("more")
+            else:
+                (folder / "a.txt").write_text("new")
+                (folder / "c.txt").write_text("new file")
+        repo, _ = self.work_in_git(act)
+        self.order("chat", note="commit and deploy")
+        self.assertEqual(self.finish()["verify"]["state"], "passed", "a commit of the same files keeps the check")
+        self.assertEqual(self.git(repo, "rev-list", "--count", "HEAD"), "2")
+        self.order("chat", note="one more change")
+        draft = self.finish()
+        self.assertNotIn("verify", draft, "the check is about older files")
+        self.assertEqual(draft["previous_check"]["state"], "passed")
+
+    def test_the_check_gets_the_worktree_of_the_agent(self):
+        for name in ("Web-T-0001", "fix-clock"):
+            with self.subTest(name):
+                self.setUp()
+                place = self.root / name
+
+                def act(folder, prompt):
+                    self.git(folder, "worktree", "add", "-q", "-b", "fix", str(place))
+                    self.git(folder, "worktree", "add", "-q", "-b", "other", str(self.root / "Web-T-0002"))
+                repo, checks = self.work_in_git(act)
+                self.assertEqual(checks[0][0].resolve(), place.resolve())
+                self.assertIn(f"{place.name}\n", checks[0][1])
+                self.git(repo, "worktree", "remove", str(place))
+                self.assertEqual(live._place(repo, "T-0001", str(place)), repo, "a removed worktree is not used")
 
     def test_queue_and_recovery(self):
         self.assertEqual(self.order("plan", key="k"), "done")
